@@ -38,11 +38,19 @@ def build_headless_macos_python(platform_lock, output):
     download(platform_lock["pythonSourceUrl"], source_archive, platform_lock["pythonSourceSha256"])
     build_root = output / "python-build"
     install_root = output / "python"
-    build_root.mkdir()
+    build_root.mkdir(parents=True, exist_ok=True)
     with tarfile.open(source_archive) as archive:
         archive.extractall(build_root, filter="data")
     source = next(build_root.glob("Python-3.12.11"))
-    configure = [str(source / "configure"), f"--prefix={install_root}",
+    configure_script = source / "configure"
+    if not configure_script.is_file():
+        # Some mirrored CPython source archives omit generated autotools files.
+        # Recreate the canonical configure script from the pinned source before
+        # building; never substitute a system Python runtime.
+        subprocess.run(["autoreconf", "-fi"], cwd=source, check=True)
+    if not configure_script.is_file():
+        raise FileNotFoundError(f"CPython source has no configure script: {source}")
+    configure = [str(configure_script), f"--prefix={install_root}",
                  "--without-ensurepip", "--disable-test-modules", "--disable-shared",
                  "ac_cv_header_tk_h=no", "ac_cv_header_tcl_h=no",
                  "ac_cv_lib_tk_Tk_Init=no", "ac_cv_lib_tcl_Tcl_Init=no"]
