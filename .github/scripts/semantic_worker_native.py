@@ -32,13 +32,44 @@ def download(url, destination, digest, attempts=4):
         raise ValueError(f"native input digest mismatch: {url}")
 
 
+def build_headless_macos_python(platform_lock, output):
+    """Build the release interpreter without Tk/Tcl or framework GUI links."""
+    source_archive = output / "python-source.tgz"
+    download(platform_lock["pythonSourceUrl"], source_archive, platform_lock["pythonSourceSha256"])
+    build_root = output / "python-build"
+    install_root = output / "python"
+    build_root.mkdir()
+    with tarfile.open(source_archive) as archive:
+        archive.extractall(build_root, filter="data")
+    source = next(build_root.glob("Python-3.12.11"))
+    configure = [str(source / "configure"), f"--prefix={install_root}",
+                 "--without-ensurepip", "--disable-test-modules", "--disable-shared",
+                 "ac_cv_header_tk_h=no", "ac_cv_header_tcl_h=no",
+                 "ac_cv_lib_tk_Tk_Init=no", "ac_cv_lib_tcl_Tcl_Init=no"]
+    subprocess.run(configure, cwd=source, check=True)
+    subprocess.run(["make", "-j2"], cwd=source, check=True)
+    subprocess.run(["make", "install", "BINLIBDEST=" + str(install_root / "lib/python3.12")],
+                   cwd=source, check=True)
+    shutil.rmtree(build_root)
+    source_archive.unlink()
+    (output / "python-release.json").write_text(json.dumps({
+        "kind": "cpython-source-headless", "version": "3.12.11",
+        "sourceUrl": platform_lock["pythonSourceUrl"],
+        "sourceSha256": platform_lock["pythonSourceSha256"],
+        "configure": configure[2:],
+    }, indent=2) + "\n")
+
+
 def prepare(target, output, *, include_office=False):
     lock = json.loads(Path(".github/requirements/semantic-worker-native.json").read_text())
     platform = lock["platforms"][target]
     output.mkdir(parents=True, exist_ok=True)
-    download(platform["pythonUrl"], output / "python.tar.gz", platform["pythonSha256"])
-    with tarfile.open(output / "python.tar.gz") as archive:
-        archive.extractall(output, filter="data")
+    if target == "darwin-arm64":
+        build_headless_macos_python(platform, output)
+    else:
+        download(platform["pythonUrl"], output / "python.tar.gz", platform["pythonSha256"])
+        with tarfile.open(output / "python.tar.gz") as archive:
+            archive.extractall(output, filter="data")
     if not include_office:
         return
     download(lock["wordPerfectFixture"]["url"], output / "wp6.wpd", lock["wordPerfectFixture"]["sha256"])

@@ -23,6 +23,22 @@ def test_all_worker_locks_pin_the_native_store_dependency():
     for lock in locks:
         assert re.search(r"^pyoxigraph==\S+$", lock.read_text(), re.M), lock.name
 
+
+def test_worker_locks_use_headless_opencv_distribution():
+    import re
+    locks = sorted((Path(__file__).parents[1] / ".github/requirements").glob("semantic-worker-*.lock"))
+    for lock in locks:
+        contents = lock.read_text()
+        assert re.search(r"^opencv-python-headless==\S+$", contents, re.M), lock.name
+        assert not re.search(r"^opencv-python==\S+$", contents, re.M), lock.name
+
+
+def test_darwin_native_lock_pins_headless_source_runtime():
+    lock = json.loads((Path(__file__).parents[1] / ".github/requirements/semantic-worker-native.json").read_text())
+    darwin = lock["platforms"]["darwin-arm64"]
+    assert darwin["pythonSourceUrl"].endswith("Python-3.12.11.tgz")
+    assert len(darwin["pythonSourceSha256"]) == 64
+
 SCRIPT = Path(__file__).parents[1] / ".github/scripts/semantic_worker_release.py"
 
 
@@ -260,8 +276,11 @@ def test_bundle_command_forwards_supported_profile(tmp_path, monkeypatch, target
     module.build_bundle(Namespace(target=target, acceleration=profile,
         native_inputs=tmp_path, wheel=tmp_path / "worker.whl", models=tmp_path,
         output=tmp_path / "out", source_revision="a" * 40))
+    assert len(commands) == 1
     command = commands[0]
     assert command[command.index("--acceleration") + 1] == profile
+    assert module.os.environ["UV_CONSTRAINT"].endswith(
+        f"semantic-worker-{target}{'' if profile == 'cpu' else '-' + profile}.lock")
     config = module.load_config()
     assert config["accelerationProfiles"][profile]["extra"] == extra
 

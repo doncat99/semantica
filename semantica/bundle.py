@@ -324,13 +324,29 @@ def build_bundle(*, python_root: Path, wheel: Path, models_root: Path, output: P
         if not (models_root / name).is_dir():
             raise ValueError(f"required offline Docling model is absent: {name}")
     shutil.copytree(python_root, output / "python", symlinks=False)
+    runtime_receipt = python_root.parent / "python-release.json"
+    python_runtime = None
+    if runtime_receipt.is_file():
+        python_runtime = json.loads(runtime_receipt.read_text(encoding="utf-8"))
+        shutil.copy2(runtime_receipt, output / "python-release.json")
     if office_root is not None and office_receipt is not None:
         shutil.copytree(office_root, output / "office", symlinks=False)
         shutil.copy2(office_receipt, output / "office-release.json")
     python = output / "python" / python_name
     # This interpreter is our private copy, not the managed source distribution.
     extra = {"cpu": "semantic-worker", "cuda": "semantic-worker-cuda", "directml": "semantic-worker-directml"}[acceleration]
-    subprocess.run([uv, "pip", "install", "--python", str(python), "--system", "--break-system-packages", f"{wheel.resolve()}[{extra}]"], check=True)
+    # Install the immutable wheel separately, then install the exact platform
+    # lock.  A constraint file can still allow a transitive dependency to
+    # select a different distribution name (for example opencv-python when
+    # the lock intentionally carries opencv-python-headless), so resolving the
+    # wheel's extras directly is not sufficient for a release artifact.
+    subprocess.run([uv, "pip", "install", "--python", str(python), "--system",
+                    "--break-system-packages", "--no-deps", str(wheel.resolve())], check=True)
+    constraint = os.environ.get("UV_CONSTRAINT")
+    if not constraint:
+        raise ValueError("UV_CONSTRAINT must point to the immutable runtime lock")
+    subprocess.run([uv, "pip", "install", "--python", str(python), "--system",
+                    "--break-system-packages", "--requirement", constraint], check=True)
     packages = subprocess.run([str(python), "-I", "-B", "-c",
         "import importlib.metadata as m, json; print(json.dumps(sorted((d.metadata['Name'], d.version) for d in m.distributions())))"],
         capture_output=True, text=True, check=True)
@@ -342,6 +358,7 @@ def build_bundle(*, python_root: Path, wheel: Path, models_root: Path, output: P
     (output / "release.json").write_text(json.dumps({
         "sourceRevision": source_revision, "wheel": wheel.name, "wheelDigest": digest_file(wheel),
         "packages": json.loads(packages.stdout),
+        "pythonRuntime": python_runtime,
         "accelerationProfile": acceleration,
         "accelerationCapabilities": inventory,
     }, indent=2) + "\n", encoding="utf-8")
