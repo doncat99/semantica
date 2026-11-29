@@ -26,3 +26,54 @@
 - Upstream merge assessment: fork-local release hardening; no upstream merge
   has been requested. The resulting Semantica commit must be pinned by
   OntoScience only after publication and digest verification.
+
+## 2026-11-30 CI failure and implementation correction
+
+The earlier implemented-status description was premature. Run 46287406275
+failed before Torch compilation: `--no-isolation` had neither the source's
+build requirements nor a compatible setuptools. Its wheelhouse scan also
+examined zero native images (wheels were not unpacked), NumPy/SciPy were not
+repaired wheels, and Homebrew dependencies were not relocated. No new artifact
+from that run qualified for OntoScience.
+
+Inspected owner revision: 6e73e05510ace8033f2715f2b3f378eb5882b28e.
+The same native owners are repaired in place. Build tools now live in a seeded
+throwaway environment; Torch/vision build requirements come from the pinned
+source pyproject. Source tags are verified against full Git revisions. All four
+scientific wheels are produced, delocated, unpacked and scanned by the canonical
+bundle auditor. The bundle consumes direct wheel paths verified against receipt
+hashes; the former optional/public-wheel path is removed. CPython disables
+`_tkinter` in Modules/Setup.local and relocates its OpenSSL closure before use.
+
+The ordinary OpenBLAS ABI also exports the rejected names. Instead, NumPy/SciPy
+use a SHA-256 pinned scipy-openblas32 0.3.34.481.3 macOS wheel, whose BLAS/LAPACK
+symbols have the upstream `scipy_` namespace. The inspected wheel exports
+`_scipy_caxpy_`, not `_caxpy_`. Torch uses its existing Eigen backend with both
+BLAS and LAPACK discovery disabled, retaining CPU inference. MPS, CUDA, OpenMP,
+distributed and Kineto builds are disabled for this CPU artifact.
+
+The forbidden-symbol list is unchanged; no provider/library exemptions exist.
+The canonical auditor matches complete symbol tokens (including Fortran trailing
+underscores), rather than treating namespaced functions or C++ name fragments as
+Apple APIs. It checks nm symbols as well as binary string tokens and otool links,
+includes extensionless Mach-O executables, rejects Accelerate/GUI/Homebrew links,
+and writes all findings to macos-native-audit.json before failing. This distinction
+is necessary to audit actual API identity; it is not evidence of Apple approval.
+
+Regression evidence: new wheel-unpacking, empty-wheelhouse, source build-requirement,
+extensionless-interpreter, aggregate-failure, symbol-identity and receipt-tampering
+tests reproduced failures before their fixes. Focused suite: 63 passed, one model
+acceptance test deselected because the local environment lacks its sqlite-vec
+input. The earlier Darwin UnboundLocalError was introduced by the previous change
+and fixed; it was not a pre-existing environment failure. Native release scans,
+relocated worker acceptance and publication remain pending; passing focused tests
+is not artifact qualification. Tool-only change: no new product Case; packaged
+startup remains OntoScience's journey-packaged-mac-startup owner.
+
+Local empirical check of the SHA-pinned SciPy OpenBLAS wheel: one Mach-O image,
+zero violations, no Accelerate link. Its local compiler labels include
+`_dgemm_.gemv_trans`; complete Mach-O names include dots/dollar characters, so
+these are not the `_dgemm_` API either. Tests cover that distinction, and nm
+checks local as well as external symbols. Failed wheel audit reports are copied
+out of temporary extraction directories; CI uploads diagnostic JSON even on
+failure. Native wheel cache identity includes the build recipe, lock and auditor.

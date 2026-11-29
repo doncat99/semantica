@@ -1,115 +1,129 @@
-"""Build the macOS scientific stack without Apple's Accelerate symbols.
-
-The public arm64 wheels for NumPy/SciPy/PyTorch are not suitable for a
-Mac App Store sandbox bundle: they import the legacy Accelerate/Fortran symbols
-reported by review.  This script is run only by the macOS native release job;
-the resulting wheels are treated as immutable bundle inputs and are scanned
-before publication.
-"""
+"""Build and audit the exact macOS scientific wheels in an isolated toolchain."""
 from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
-
+import tomllib
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
-FORBIDDEN = ("_caxpy", "_dgemm", "_sgemm", "_zgemm", "_xerbla_array__",
-             "_NSWindowDidOrderOnScreenNotification")
+OPENBLAS_URL = 'https://files.pythonhosted.org/packages/fb/4d/13b7ac90331a8a63b02079724a79f5a5de51f2cebeaca4faf66216e34c6e/scipy_openblas32-0.3.34.481.3-py3-none-macosx_11_0_arm64.whl'
+OPENBLAS_SHA256 = '813bb8101da2f64555c4a5e71c3714539d92b0b4f1841ec12b80d50e56cde46c'
+SOURCES = {
+    'torch': ('https://github.com/pytorch/pytorch.git', 'v2.11.0', '70d99e998b4955e0049d13a98d77ae1b14db1f45'),
+    'torchvision': ('https://github.com/pytorch/vision.git', 'v0.26.0', '336d36e8db990a905498c73933e35231876e28bc'),
+}
 
 
 def run(args: list[str], *, env: dict[str, str] | None = None, cwd: Path | None = None) -> None:
-    print("+", " ".join(args), flush=True)
+    print('+', ' '.join(args), flush=True)
     subprocess.run(args, check=True, cwd=cwd, env=env)
+
+
+def install_build_requirements(python: Path, source: Path, env: dict[str, str]) -> None:
+    requirements = tomllib.loads((source / 'pyproject.toml').read_text())['build-system']['requires']
+    run([str(python), '-m', 'pip', 'install', *requirements], env=env)
+
+
+def audit_wheels(directory: Path) -> list[dict]:
+    wheels = sorted(directory.glob('*.whl'))
+    if not wheels:
+        raise ValueError('native dependency audit found no wheels')
+    spec = importlib.util.spec_from_file_location('semantica_bundle_audit', ROOT / 'semantica/bundle.py')
+    owner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(owner)
+    reports = []
+    for wheel in wheels:
+        with tempfile.TemporaryDirectory(prefix='semantica-darwin-wheel-audit-') as scratch:
+            root = Path(scratch)
+            with zipfile.ZipFile(wheel) as archive:
+                archive.extractall(root)
+            try:
+                report = owner.validate_macos_headless_runtime(root)
+            finally:
+                diagnostic = root / 'macos-native-audit.json'
+                if diagnostic.is_file():
+                    (directory / f'{wheel.name}-audit.json').write_bytes(diagnostic.read_bytes())
+            if not report or not report['images']:
+                raise ValueError(f'native wheel contains no audited images: {wheel.name}')
+            reports.append({'wheel': wheel.name, **report})
+    return reports
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--python", required=True, type=Path)
-    parser.add_argument("--uv", default="uv")
-    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument('--python', required=True, type=Path)
+    parser.add_argument('--uv', default='uv')
+    parser.add_argument('--output', required=True, type=Path)
     args = parser.parse_args()
-    python = args.python.resolve()
-    delocate = python.parent / "delocate-wheel"
     output = args.output.resolve()
-    output.mkdir(parents=True, exist_ok=True)
-    brew = shutil.which("brew")
-    if not brew:
-        raise RuntimeError("macOS native dependency build requires Homebrew")
-    run([brew, "install", "openblas", "cmake", "ninja"])
-    openblas = Path(subprocess.check_output([brew, "--prefix", "openblas"], text=True).strip())
-    env = os.environ.copy()
-    env.update({
-        "PKG_CONFIG_PATH": f"{openblas}/lib/pkgconfig",
-        "CMAKE_PREFIX_PATH": str(openblas),
-        "BLAS": "openblas",
-        "LAPACK": "openblas",
-        "USE_ACCELERATE": "0",
-        "USE_MPS": "0",
-        "USE_OPENBLAS": "1",
-        "PYTORCH_BUILD_VERSION": "2.11.0",
-        "PYTORCH_BUILD_NUMBER": "0",
-        "BUILD_VERSION": "0.26.0",
-        "CMAKE_ARGS": f"-DBLA_VENDOR=OpenBLAS -DWITH_ACCELERATE=OFF",
-    })
-    # The pinned CPython is intentionally built without ensurepip.  Use uv as
-    # the installer, exactly as the bundle builder does, so no host Python or
-    # ambient site-packages enter the artifact.
-    run([args.uv, "pip", "install", "--python", str(python), "--system",
-         "--break-system-packages", "build", "wheel", "setuptools", "delocate"], env=env)
-    with tempfile.TemporaryDirectory(prefix="semantica-macos-native-") as scratch_name:
+    output.mkdir(parents=True, exist_ok=False)
+    with tempfile.TemporaryDirectory(prefix='semantica-macos-native-') as scratch_name:
         scratch = Path(scratch_name)
-        wheels = scratch / "wheels"
+        # Never install build tools or host libraries into the shipped interpreter.
+        run([args.uv, 'venv', '--seed', '--python', str(args.python.resolve()), str(scratch / 'build-env')])
+        python = scratch / 'build-env/bin/python'
+        env = os.environ.copy()
+        env['PATH'] = str(python.parent) + os.pathsep + env['PATH']
+        run([str(python), '-m', 'pip', 'install', 'build==1.4.0', 'delocate==0.13.0',
+             f'scipy-openblas32 @ {OPENBLAS_URL}#sha256={OPENBLAS_SHA256}'], env=env)
+        pkgconfig = scratch / 'pkgconfig'
+        pkgconfig.mkdir()
+        pc = subprocess.check_output([str(python), '-c',
+            'import scipy_openblas32; print(scipy_openblas32.get_pkg_config())'], text=True)
+        (pkgconfig / 'scipy-openblas.pc').write_text(pc)
+        env['PKG_CONFIG_PATH'] = str(pkgconfig)
+        wheels = scratch / 'wheels'
         wheels.mkdir()
-        # NumPy/SciPy source builds use the OpenBLAS pkg-config entry above and
-        # are installed directly into the immutable interpreter.  This avoids
-        # accidentally selecting a public Accelerate wheel during resolution.
-        run([args.uv, "pip", "install", "--python", str(python), "--system",
-             "--break-system-packages", "--no-binary", "numpy,scipy",
-             "numpy==2.5.3", "scipy==1.18.1"], env=env)
-        # PyTorch does not publish an sdist. Build the pinned tag with its
-        # Accelerate/MPS backends disabled, then build the matching torchvision
-        # extension against that wheel.
-        run(["git", "clone", "--depth", "1", "--branch", "v2.11.0",
-             "https://github.com/pytorch/pytorch.git", str(scratch / "pytorch")])
-        run(["git", "submodule", "update", "--init", "--recursive", "--depth", "1"], cwd=scratch / "pytorch")
-        run([str(python), "-m", "build", "--wheel", "--no-isolation", "--outdir", str(wheels)],
-            cwd=scratch / "pytorch", env=env)
-        run([args.uv, "pip", "install", "--python", str(python), "--system",
-             "--break-system-packages", "--no-deps", str(next(wheels.glob("torch-*.whl")))], env=env)
-        run(["git", "clone", "--depth", "1", "--branch", "v0.26.0",
-             "https://github.com/pytorch/vision.git", str(scratch / "torchvision")])
-        run([str(python), "-m", "build", "--wheel", "--no-isolation", "--outdir", str(wheels)],
-            cwd=scratch / "torchvision", env=env)
-        for wheel in sorted(wheels.glob("*.whl")):
-            if wheel.name.startswith(("torch-", "torchvision-")):
-                run([str(delocate), "-w", str(output), str(wheel)], env=env)
-    native_files = [p for p in output.rglob("*") if p.suffix in {".dylib", ".so", ".bundle"}]
-    violations: list[dict[str, str]] = []
-    for path in native_files:
-        payload = path.read_bytes()
-        for symbol in FORBIDDEN:
-            if symbol.encode() in payload:
-                violations.append({"file": str(path.relative_to(output)), "symbol": symbol})
-        linked = subprocess.check_output(["otool", "-L", str(path)], text=True)
-        if "Accelerate.framework" in linked:
-            violations.append({"file": str(path.relative_to(output)), "symbol": "Accelerate.framework"})
+        for package, version in (('numpy', '2.5.3'), ('scipy', '1.18.1')):
+            run([str(python), '-m', 'pip', 'wheel', '--no-deps', '--no-binary', package,
+                 '--config-settings=setup-args=-Dblas=scipy-openblas',
+                 '--config-settings=setup-args=-Dlapack=scipy-openblas',
+                 '--wheel-dir', str(wheels), f'{package}=={version}'], env=env)
+            run([str(python), '-m', 'pip', 'install', '--no-deps', str(next(wheels.glob(f'{package}-*.whl')))], env=env)
+        torch_env = env | {
+            'BLAS': 'Eigen', 'CMAKE_DISABLE_FIND_PACKAGE_BLAS': 'ON',
+            'CMAKE_DISABLE_FIND_PACKAGE_LAPACK': 'ON',
+            'USE_MPS': '0', 'USE_CUDA': '0', 'USE_OPENMP': '0',
+            'USE_DISTRIBUTED': '0', 'USE_KINETO': '0', 'BUILD_TEST': '0',
+            'MAX_JOBS': '3', 'CMAKE_BUILD_PARALLEL_LEVEL': '3',
+            'PYTORCH_BUILD_VERSION': '2.11.0', 'PYTORCH_BUILD_NUMBER': '0',
+        }
+        for package, (url, tag, revision) in SOURCES.items():
+            source = scratch / package
+            run(['git', 'clone', '--depth', '1', '--branch', tag, url, str(source)])
+            actual = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=source, text=True).strip()
+            if actual != revision:
+                raise ValueError(f'{package} source revision mismatch: {actual}')
+            if package == 'torch':
+                run(['git', 'submodule', 'update', '--init', '--recursive', '--depth', '1'], cwd=source)
+            package_env = torch_env if package == 'torch' else env | {'BUILD_VERSION': '0.26.0', 'FORCE_CUDA': '0'}
+            install_build_requirements(python, source, package_env)
+            run([str(python), '-m', 'build', '--wheel', '--no-isolation', '--outdir', str(wheels)], cwd=source, env=package_env)
+            # torchvision must build against this exact Torch, including its runtime dependencies.
+            run([str(python), '-m', 'pip', 'install', str(next(wheels.glob(f'{package}-*.whl')))], env=env)
+        for wheel in sorted(wheels.glob('*.whl')):
+            run([str(python.parent / 'delocate-wheel'), '-w', str(output), str(wheel)], env=env)
+        report = audit_wheels(output)
+        toolchain = subprocess.check_output([str(python), '-m', 'pip', 'freeze', '--all'], text=True)
     receipt = {
-        "recipe": "macos-source-openblas-no-accelerate-v1",
-        "packages": ["numpy==2.5.3", "scipy==1.18.1", "torch==2.11.0", "torchvision==0.26.0"],
-        "files": [{"path": str(p.relative_to(output)), "sha256": hashlib.sha256(p.read_bytes()).hexdigest()}
-                  for p in sorted(output.glob("*.whl"))],
-        "violations": violations,
+        'recipe': 'macos-namespaced-openblas-eigen',
+        'sources': {name: {'url': url, 'tag': tag, 'revision': revision}
+                    for name, (url, tag, revision) in SOURCES.items()},
+        'openblas': {'url': OPENBLAS_URL, 'sha256': OPENBLAS_SHA256},
+        'toolchain': toolchain.splitlines(),
+        'audit': report,
+        'files': [{'path': p.name, 'sha256': hashlib.sha256(p.read_bytes()).hexdigest()}
+                  for p in sorted(output.glob('*.whl'))],
     }
-    (output / "native-deps-release.json").write_text(json.dumps(receipt, indent=2) + "\n")
-    if violations:
-        raise RuntimeError("macOS native dependency scan failed: " + json.dumps(violations))
+    (output / 'native-deps-release.json').write_text(json.dumps(receipt, indent=2) + '\n')
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     main()

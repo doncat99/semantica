@@ -265,3 +265,49 @@ def test_console_wrapper_selection_handles_wheel_script_files_without_dropping_n
     distribution = SimpleNamespace(entry_points=[], files=[*files, *wheel_scripts, "escape"], locate_file=lambda name: runtime / name)
     monkeypatch.setattr(metadata, "distributions", lambda: [distribution])
     assert parser_console_script_files(tmp_path) == {"python/bin/" + name for name in ("get_gprof", "legacy-cli", *wheel_scripts)}
+
+
+def test_macos_audit_includes_extensionless_interpreter_and_all_failures(tmp_path, monkeypatch):
+    import semantica.bundle as bundle
+    monkeypatch.setattr(bundle.platform, 'system', lambda: 'Darwin')
+    interpreter = tmp_path / 'python/bin/python3.12'
+    interpreter.parent.mkdir(parents=True)
+    interpreter.write_bytes(b'\xcf\xfa\xed\xfe\0_NSWindowDidOrderOnScreenNotification\0')
+    native = tmp_path / 'python/lib/runtime.so'
+    native.parent.mkdir(parents=True)
+    native.write_bytes(b'\0_ztrsv_\0')
+    monkeypatch.setattr(bundle.subprocess, 'run', lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout='', stderr=''))
+    with pytest.raises(ValueError) as failure:
+        validate_macos_headless_runtime(tmp_path)
+    assert 'python3.12' in str(failure.value)
+    assert 'runtime.so' in str(failure.value)
+    assert (tmp_path / 'macos-native-audit.json').is_file()
+
+
+def test_macos_audit_distinguishes_namespaced_symbols_without_allowlisting(tmp_path, monkeypatch):
+    import semantica.bundle as bundle
+    monkeypatch.setattr(bundle.platform, 'system', lambda: 'Darwin')
+    native = tmp_path / 'namespaced.so'
+    native.write_bytes(b'\0_scipy_caxpy_\0_scipy_cblas_dgemm\0_dgemm_.gemv_trans\0')
+    monkeypatch.setattr(bundle.subprocess, 'run', lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout='', stderr=''))
+    validate_macos_headless_runtime(tmp_path)
+    native.write_bytes(b'\0_caxpy_\0')
+    with pytest.raises(ValueError, match='_caxpy'):
+        validate_macos_headless_runtime(tmp_path)
+
+
+def test_macos_native_inputs_reject_missing_or_modified_wheels(tmp_path):
+    import json
+    from semantica.bundle import macos_native_wheels
+    with pytest.raises(ValueError, match='receipt'):
+        macos_native_wheels(tmp_path)
+    files = []
+    for name in ('numpy', 'scipy', 'torch', 'torchvision'):
+        path = tmp_path / f'{name}-1.0-py3-none-any.whl'
+        path.write_bytes(name.encode())
+        files.append({'path': path.name, 'sha256': digest_file(path).removeprefix('sha256:')})
+    (tmp_path / 'native-deps-release.json').write_text(json.dumps({'files': files}))
+    assert len(macos_native_wheels(tmp_path)) == 4
+    path.write_bytes(b'replaced')
+    with pytest.raises(ValueError, match='digest'):
+        macos_native_wheels(tmp_path)

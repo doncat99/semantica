@@ -51,6 +51,8 @@ def build_headless_macos_python(platform_lock, output):
         subprocess.run(["autoreconf", "-fi"], cwd=source, check=True)
     if not configure_script.is_file():
         raise FileNotFoundError(f"CPython source has no configure script: {source}")
+    # Disable the extension at its build owner, rather than deleting a linked binary.
+    (source / "Modules/Setup.local").write_text("*disabled*\n_tkinter\n")
     configure = [str(configure_script), f"--prefix={install_root}",
                  "--without-ensurepip", "--disable-test-modules", "--disable-shared",
                  "--with-openssl=/opt/homebrew/opt/openssl@3",
@@ -76,6 +78,9 @@ def build_headless_macos_python(platform_lock, output):
     ):
         if gui_path.exists():
             shutil.rmtree(gui_path)
+    # Includes extensionless Python executables and their transitive OpenSSL links.
+    subprocess.run(["uv", "tool", "run", "--from", "delocate==0.13.0", "delocate-path",
+                    "-L", ".dylibs", str(install_root)], check=True)
     shutil.rmtree(build_root)
     source_archive.unlink()
     (output / "python-release.json").write_text(json.dumps({

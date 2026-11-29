@@ -272,6 +272,9 @@ def test_bundle_command_forwards_supported_profile(tmp_path, monkeypatch, target
     monkeypatch.setenv("UV_CONSTRAINT", "original")
     monkeypatch.setenv("UV_TORCH_BACKEND", "original")
     monkeypatch.setattr(module, "run", commands.append)
+    if target == "darwin-arm64":
+        (tmp_path / "macos-native-deps").mkdir()
+        (tmp_path / "macos-native-deps/native-deps-release.json").write_text("{}")
     module.build_bundle(Namespace(target=target, acceleration=profile,
         native_inputs=tmp_path, wheel=tmp_path / "worker.whl", models=tmp_path,
         output=tmp_path / "out", source_revision="a" * 40))

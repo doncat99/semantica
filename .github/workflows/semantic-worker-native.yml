@@ -83,8 +83,15 @@ jobs:
           path: native-dist
       - name: Fetch locked model inputs
         run: native-inputs/${{ matrix.python }} -I -B .github/scripts/semantic_worker_models.py .github/requirements/semantic-worker-models.json native-inputs/models
-      - name: Build macOS scientific dependencies without Accelerate
+      - name: Restore qualified macOS scientific wheel inputs
         if: matrix.target == 'darwin-arm64'
+        id: macos-wheels
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: native-inputs/macos-native-deps
+          key: macos-arm64-cp312-native-${{ hashFiles('.github/scripts/build_macos_native_deps.py', '.github/requirements/semantic-worker-darwin-arm64.lock', 'semantica/bundle.py') }}
+      - name: Build macOS scientific dependencies without Accelerate
+        if: matrix.target == 'darwin-arm64' && steps.macos-wheels.outputs.cache-hit != 'true'
         run: |
           native-inputs/${{ matrix.python }} -I -B .github/scripts/build_macos_native_deps.py \
             --python native-inputs/${{ matrix.python }} \
@@ -114,6 +121,19 @@ jobs:
           tar -czf "native-dist/$archive" -C "$RUNNER_TEMP/semantica-relocated" .
           cp "$RUNNER_TEMP/semantica-relocated/manifest.json" "native-dist/${{ matrix.target }}${suffix}-manifest.json"
           rm -f native-dist/*.whl
+      - name: Preserve native scan and acceptance diagnostics
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: diagnostics-${{ matrix.target }}-${{ matrix.acceleration }}
+          path: |
+            native-inputs/macos-native-deps/*audit.json
+            native-inputs/macos-native-deps/native-deps-release.json
+            native-bundle/macos-native-audit.json
+            ${{ runner.temp }}/semantica-relocated/macos-native-audit.json
+            native-dist/*acceptance.json
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Pass platform artifacts to publish job
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:

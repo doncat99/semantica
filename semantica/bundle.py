@@ -6,6 +6,8 @@ import hashlib
 import json
 import os
 import platform
+import mmap
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -70,46 +72,65 @@ _MAC_APP_STORE_FORBIDDEN_SYMBOLS = (
 )
 
 
-def validate_macos_headless_runtime(root: Path) -> None:
-    """Reject GUI runtimes and Apple-reported private symbols before release."""
+def validate_macos_headless_runtime(root: Path) -> dict | None:
+    """Audit every native image, keeping complete provider evidence on failure."""
     if platform.system() != "Darwin" and "darwin" not in str(root).lower():
-        return
+        return None
     python_root = root / "python"
     gui_paths = [
-        *python_root.glob("lib/tk*"),
-        *python_root.glob("lib/tcl*"),
+        *python_root.glob("lib/tk*"), *python_root.glob("lib/tcl*"),
         *python_root.glob("lib/python*/tkinter"),
         *python_root.glob("lib/python*/site-packages/tkinter*"),
     ]
-    if gui_paths:
-        raise ValueError("macOS semantic worker must use a headless Python runtime; GUI files: "
-                         + ", ".join(path.relative_to(root).as_posix() for path in gui_paths))
-    native_files = [
-        path for path in root.rglob("*")
-        if path.is_file() and path.suffix in {".dylib", ".so", ".bundle"}
-    ]
-    for path in native_files:
-        payload = path.read_bytes()
-        for symbol in _MAC_APP_STORE_FORBIDDEN_SYMBOLS:
-            if symbol.encode() in payload:
-                raise ValueError(f"macOS semantic worker references App Store forbidden symbol {symbol}: {path.relative_to(root)}")
-        if path.name.startswith("libpython") and any(marker in payload for marker in (b"AppKit", b"Cocoa", b"Tk")):
-            raise ValueError(f"macOS semantic worker Python runtime links GUI frameworks: {path.relative_to(root)}")
-    # Keep provider-level evidence beside the strict byte scan.  This makes a
-    # failure actionable (which dependency supplied the forbidden symbol) and
-    # verifies that relocated binaries do not retain an absolute Homebrew or
-    # Accelerate dependency.  `otool` is macOS-only, so the scanner remains
-    # deterministic on non-macOS hosts used for unit tests.
-    if platform.system() == "Darwin":
-        for path in native_files:
-            result = subprocess.run(["otool", "-L", str(path)], capture_output=True, text=True)
-            if result.returncode != 0:
-                raise ValueError(f"otool failed for {path.relative_to(root)}: {result.stderr.strip()}")
-            linked = result.stdout
-            if "/System/Library/Frameworks/Accelerate.framework" in linked:
-                raise ValueError(f"macOS semantic worker links forbidden Accelerate framework: {path.relative_to(root)}")
-            if "/opt/homebrew/" in linked or "/usr/local/opt/" in linked:
-                raise ValueError(f"macOS semantic worker links host-only Homebrew path: {path.relative_to(root)}")
+    violations = [{"file": p.relative_to(root).as_posix(), "reason": "headless Python required"}
+                  for p in gui_paths]
+    images = []
+    # Match complete symbol tokens, including Fortran trailing underscores.
+    # A namespaced OpenBLAS symbol is a different API, not a provider exemption.
+    patterns = [(symbol, re.compile(rb"(?<![A-Za-z0-9_.$])" + re.escape(symbol.encode())
+                                   + rb"_*(?![A-Za-z0-9_.$])"))
+                for symbol in _MAC_APP_STORE_FORBIDDEN_SYMBOLS]
+    magic = {bytes.fromhex(value) for value in (
+        "feedface", "cefaedfe", "feedfacf", "cffaedfe", "cafebabe", "bebafeca", "cafebabf", "bfbafeca")}
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        with path.open("rb") as stream:
+            if stream.read(4) not in magic and path.suffix not in {".dylib", ".so", ".bundle"}:
+                continue
+            relative = path.relative_to(root).as_posix()
+            if path.stat().st_size:
+                with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as payload:
+                    for symbol, pattern in patterns:
+                        if pattern.search(payload):
+                            violations.append({"file": relative, "reason": "forbidden symbol", "symbol": symbol})
+            image = {"file": relative, "sha256": digest_file(path)}
+            if platform.system() == "Darwin":
+                for command in ("otool", "nm"):
+                    flags = "-L" if command == "otool" else "-j"
+                    result = subprocess.run([command, flags, str(path)], capture_output=True, text=True)
+                    if result.returncode:
+                        violations.append({"file": relative, "reason": f"{command} failed", "detail": result.stderr})
+                    if command == "otool":
+                        image["loadCommands"] = result.stdout
+                        for marker in ("Accelerate.framework", "AppKit.framework", "Cocoa.framework",
+                                       "Tk.framework", "Tcl.framework", "/opt/homebrew/", "/usr/local/opt/"):
+                            if marker in result.stdout:
+                                violations.append({"file": relative, "reason": "forbidden link", "link": marker})
+                    else:
+                        # Local definitions and undefined imports have the same strict rule.
+                        for name in result.stdout.splitlines():
+                            for symbol in _MAC_APP_STORE_FORBIDDEN_SYMBOLS:
+                                if name == symbol or name.rstrip("_") == symbol.rstrip("_"):
+                                    finding = {"file": relative, "reason": "forbidden symbol", "symbol": symbol}
+                                    if finding not in violations:
+                                        violations.append(finding)
+            images.append(image)
+    report = {"images": images, "violations": violations}
+    (root / "macos-native-audit.json").write_text(json.dumps(report, indent=2) + "\n")
+    if violations:
+        raise ValueError("macOS semantic worker native audit failed: " + json.dumps(violations))
+    return report
 
 
 _PARSER_MODULES = {
@@ -315,6 +336,30 @@ def build_office_bundle(*, office_root: Path, office_receipt: Path, output: Path
     return manifest
 
 
+def macos_native_wheels(directory: Path) -> list[Path]:
+    receipt = directory / "native-deps-release.json"
+    if not receipt.is_file():
+        raise ValueError("macOS native dependency receipt is required")
+    files = json.loads(receipt.read_text())["files"]
+    wheels = []
+    packages = set()
+    for item in files:
+        name = item["path"]
+        if Path(name).name != name or not name.endswith(".whl"):
+            raise ValueError("invalid macOS native wheel path")
+        path = directory / name
+        if path.is_symlink() or not path.is_file() or digest_file(path) != "sha256:" + item["sha256"]:
+            raise ValueError(f"macOS native wheel digest mismatch: {name}")
+        package = name.split("-", 1)[0]
+        if package in packages:
+            raise ValueError(f"duplicate macOS native package: {package}")
+        packages.add(package)
+        wheels.append(path.resolve())
+    if packages != {"numpy", "scipy", "torch", "torchvision"} or set(directory.glob("*.whl")) != {directory / p.name for p in wheels}:
+        raise ValueError("macOS requires exactly the four qualified scientific wheels")
+    return wheels
+
+
 def build_bundle(*, python_root: Path, wheel: Path, models_root: Path, output: Path, uv: str, source_revision: str, acceleration: str = "cpu", office_root: Path | None = None, office_receipt: Path | None = None) -> dict:
     """Inputs are release artifacts, never a Semantica source checkout or venv."""
     if output.exists():
@@ -363,27 +408,13 @@ def build_bundle(*, python_root: Path, wheel: Path, models_root: Path, output: P
     install_args = [uv, "pip", "install", "--python", str(python), "--system",
                     "--break-system-packages", "--requirement", constraint]
     if os.environ.get("SEMANTICA_MACOS_HEADLESS") == "1":
-        # The published macOS OpenCV wheels are headless in the GUI sense but
-        # still link Accelerate's legacy BLAS symbols (for example _cgemm),
-        # which App Store review rejects. Build the locked source distribution
-        # with every BLAS/Accelerate backend disabled instead.
-        # Source-built replacements are installed by the native job into this
-        # directory.  Prevent uv from replacing them with public Accelerate
-        # wheels while resolving the remaining locked dependencies.
         native_deps = os.environ.get("SEMANTICA_MACOS_NATIVE_DEPS")
-        if native_deps:
-            install_args.extend(["--find-links", native_deps,
-                                 "--no-binary", "numpy,scipy,opencv-python-headless"])
-            source_wheels = sorted(Path(native_deps).glob("*.whl"))
-            for wheel_path in source_wheels:
-                subprocess.run([uv, "pip", "install", "--python", str(python), "--system",
-                                "--break-system-packages", "--no-deps", str(wheel_path)], check=True)
-        else:
-            install_args.extend(["--no-binary", "opencv-python-headless"])
-        os.environ["CMAKE_ARGS"] = (
-            os.environ.get("CMAKE_ARGS", "")
-            + " -DWITH_LAPACK=OFF -DWITH_BLAS=OFF -DWITH_ACCELERATE=OFF"
-        ).strip()
+        if not native_deps:
+            raise ValueError("qualified macOS native dependency receipt is required")
+        directory = Path(native_deps)
+        # Direct wheel requirements force these exact inputs during resolution.
+        install_args.extend(str(path) for path in macos_native_wheels(directory))
+        shutil.copy2(directory / "native-deps-release.json", output / "native-deps-release.json")
     subprocess.run(install_args, check=True)
     packages = subprocess.run([str(python), "-I", "-B", "-c",
         "import importlib.metadata as m, json; print(json.dumps(sorted((d.metadata['Name'], d.version) for d in m.distributions())))"],
