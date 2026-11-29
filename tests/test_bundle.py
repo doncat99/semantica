@@ -12,6 +12,7 @@ from semantica.bundle import (
     acceleration_inventory,
     validate_acceleration_profile,
     parser_dependency_files,
+    validate_macos_headless_runtime,
 )
 
 
@@ -104,6 +105,22 @@ def test_directml_bundle_requires_windows_and_real_provider():
     inventory["platform"] = "Linux"
     with pytest.raises(ValueError, match="Windows"):
         validate_acceleration_profile("directml", inventory, [("onnxruntime-directml", "1.24.4")])
+
+
+def test_macos_runtime_rejects_gui_python_and_forbidden_symbols(tmp_path, monkeypatch):
+    import semantica.bundle as bundle
+    monkeypatch.setattr(bundle.platform, "system", lambda: "Darwin")
+    (tmp_path / "python/lib/tk8.6").mkdir(parents=True)
+    with pytest.raises(ValueError, match="headless Python"):
+        validate_macos_headless_runtime(tmp_path)
+
+    import shutil
+    shutil.rmtree(tmp_path / "python/lib/tk8.6")
+    native = tmp_path / "python/lib/libpython3.12.dylib"
+    native.parent.mkdir(parents=True, exist_ok=True)
+    native.write_bytes(b"_NSWindowDidOrderOnScreenNotification")
+    with pytest.raises(ValueError, match="_NSWindowDidOrderOnScreenNotification"):
+        validate_macos_headless_runtime(tmp_path)
 
 
 def manifest_for(path: Path) -> dict:

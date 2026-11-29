@@ -27,9 +27,16 @@ from docx import Document
 from PIL import Image, ImageDraw, ImageFont
 from pptx import Presentation
 from openpyxl import Workbook
-from semantica.bundle import verify_bundle_inventory, parser_dependency_files, parser_console_script_files, document_parser_digest, acceleration_inventory, validate_acceleration_profile
+from semantica.bundle import (verify_bundle_inventory, parser_dependency_files,
+    parser_console_script_files, document_parser_digest, acceleration_inventory,
+    validate_acceleration_profile, validate_macos_headless_runtime)
 from semantica.source import parse_source, UnsupportedSourceFormatError
 from semantica.project_document_quality import assess_document_quality
+
+# The relocated tree is the exact release input. Apply the platform-specific
+# App Store gate here too, so a copied or repackaged bundle cannot bypass the
+# headless-runtime qualification performed during assembly.
+validate_macos_headless_runtime(root)
 
 
 manifest = json.loads((root / "manifest.json").read_text())

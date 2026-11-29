@@ -59,6 +59,44 @@ def digest_file(path: Path) -> str:
         return "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+_MAC_APP_STORE_FORBIDDEN_SYMBOLS = (
+    "_NSWindowDidOrderOnScreenNotification", "_caxpy", "_ccopy", "_cgemm", "_cgemv",
+    "_cswap", "_ctrsm", "_ctrsv", "_dasum", "_daxpy", "_dcabs1_", "_dcopy",
+    "_dgemm", "_dgemv", "_dnrm2", "_dswap", "_dtrsm", "_dtrsv", "_dzasum",
+    "_dznrm2", "_icamax", "_idamax", "_isamax", "_izamax", "_lsame_", "_sasum",
+    "_saxpy", "_scasum", "_scnrm2", "_scopy", "_sgemm", "_sgemv", "_snrm2",
+    "_sswap", "_strsm", "_strsv", "_xerbla_array__", "_zaxpy", "_zcopy", "_zgemm",
+    "_zgemv", "_zswap", "_ztrsm", "_ztrsv",
+)
+
+
+def validate_macos_headless_runtime(root: Path) -> None:
+    """Reject GUI runtimes and Apple-reported private symbols before release."""
+    if platform.system() != "Darwin" and "darwin" not in str(root).lower():
+        return
+    python_root = root / "python"
+    gui_paths = [
+        *python_root.glob("lib/tk*"),
+        *python_root.glob("lib/tcl*"),
+        *python_root.glob("lib/python*/tkinter"),
+        *python_root.glob("lib/python*/site-packages/tkinter*"),
+    ]
+    if gui_paths:
+        raise ValueError("macOS semantic worker must use a headless Python runtime; GUI files: "
+                         + ", ".join(path.relative_to(root).as_posix() for path in gui_paths))
+    native_files = [
+        path for path in root.rglob("*")
+        if path.is_file() and path.suffix in {".dylib", ".so", ".bundle"}
+    ]
+    for path in native_files:
+        payload = path.read_bytes()
+        for symbol in _MAC_APP_STORE_FORBIDDEN_SYMBOLS:
+            if symbol.encode() in payload:
+                raise ValueError(f"macOS semantic worker references App Store forbidden symbol {symbol}: {path.relative_to(root)}")
+        if path.name.startswith("libpython") and any(marker in payload for marker in (b"AppKit", b"Cocoa", b"Tk")):
+            raise ValueError(f"macOS semantic worker Python runtime links GUI frameworks: {path.relative_to(root)}")
+
+
 _PARSER_MODULES = {
     "project_document_quality.py",
     "project_office.py",
@@ -311,6 +349,7 @@ def build_bundle(*, python_root: Path, wheel: Path, models_root: Path, output: P
         shutil.copytree(models_root / name, output / "models" / name, symlinks=False,
                         ignore=shutil.ignore_patterns(".cache", ".git"))
     prune_worker_models(output)
+    validate_macos_headless_runtime(output)
     # CPython -I removes ambient Python paths; -B keeps the immutable tree clean.
     probe = subprocess.run([str(python), "-I", "-B", "-c",
         "import json; from semantica.semantic_artifact_schema import build_request_json_schema; print(json.dumps(build_request_json_schema(), sort_keys=True, separators=(',', ':')))"],
