@@ -61,7 +61,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    timeout-minutes: 240
     defaults:
       run:
         shell: bash
@@ -83,6 +83,12 @@ jobs:
           path: native-dist
       - name: Fetch locked model inputs
         run: native-inputs/${{ matrix.python }} -I -B .github/scripts/semantic_worker_models.py .github/requirements/semantic-worker-models.json native-inputs/models
+      - name: Build macOS scientific dependencies without Accelerate
+        if: matrix.target == 'darwin-arm64'
+        run: |
+          native-inputs/${{ matrix.python }} -I -B .github/scripts/build_macos_native_deps.py \
+            --python native-inputs/${{ matrix.python }} \
+            --output native-inputs/macos-native-deps
       - name: Build native bundle
         run: |
           shopt -s nullglob

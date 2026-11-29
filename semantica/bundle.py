@@ -95,6 +95,21 @@ def validate_macos_headless_runtime(root: Path) -> None:
                 raise ValueError(f"macOS semantic worker references App Store forbidden symbol {symbol}: {path.relative_to(root)}")
         if path.name.startswith("libpython") and any(marker in payload for marker in (b"AppKit", b"Cocoa", b"Tk")):
             raise ValueError(f"macOS semantic worker Python runtime links GUI frameworks: {path.relative_to(root)}")
+    # Keep provider-level evidence beside the strict byte scan.  This makes a
+    # failure actionable (which dependency supplied the forbidden symbol) and
+    # verifies that relocated binaries do not retain an absolute Homebrew or
+    # Accelerate dependency.  `otool` is macOS-only, so the scanner remains
+    # deterministic on non-macOS hosts used for unit tests.
+    if platform.system() == "Darwin":
+        for path in native_files:
+            result = subprocess.run(["otool", "-L", str(path)], capture_output=True, text=True)
+            if result.returncode != 0:
+                raise ValueError(f"otool failed for {path.relative_to(root)}: {result.stderr.strip()}")
+            linked = result.stdout
+            if "/System/Library/Frameworks/Accelerate.framework" in linked:
+                raise ValueError(f"macOS semantic worker links forbidden Accelerate framework: {path.relative_to(root)}")
+            if "/opt/homebrew/" in linked or "/usr/local/opt/" in linked:
+                raise ValueError(f"macOS semantic worker links host-only Homebrew path: {path.relative_to(root)}")
 
 
 _PARSER_MODULES = {
@@ -352,7 +367,19 @@ def build_bundle(*, python_root: Path, wheel: Path, models_root: Path, output: P
         # still link Accelerate's legacy BLAS symbols (for example _cgemm),
         # which App Store review rejects. Build the locked source distribution
         # with every BLAS/Accelerate backend disabled instead.
-        install_args.extend(["--no-binary", "opencv-python-headless"])
+        # Source-built replacements are installed by the native job into this
+        # directory.  Prevent uv from replacing them with public Accelerate
+        # wheels while resolving the remaining locked dependencies.
+        native_deps = os.environ.get("SEMANTICA_MACOS_NATIVE_DEPS")
+        if native_deps:
+            install_args.extend(["--find-links", native_deps,
+                                 "--no-binary", "numpy,scipy,opencv-python-headless"])
+            source_wheels = sorted(Path(native_deps).glob("*.whl"))
+            for wheel_path in source_wheels:
+                subprocess.run([uv, "pip", "install", "--python", str(python), "--system",
+                                "--break-system-packages", "--no-deps", str(wheel_path)], check=True)
+        else:
+            install_args.extend(["--no-binary", "opencv-python-headless"])
         os.environ["CMAKE_ARGS"] = (
             os.environ.get("CMAKE_ARGS", "")
             + " -DWITH_LAPACK=OFF -DWITH_BLAS=OFF -DWITH_ACCELERATE=OFF"

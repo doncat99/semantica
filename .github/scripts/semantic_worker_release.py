@@ -64,11 +64,20 @@ def build_bundle(args: argparse.Namespace) -> None:
         raise ValueError(f"missing immutable runtime constraints: {constraint}")
     os.environ["UV_CONSTRAINT"] = str(constraint)
     os.environ["UV_TORCH_BACKEND"] = profile["torchBackend"]
-    if args.target == "darwin-arm64":
-        os.environ["SEMANTICA_MACOS_HEADLESS"] = "1"
     wheel = args.wheel.resolve()
     native_inputs = args.native_inputs.resolve()
     models = args.models.resolve()
+    if args.target == "darwin-arm64":
+        os.environ["SEMANTICA_MACOS_HEADLESS"] = "1"
+        # The macOS worker cannot consume the published CPU wheels for the
+        # scientific stack: they are built against Apple's Accelerate
+        # compatibility symbols.  The native job builds the replacement
+        # wheels before invoking this command and exposes them through this
+        # directory.  Keep the directory in the receipt so the immutable
+        # bundle records which source-built inputs were admitted.
+        native_deps = native_inputs / "macos-native-deps"
+        if native_deps.is_dir():
+            os.environ["SEMANTICA_MACOS_NATIVE_DEPS"] = str(native_deps)
     python = native_inputs / target["python"]
     run([
         str(python), "-I", "-B", "semantica/bundle.py",
