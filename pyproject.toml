@@ -266,7 +266,7 @@ media = [
   "librosa>=0.9.0",
   # The worker is headless. The GUI wheel pulls Cocoa/Tk support into the
   # native bundle and is rejected by the Mac App Store scanner.
-  "opencv-python-headless>=4.13.0.92"
+  "opencv-python-headless>=4.8.1.78,<5"
 ]
 
 # ---- GPU ----
