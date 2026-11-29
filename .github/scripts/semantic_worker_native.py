@@ -36,12 +36,12 @@ def build_headless_macos_python(platform_lock, output):
     """Build the release interpreter without Tk/Tcl or framework GUI links."""
     source_archive = output / "python-source.tgz"
     download(platform_lock["pythonSourceUrl"], source_archive, platform_lock["pythonSourceSha256"])
-    build_root = output / "python-build"
-    install_root = output / "python"
+    build_root = output.resolve() / "python-build"
+    install_root = output.resolve() / "python"
     build_root.mkdir(parents=True, exist_ok=True)
     with tarfile.open(source_archive) as archive:
         archive.extractall(build_root, filter="data")
-    source = next(build_root.glob("Python-3.12.11"))
+    source = next(build_root.glob("Python-3.12.11")).resolve()
     configure_script = source / "configure"
     if not configure_script.is_file():
         # Some mirrored CPython source archives omit generated autotools files.
