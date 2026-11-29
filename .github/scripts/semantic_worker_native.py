@@ -29,7 +29,7 @@ def download(url, destination, digest, attempts=4):
     with destination.open("rb") as stream:
         actual = hashlib.file_digest(stream, "sha256").hexdigest()
     if actual != digest:
-        raise ValueError(f"native input digest mismatch: {url}")
+        raise ValueError(f"native input digest mismatch: {url}; expected {digest}, actual {actual}")
 
 
 def build_headless_macos_python(platform_lock, output):
