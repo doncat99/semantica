@@ -35,6 +35,7 @@ def main() -> None:
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     python = args.python.resolve()
+    delocate = python.parent / "delocate-wheel"
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     brew = shutil.which("brew")
@@ -87,7 +88,7 @@ def main() -> None:
             cwd=scratch / "torchvision", env=env)
         for wheel in sorted(wheels.glob("*.whl")):
             if wheel.name.startswith(("torch-", "torchvision-")):
-                run(["delocate-wheel", "-w", str(output), str(wheel)], env=env)
+                run([str(delocate), "-w", str(output), str(wheel)], env=env)
     native_files = [p for p in output.rglob("*") if p.suffix in {".dylib", ".so", ".bundle"}]
     violations: list[dict[str, str]] = []
     for path in native_files:
