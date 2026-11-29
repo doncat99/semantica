@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -52,12 +53,19 @@ def build_headless_macos_python(platform_lock, output):
         raise FileNotFoundError(f"CPython source has no configure script: {source}")
     configure = [str(configure_script), f"--prefix={install_root}",
                  "--without-ensurepip", "--disable-test-modules", "--disable-shared",
+                 "--with-openssl=/opt/homebrew/opt/openssl@3",
                  "ac_cv_header_tk_h=no", "ac_cv_header_tcl_h=no",
                  "ac_cv_lib_tk_Tk_Init=no", "ac_cv_lib_tcl_Tcl_Init=no"]
-    subprocess.run(configure, cwd=source, check=True)
-    subprocess.run(["make", "-j2"], cwd=source, check=True)
+    build_env = os.environ.copy()
+    build_env.update({
+        "CPPFLAGS": "-I/opt/homebrew/opt/openssl@3/include",
+        "LDFLAGS": "-L/opt/homebrew/opt/openssl@3/lib",
+        "PKG_CONFIG_PATH": "/opt/homebrew/opt/openssl@3/lib/pkgconfig",
+    })
+    subprocess.run(configure, cwd=source, env=build_env, check=True)
+    subprocess.run(["make", "-j2"], cwd=source, env=build_env, check=True)
     subprocess.run(["make", "install", "BINLIBDEST=" + str(install_root / "lib/python3.12")],
-                   cwd=source, check=True)
+                   cwd=source, env=build_env, check=True)
     shutil.rmtree(build_root)
     source_archive.unlink()
     (output / "python-release.json").write_text(json.dumps({
