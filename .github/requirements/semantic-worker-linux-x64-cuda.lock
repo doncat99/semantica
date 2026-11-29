@@ -283,7 +283,6 @@ numpy==2.5.4
     #   docling-ibm-models
     #   docling-slim
     #   onnxruntime-gpu
-    #   opencv-python-headless
     #   pandas
     #   rapidocr
     #   safetensors
@@ -380,7 +379,6 @@ openai==3.37.0
     # via
     #   -c .github/requirements/semantic-worker-linux-x64-cuda.lock
     #   semantica (pyproject.toml)
-opencv-python-headless==4.8.1.78
     # via
     #   -c .github/requirements/semantic-worker-linux-x64-cuda.lock
     #   rapidocr
