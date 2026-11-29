@@ -7,7 +7,7 @@
   "platforms": {
     "darwin-arm64": {
       "pythonSourceUrl": "https://www.python.org/ftp/python/3.12.11/Python-3.12.11.tgz",
-      "pythonSourceSha256": "7b8d59af8216044d2313de8120bfc2cc00a9bd2e542f15795e1d616c51faf3d",
+      "pythonSourceSha256": "7b8d59af8216044d2313de8120bfc2cc00a9bd2e542f15795e1d616c51faf3d6",
       "pythonUrl": "https://github.com/astral-sh/python-build-standalone/releases/download/20250612/cpython-3.12.11%2B20250612-aarch64-apple-darwin-install_only.tar.gz",
       "pythonSha256": "c6d4843e8af496f034176908ae3384556680284653a4bff45eff07e43fe4ae34",
       "officeUrl": "https://download.documentfoundation.org/libreoffice/stable/26.2.6/mac/aarch64/LibreOffice_26.2.6_MacOS_aarch64.dmg",
