@@ -447,7 +447,7 @@ pyyaml==6.0.3
     #   rapidocr
     #   transformers
     #   uvicorn
-rapidocr==3.9.2
+rapidocr==3.10.0
     # via
     #   -c .github/requirements/semantic-worker-darwin-arm64.lock
     #   docling-slim
