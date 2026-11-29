@@ -66,6 +66,16 @@ def build_headless_macos_python(platform_lock, output):
     subprocess.run(["make", "-j2"], cwd=source, env=build_env, check=True)
     subprocess.run(["make", "install", "BINLIBDEST=" + str(install_root / "lib/python3.12")],
                    cwd=source, env=build_env, check=True)
+    # CPython's macOS setup can still install tkinter metadata when headers are
+    # discovered indirectly. Remove the GUI-only standard-library pieces from
+    # the release runtime before provenance validation.
+    for gui_path in (
+        install_root / "lib/python3.12/tkinter",
+        install_root / "lib/tk8.6",
+        install_root / "lib/tcl8.6",
+    ):
+        if gui_path.exists():
+            shutil.rmtree(gui_path)
     shutil.rmtree(build_root)
     source_archive.unlink()
     (output / "python-release.json").write_text(json.dumps({
