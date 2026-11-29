@@ -345,8 +345,19 @@ def build_bundle(*, python_root: Path, wheel: Path, models_root: Path, output: P
     constraint = os.environ.get("UV_CONSTRAINT")
     if not constraint:
         raise ValueError("UV_CONSTRAINT must point to the immutable runtime lock")
-    subprocess.run([uv, "pip", "install", "--python", str(python), "--system",
-                    "--break-system-packages", "--requirement", constraint], check=True)
+    install_args = [uv, "pip", "install", "--python", str(python), "--system",
+                    "--break-system-packages", "--requirement", constraint]
+    if os.environ.get("SEMANTICA_MACOS_HEADLESS") == "1":
+        # The published macOS OpenCV wheels are headless in the GUI sense but
+        # still link Accelerate's legacy BLAS symbols (for example _cgemm),
+        # which App Store review rejects. Build the locked source distribution
+        # with every BLAS/Accelerate backend disabled instead.
+        install_args.extend(["--no-binary", "opencv-python-headless"])
+        os.environ["CMAKE_ARGS"] = (
+            os.environ.get("CMAKE_ARGS", "")
+            + " -DWITH_LAPACK=OFF -DWITH_BLAS=OFF -DWITH_ACCELERATE=OFF"
+        ).strip()
+    subprocess.run(install_args, check=True)
     packages = subprocess.run([str(python), "-I", "-B", "-c",
         "import importlib.metadata as m, json; print(json.dumps(sorted((d.metadata['Name'], d.version) for d in m.distributions())))"],
         capture_output=True, text=True, check=True)

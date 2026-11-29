@@ -64,6 +64,8 @@ def build_bundle(args: argparse.Namespace) -> None:
         raise ValueError(f"missing immutable runtime constraints: {constraint}")
     os.environ["UV_CONSTRAINT"] = str(constraint)
     os.environ["UV_TORCH_BACKEND"] = profile["torchBackend"]
+    if args.target == "darwin-arm64":
+        os.environ["SEMANTICA_MACOS_HEADLESS"] = "1"
     wheel = args.wheel.resolve()
     native_inputs = args.native_inputs.resolve()
     models = args.models.resolve()
