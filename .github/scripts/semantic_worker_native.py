@@ -40,6 +40,15 @@ def relocate_copied_dylib_ids(install_root):
         subprocess.run(["codesign", "--force", "--sign", "-", str(library)], check=True)
 
 
+def headless_macos_python_configure_args(configure_script, install_root):
+    return [str(configure_script), f"--prefix={install_root}",
+            "--without-ensurepip", "--disable-test-modules", "--disable-shared",
+            "--enable-loadable-sqlite-extensions",
+            "--with-openssl=/opt/homebrew/opt/openssl@3",
+            "ac_cv_header_tk_h=no", "ac_cv_header_tcl_h=no",
+            "ac_cv_lib_tk_Tk_Init=no", "ac_cv_lib_tcl_Tcl_Init=no"]
+
+
 def build_headless_macos_python(platform_lock, output):
     """Build the release interpreter without Tk/Tcl or framework GUI links."""
     source_archive = output / "python-source.tgz"
@@ -60,11 +69,7 @@ def build_headless_macos_python(platform_lock, output):
         raise FileNotFoundError(f"CPython source has no configure script: {source}")
     # Disable the extension at its build owner, rather than deleting a linked binary.
     (source / "Modules/Setup.local").write_text("*disabled*\n_tkinter\n")
-    configure = [str(configure_script), f"--prefix={install_root}",
-                 "--without-ensurepip", "--disable-test-modules", "--disable-shared",
-                 "--with-openssl=/opt/homebrew/opt/openssl@3",
-                 "ac_cv_header_tk_h=no", "ac_cv_header_tcl_h=no",
-                 "ac_cv_lib_tk_Tk_Init=no", "ac_cv_lib_tcl_Tcl_Init=no"]
+    configure = headless_macos_python_configure_args(configure_script, install_root)
     build_env = os.environ.copy()
     build_env.update({
         "CPPFLAGS": "-I/opt/homebrew/opt/openssl@3/include",
@@ -75,6 +80,9 @@ def build_headless_macos_python(platform_lock, output):
     subprocess.run(["make", "-j2"], cwd=source, env=build_env, check=True)
     subprocess.run(["make", "install", "BINLIBDEST=" + str(install_root / "lib/python3.12")],
                    cwd=source, env=build_env, check=True)
+    subprocess.run([str(install_root / "bin/python3"), "-c",
+                    "import sqlite3; assert callable(sqlite3.Connection.enable_load_extension)"],
+                   check=True)
     # CPython's macOS setup can still install tkinter metadata when headers are
     # discovered indirectly. Remove the GUI-only standard-library pieces from
     # the release runtime before provenance validation.

@@ -56,6 +56,13 @@ def test_core_prepare_does_not_fetch_office_inputs(tmp_path, monkeypatch):
     assert "python-build-standalone" in downloads[0]
 
 
+def test_headless_macos_python_enables_loadable_sqlite_extensions(tmp_path):
+    configure = MODULE.headless_macos_python_configure_args(
+        tmp_path / "configure", tmp_path / "python")
+
+    assert "--enable-loadable-sqlite-extensions" in configure
+
+
 def test_copied_python_libraries_have_relocatable_ids_and_load_after_move(tmp_path):
     import ctypes
     import shutil

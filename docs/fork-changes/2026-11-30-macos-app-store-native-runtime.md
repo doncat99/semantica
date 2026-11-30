@@ -462,3 +462,27 @@ host release remain pending. This tooling/dependency correction changes no store
 schema or product pass criteria; host packaged startup keeps
 journey-packaged-mac-startup as its primary Case. Upstream merges must requalify
 the public LP64 binding declarations and exact official wheel inputs.
+
+### Follow-up: qualification run 46409595798
+
+The darwin-arm64 job built Torch with MPS, passed the complete native bundle
+scan, and passed relocated native scanning, but failed installed-worker model
+acceptance. The bundled CPython had been configured without loadable SQLite
+extensions, so the existing SQLiteVecStore contract could not enable its
+extension and the model task did not start. This run provides no MPS-forward
+evidence and produced no qualified artifact; publication was skipped.
+
+Inspected native owner at b9da39c648b1e54dd7ae6325b81922001da65fff:
+`.github/scripts/semantic_worker_native.py::build_headless_macos_python` builds
+the bundled interpreter consumed by the release builder and relocated worker.
+The fix enables `--enable-loadable-sqlite-extensions` in that owner's pinned
+CPython configure invocation and verifies the installed interpreter exposes
+`sqlite3.Connection.enable_load_extension`. A regression covers the configure
+option. SQLiteVecStore behavior and SQLite contract are unchanged; no fallback
+or second store implementation is introduced.
+
+Focused test and full darwin-arm64 qualification are pending. The next
+qualification must pass relocated worker model acceptance and record actual
+MPS model forwards before artifact publication or host pin changes. Upstream
+merge assessment: narrow release-interpreter build configuration; revalidate
+when the pinned CPython source or SQLite build changes.
