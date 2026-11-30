@@ -135,3 +135,37 @@ def test_wheel_audit_finishes_inventory_after_a_failure(tmp_path):
     with pytest.raises(ValueError, match='_caxpy'):
         module.audit_wheels(tmp_path)
     assert len(list(tmp_path.glob('*-audit.json'))) == 2
+
+
+def test_pdfium_build_removes_only_unused_appkit_link_at_source_owner(tmp_path):
+    source = tmp_path / 'pypdfium2'
+    (source / 'setupsrc').mkdir(parents=True)
+    (source / 'setupsrc/build_toolchained.py').write_text(
+        'def patch_pdfium(*args):\n    shared_autopatches(PDFiumDir)\n')
+    pdfium = tmp_path / 'pdfium'
+    pdfium.mkdir()
+    build = pdfium / 'BUILD.gn'
+    build.write_text('frameworks = [\n      "AppKit.framework",\n      "CoreFoundation.framework",\n]\n')
+    module.prepare_pdfium_builder(source)
+    scope = {'PDFiumDir': pdfium, 'shared_autopatches': lambda root: None,
+             'run_cmd': lambda *args, **kwargs: module.PDFIUM_REVISION}
+    exec((source / 'setupsrc/build_toolchained.py').read_text(), scope)
+    scope['patch_pdfium']()
+    assert 'AppKit' not in build.read_text()
+    assert 'CoreFoundation.framework' in build.read_text()
+    build.write_text('frameworks = ["AppKit.framework"]')
+    scope['run_cmd'] = lambda *args, **kwargs: 'wrong-revision'
+    with pytest.raises(ValueError, match='PDFium source revision'):
+        scope['patch_pdfium']()
+    assert 'AppKit' in build.read_text()
+
+
+def test_opencv_source_build_disables_gui_blas_video_and_retains_image_ops():
+    env = module.opencv_build_env({})
+    assert env['ENABLE_HEADLESS'] == '1'
+    flags = env['CMAKE_ARGS'].split()
+    for flag in ('-DWITH_LAPACK=OFF', '-DWITH_ACCELERATE=OFF', '-DWITH_OPENCL=OFF',
+                 '-DWITH_FFMPEG=OFF', '-DWITH_AVFOUNDATION=OFF', '-DWITH_QT=OFF',
+                 '-DWITH_COCOA=OFF', '-DBUILD_opencv_highgui=OFF', '-DBUILD_opencv_videoio=OFF'):
+        assert flag in flags
+    assert '-DBUILD_LIST=core,imgproc,imgcodecs,python3' in flags

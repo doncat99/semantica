@@ -24,12 +24,12 @@ def test_all_worker_locks_pin_the_native_store_dependency():
         assert re.search(r"^pyoxigraph==\S+$", lock.read_text(), re.M), lock.name
 
 
-def test_worker_locks_exclude_gui_or_unused_opencv_runtime():
+def test_worker_locks_include_headless_opencv_used_by_tableformer_and_ocr():
     locks = sorted((Path(__file__).parents[1] / ".github/requirements").glob("semantic-worker-*.lock"))
     for lock in locks:
         contents = lock.read_text()
         assert "opencv-python==" not in contents, lock.name
-        assert "opencv-python-headless==" not in contents, lock.name
+        assert "opencv-python-headless==4.13.0.92" in contents, lock.name
 
 
 def test_darwin_native_lock_pins_headless_source_runtime():

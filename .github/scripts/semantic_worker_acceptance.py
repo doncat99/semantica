@@ -62,6 +62,16 @@ assert Path(parse_source.__code__.co_filename).is_relative_to(root)
 selected_packages = dict(release["packages"])
 for package in ("docling", "docling-slim", "docling-ibm-models"):
     assert version(package) == selected_packages[package], package
+# Exercise the image operations used by TableFormer and RapidOCR after relocation.
+import cv2
+import numpy as np
+from docling_ibm_models.tableformer.data_management import functional as table_images
+from docling_ibm_models.tableformer.data_management.tf_predictor import TFPredictor
+pixels = np.full((16, 24, 3), 127, dtype=np.uint8)
+assert table_images.resize(pixels, (8, 12)).shape[:2] == (8, 12)
+ok, encoded = cv2.imencode('.png', pixels)
+assert ok and np.array_equal(cv2.imdecode(encoded, cv2.IMREAD_COLOR), pixels)
+assert cv2.dilate(np.ones((3, 3), dtype=np.uint8), None).shape == (3, 3)
 from docling.datamodel.pipeline_options import PdfPipelineOptions
 from docling.models.stages.code_formula.native_formula import transcribe_native_fraction
 assert "do_native_formula_enrichment" in PdfPipelineOptions.model_fields

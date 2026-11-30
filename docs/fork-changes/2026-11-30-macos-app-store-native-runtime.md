@@ -184,3 +184,49 @@ delocate test skipped; isolated delocate suite: all seven native tests passed.
 Full artifact scan, relocated acceptance and publication remain pending.
 No product schema/Case change; no data mutation. Upstream merge assessment:
 fork scientific build configuration only, revalidate when SciPy changes.
+
+### Follow-up: qualification run 46345830304
+
+All four scientific wheels passed the complete native audit; Linux and Windows
+passed relocated acceptance. The assembled macOS bundle still failed with nine
+findings: copied CPython OpenSSL/lzma dylibs retained Homebrew LC_ID_DYLIB values,
+the resolver installed GUI OpenCV/FFmpeg, and PDFium linked AppKit. No artifact
+was published and no OntoScience pin was advanced.
+
+Inspected native owners at 9845f724: bundle.py::build_bundle,
+semantic_worker_native.py::build_headless_macos_python and
+build_macos_native_deps.py. The bundle now installs the complete immutable lock
+without resolving additional dependencies. CPython's existing delocation owner
+also normalizes copied dylib IDs to @rpath and signs the changed images; load
+references remain managed by delocate. A real Mach-O regression proves relocation
+and loading after deleting the original tree.
+
+Correction to the earlier "unused OpenCV" assumption: the exact published
+4.0.4+ontoscience.3 models wheel imports cv2 in TableFormer functional.py and
+TFPredictor; RapidOCR also uses image operations. Removing OpenCV would break
+parsing. All six locks now explicitly carry opencv-python-headless 4.13.0.92.
+macOS builds the exact opencv-python tag 92 commit 4ddfc013 from source, keeping
+core/imgproc/imgcodecs/Python and disabling GUI, video, OpenCL, BLAS/LAPACK and
+Accelerate. Other platforms consume the pinned headless wheel. The erroneous
+"no OpenCV" lock assertion is replaced with its real required dependency.
+
+PDFium is rebuilt through pypdfium2 5.13.0's existing sourcebuild-toolchained
+owner. Its chromium/7913 source is checked against full commit 5e6d1de5 and its
+binding generator is pinned to full commit 4f5d6e46. Inspection of the native
+mac renderer shows CoreGraphics C calls and no production Objective-C AppKit
+consumer; the single redundant root BUILD.gn AppKit link is removed at source.
+Revision or patch-context drift fails explicitly. CoreGraphics rendering remains
+required and is exercised by the existing relocated PDF/OCR acceptance.
+The macOS bundle now requires six receipt-hashed custom wheels. No dylib is
+removed and no scan exemption, forbidden-symbol list or acceptance threshold
+is weakened. Relocated acceptance additionally exercises TableFormer's cv2
+resize, PNG encode/decode and dilation, and imports its actual predictor.
+
+Red specifications reproduced the missing headless lock, incomplete receipt,
+missing OpenCV recipe, dependency re-resolution and dylib ID failures. Focused
+suite: 72 passed, one optional local delocate test skipped. This verifies tooling,
+not the new source builds or final worker. Full native scan, relocated acceptance,
+publication and the host pin/release are still pending. No product/data schema
+change; no-case rationale is dependency/tooling remediation, with packaged startup
+remaining the host journey owner. Upstream merge assessment: narrow release-source
+patches must be rechecked when OpenCV, PDFium or pypdfium2 pins change.

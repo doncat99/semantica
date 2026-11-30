@@ -33,6 +33,13 @@ def download(url, destination, digest, attempts=4):
         raise ValueError(f"native input digest mismatch: {url}; expected {digest}, actual {actual}")
 
 
+def relocate_copied_dylib_ids(install_root):
+    # delocate-path repairs references but leaves copied libraries' build-host IDs.
+    for library in sorted((install_root / ".dylibs").glob("*.dylib")):
+        subprocess.run(["install_name_tool", "-id", f"@rpath/{library.name}", str(library)], check=True)
+        subprocess.run(["codesign", "--force", "--sign", "-", str(library)], check=True)
+
+
 def build_headless_macos_python(platform_lock, output):
     """Build the release interpreter without Tk/Tcl or framework GUI links."""
     source_archive = output / "python-source.tgz"
@@ -81,6 +88,7 @@ def build_headless_macos_python(platform_lock, output):
     # Includes extensionless Python executables and their transitive OpenSSL links.
     subprocess.run(["uv", "tool", "run", "--from", "delocate==0.13.0", "delocate-path",
                     "-L", ".dylibs", str(install_root)], check=True)
+    relocate_copied_dylib_ids(install_root)
     shutil.rmtree(build_root)
     source_archive.unlink()
     (output / "python-release.json").write_text(json.dumps({

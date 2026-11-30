@@ -16,9 +16,13 @@ ROOT = Path(__file__).resolve().parents[2]
 OPENBLAS_URL = 'https://files.pythonhosted.org/packages/fb/4d/13b7ac90331a8a63b02079724a79f5a5de51f2cebeaca4faf66216e34c6e/scipy_openblas32-0.3.34.481.3-py3-none-macosx_11_0_arm64.whl'
 OPENBLAS_SHA256 = '813bb8101da2f64555c4a5e71c3714539d92b0b4f1841ec12b80d50e56cde46c'
 SOURCES = {
+    'opencv_python_headless': ('https://github.com/opencv/opencv-python.git', '92', '4ddfc013fd1f13d9b9e379dbebf2cdbeb052e7f8'),
     'torch': ('https://github.com/pytorch/pytorch.git', 'v2.11.0', '70d99e998b4955e0049d13a98d77ae1b14db1f45'),
     'torchvision': ('https://github.com/pytorch/vision.git', 'v0.26.0', '336d36e8db990a905498c73933e35231876e28bc'),
+    'pypdfium2': ('https://github.com/pypdfium2-team/pypdfium2.git', '5.13.0', 'a4659102e4c258ee18c661232c0f9763f6c85ad0'),
 }
+PDFIUM_REVISION = '5e6d1de5071fb1d0730e45604a6885eed7f2d6b1'
+CTYPESGEN_REVISION = '4f5d6e46aa40bb6bc55c5377434eee75ec0ef346'
 
 
 def run(args: list[str], *, env: dict[str, str] | None = None, cwd: Path | None = None) -> None:
@@ -37,6 +41,27 @@ def prepare_torch_cmake(source: Path) -> None:
     dependencies.write_text('include(CheckFunctionExists)\n' + dependencies.read_text())
 
 
+def prepare_pdfium_builder(source: Path) -> None:
+    # PDFium's mac renderer uses CoreGraphics; its root AppKit link is unused.
+    builder = source / 'setupsrc/build_toolchained.py'
+    anchor = '    shared_autopatches(PDFiumDir)'
+    patch = f'''
+    revision = run_cmd(["git", "rev-parse", "HEAD"], cwd=PDFiumDir, capture=True).strip()
+    if revision != {PDFIUM_REVISION!r}:
+        raise ValueError(f"PDFium source revision mismatch: {{revision}}")
+    build_file = PDFiumDir / "BUILD.gn"
+    content = build_file.read_text()
+    appkit = '      "AppKit.framework",\\n'
+    if content.count(appkit) != 1:
+        raise ValueError("PDFium AppKit build contract changed")
+    build_file.write_text(content.replace(appkit, ""))
+'''
+    content = builder.read_text()
+    if content.count(anchor) != 1:
+        raise ValueError('pypdfium2 source build contract changed')
+    builder.write_text(content.replace(anchor, anchor + patch))
+
+
 def scipy_build_env(env: dict[str, str]) -> dict[str, str]:
     # SciPy's LP64 C shims and ODRPACK Fortran callers share this private ABI.
     names = (
@@ -53,6 +78,21 @@ def scipy_build_env(env: dict[str, str]) -> dict[str, str]:
     return env | {
         'CFLAGS': ' '.join([env.get('CFLAGS', ''), *c_flags]).strip(),
         'FFLAGS': ' '.join([env.get('FFLAGS', ''), *fortran_flags]).strip(),
+    }
+
+
+def opencv_build_env(env: dict[str, str]) -> dict[str, str]:
+    # TableFormer and RapidOCR use image operations, never GUI/video or BLAS.
+    return env | {
+        'ENABLE_HEADLESS': '1', 'ENABLE_CONTRIB': '0',
+        'CMAKE_BUILD_PARALLEL_LEVEL': '3',
+        'CMAKE_ARGS': ' '.join((
+            '-DBUILD_LIST=core,imgproc,imgcodecs,python3',
+            '-DWITH_LAPACK=OFF', '-DWITH_ACCELERATE=OFF', '-DWITH_OPENCL=OFF',
+            '-DWITH_FFMPEG=OFF', '-DWITH_AVFOUNDATION=OFF', '-DWITH_QT=OFF',
+            '-DWITH_COCOA=OFF', '-DBUILD_opencv_highgui=OFF', '-DBUILD_opencv_videoio=OFF',
+            '-DCMAKE_POLICY_VERSION_MINIMUM=3.5',
+        )),
     }
 
 
@@ -153,7 +193,8 @@ def main() -> None:
             'MAX_JOBS': '3', 'CMAKE_BUILD_PARALLEL_LEVEL': '3',
             'PYTORCH_BUILD_VERSION': '2.11.0', 'PYTORCH_BUILD_NUMBER': '0',
         }
-        for package, (url, tag, revision) in SOURCES.items():
+        for package in ('opencv_python_headless', 'pypdfium2', 'torch', 'torchvision'):
+            url, tag, revision = SOURCES[package]
             source = scratch / package
             run(['git', 'clone', '--depth', '1', '--branch', tag, url, str(source)])
             actual = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=source, text=True).strip()
@@ -162,7 +203,19 @@ def main() -> None:
             if package == 'torch':
                 prepare_torch_cmake(source)
                 run(['git', 'submodule', 'update', '--init', '--recursive', '--depth', '1'], cwd=source)
-            package_env = torch_env if package == 'torch' else torchvision_build_env(env)
+            if package == 'opencv_python_headless':
+                run(['git', 'submodule', 'update', '--init', '--depth', '1', 'opencv'], cwd=source)
+            package_env = opencv_build_env(env) if package == 'opencv_python_headless' else torch_env if package == 'torch' else torchvision_build_env(env) if package == 'torchvision' else env | {
+                'PDFIUM_PLATFORM': 'sourcebuild-toolchained',
+                'PDFIUM_VER': '7913', 'MACOSX_DEPLOYMENT_TARGET': '12.0',
+                'SYSTEM_VERSION_COMPAT': '0',
+            }
+            if package == 'pypdfium2':
+                prepare_pdfium_builder(source)
+                # The upstream build requirements name a branch; bind it immutably.
+                config = source / 'pyproject.toml'
+                config.write_text(config.read_text().replace(
+                    'ctypesgen@pypdfium2', f'ctypesgen@{CTYPESGEN_REVISION}'))
             install_build_requirements(python, source, package_env)
             run([str(python), '-m', 'build', '--wheel', '--no-isolation', '--outdir', str(wheels)], cwd=source, env=package_env)
             # torchvision must build against this exact Torch, including its runtime dependencies.
@@ -179,7 +232,11 @@ def main() -> None:
                     for name, (url, tag, revision) in SOURCES.items()},
         'openblas': {'url': OPENBLAS_URL, 'sha256': OPENBLAS_SHA256},
         'sourcePatches': {'torch': 'include(CheckFunctionExists) in cmake/Dependencies.cmake',
-                          'scipy': 'private semantica_ LP64 shim ABI in C and Fortran'},
+                          'scipy': 'private semantica_ LP64 shim ABI in C and Fortran',
+                          'pdfium': 'remove unused AppKit link from root BUILD.gn',
+                          'opencv': 'headless core/imgproc/imgcodecs/python3; no BLAS or video'},
+        'pdfiumRevision': PDFIUM_REVISION,
+        'ctypesgenRevision': CTYPESGEN_REVISION,
         'toolchain': toolchain.splitlines(),
         'fortranCompiler': fortran.splitlines(),
         'audit': report,

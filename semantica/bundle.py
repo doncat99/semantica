@@ -355,8 +355,8 @@ def macos_native_wheels(directory: Path) -> list[Path]:
             raise ValueError(f"duplicate macOS native package: {package}")
         packages.add(package)
         wheels.append(path.resolve())
-    if packages != {"numpy", "scipy", "torch", "torchvision"} or set(directory.glob("*.whl")) != {directory / p.name for p in wheels}:
-        raise ValueError("macOS requires exactly the four qualified scientific wheels")
+    if packages != {"numpy", "scipy", "torch", "torchvision", "pypdfium2", "opencv_python_headless"} or set(directory.glob("*.whl")) != {directory / p.name for p in wheels}:
+        raise ValueError("macOS requires exactly the six qualified native wheels")
     return wheels
 
 
@@ -406,7 +406,7 @@ def build_bundle(*, python_root: Path, wheel: Path, models_root: Path, output: P
     if not constraint:
         raise ValueError("UV_CONSTRAINT must point to the immutable runtime lock")
     install_args = [uv, "pip", "install", "--python", str(python), "--system",
-                    "--break-system-packages", "--requirement", constraint]
+                    "--break-system-packages", "--no-deps", "--requirement", constraint]
     if os.environ.get("SEMANTICA_MACOS_HEADLESS") == "1":
         native_deps = os.environ.get("SEMANTICA_MACOS_NATIVE_DEPS")
         if not native_deps:

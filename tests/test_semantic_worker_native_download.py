@@ -54,3 +54,29 @@ def test_core_prepare_does_not_fetch_office_inputs(tmp_path, monkeypatch):
 
     assert len(downloads) == 1
     assert "python-build-standalone" in downloads[0]
+
+
+def test_copied_python_libraries_have_relocatable_ids_and_load_after_move(tmp_path):
+    import ctypes
+    import shutil
+    import subprocess
+    import sys
+    import pytest
+    if sys.platform != 'darwin':
+        pytest.skip('requires Mach-O linker and loader')
+    root = tmp_path / 'python'
+    libs = root / '.dylibs'
+    libs.mkdir(parents=True)
+    source = tmp_path / 'probe.c'
+    source.write_text('int native_value(void) { return 42; }\n')
+    library = libs / 'libprobe.dylib'
+    subprocess.run(['clang', '-dynamiclib', str(source), '-install_name',
+                    '/opt/homebrew/lib/libprobe.dylib', '-o', str(library)], check=True)
+    MODULE.relocate_copied_dylib_ids(root)
+    relocated = tmp_path / 'relocated'
+    shutil.move(root, relocated)
+    library = relocated / '.dylibs/libprobe.dylib'
+    links = subprocess.check_output(['otool', '-D', str(library)], text=True)
+    assert '/opt/homebrew/' not in links
+    assert '@rpath/libprobe.dylib' in links
+    assert ctypes.CDLL(str(library)).native_value() == 42
