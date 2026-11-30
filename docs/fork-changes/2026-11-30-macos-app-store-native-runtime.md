@@ -77,3 +77,15 @@ these are not the `_dgemm_` API either. Tests cover that distinction, and nm
 checks local as well as external symbols. Failed wheel audit reports are copied
 out of temporary extraction directories; CI uploads diagnostic JSON even on
 failure. Native wheel cache identity includes the build recipe, lock and auditor.
+
+### Follow-up: qualification run 46326055580
+
+Headless Python and NumPy source builds passed. SciPy metadata failed because
+macos-15 had no discoverable Fortran compiler (`Unknown compiler: gfortran`).
+The workflow now installs gcc@14 and pkgconf explicitly, supplies its versioned
+Fortran executable through FC, and records the compiler version in the wheel
+receipt. The wheel cache also binds the workflow toolchain recipe. Fortran
+runtime libraries remain subject to delocation and the same full native scan;
+this does not qualify the artifact before the rerun and worker acceptance pass.
+The failed CI build is the reproduction; this is a build-environment correction,
+not a product contract or scan-policy change.

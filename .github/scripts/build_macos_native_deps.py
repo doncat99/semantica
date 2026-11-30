@@ -112,12 +112,14 @@ def main() -> None:
             run([str(python.parent / 'delocate-wheel'), '-w', str(output), str(wheel)], env=env)
         report = audit_wheels(output)
         toolchain = subprocess.check_output([str(python), '-m', 'pip', 'freeze', '--all'], text=True)
+        fortran = subprocess.check_output([env['FC'], '--version'], text=True)
     receipt = {
         'recipe': 'macos-namespaced-openblas-eigen',
         'sources': {name: {'url': url, 'tag': tag, 'revision': revision}
                     for name, (url, tag, revision) in SOURCES.items()},
         'openblas': {'url': OPENBLAS_URL, 'sha256': OPENBLAS_SHA256},
         'toolchain': toolchain.splitlines(),
+        'fortranCompiler': fortran.splitlines(),
         'audit': report,
         'files': [{'path': p.name, 'sha256': hashlib.sha256(p.read_bytes()).hexdigest()}
                   for p in sorted(output.glob('*.whl'))],

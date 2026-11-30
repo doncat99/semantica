@@ -89,10 +89,13 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: native-inputs/macos-native-deps
-          key: macos-arm64-cp312-native-${{ hashFiles('.github/scripts/build_macos_native_deps.py', '.github/requirements/semantic-worker-darwin-arm64.lock', 'semantica/bundle.py') }}
+          key: macos-arm64-cp312-native-${{ hashFiles('.github/scripts/build_macos_native_deps.py', '.github/requirements/semantic-worker-darwin-arm64.lock', 'semantica/bundle.py', '.github/workflows/semantic-worker-native.yml') }}
       - name: Build macOS scientific dependencies without Accelerate
         if: matrix.target == 'darwin-arm64' && steps.macos-wheels.outputs.cache-hit != 'true'
         run: |
+          brew install gcc@14 pkgconf
+          export FC="$(brew --prefix gcc@14)/bin/gfortran-14"
+          "$FC" --version
           native-inputs/${{ matrix.python }} -I -B .github/scripts/build_macos_native_deps.py \
             --python native-inputs/${{ matrix.python }} \
             --output native-inputs/macos-native-deps
