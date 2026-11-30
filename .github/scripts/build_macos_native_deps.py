@@ -37,6 +37,23 @@ def prepare_torch_cmake(source: Path) -> None:
     dependencies.write_text('include(CheckFunctionExists)\n' + dependencies.read_text())
 
 
+def torchvision_build_env(env: dict[str, str]) -> dict[str, str]:
+    return env | {'BUILD_VERSION': '0.26.0', 'FORCE_CUDA': '0',
+                  'LDFLAGS': (env.get('LDFLAGS', '') + ' -Wl,-rpath,@loader_path/../torch/lib').strip()}
+
+
+def delocate_wheels(python: Path, wheels: Path, output: Path,
+                    env: dict[str, str], torch_lib: Path) -> None:
+    for wheel in sorted(wheels.glob('*.whl')):
+        args = [str(python.parent / 'delocate-wheel'), '-w', str(output)]
+        wheel_env = env
+        if wheel.name.startswith('torchvision-'):
+            # Torch owns these libraries; preserve the sibling-package rpath.
+            args += ['--exclude', str(torch_lib)]
+            wheel_env = env | {'DYLD_LIBRARY_PATH': str(torch_lib)}
+        run([*args, str(wheel)], env=wheel_env)
+
+
 def audit_wheels(directory: Path) -> list[dict]:
     wheels = sorted(directory.glob('*.whl'))
     if not wheels:
@@ -110,13 +127,14 @@ def main() -> None:
             if package == 'torch':
                 prepare_torch_cmake(source)
                 run(['git', 'submodule', 'update', '--init', '--recursive', '--depth', '1'], cwd=source)
-            package_env = torch_env if package == 'torch' else env | {'BUILD_VERSION': '0.26.0', 'FORCE_CUDA': '0'}
+            package_env = torch_env if package == 'torch' else torchvision_build_env(env)
             install_build_requirements(python, source, package_env)
             run([str(python), '-m', 'build', '--wheel', '--no-isolation', '--outdir', str(wheels)], cwd=source, env=package_env)
             # torchvision must build against this exact Torch, including its runtime dependencies.
             run([str(python), '-m', 'pip', 'install', str(next(wheels.glob(f'{package}-*.whl')))], env=env)
-        for wheel in sorted(wheels.glob('*.whl')):
-            run([str(python.parent / 'delocate-wheel'), '-w', str(output), str(wheel)], env=env)
+        torch_lib = Path(subprocess.check_output([str(python), '-c',
+            'import sysconfig; print(sysconfig.get_path("purelib"))'], text=True).strip()) / 'torch/lib'
+        delocate_wheels(python, wheels, output, env, torch_lib)
         report = audit_wheels(output)
         toolchain = subprocess.check_output([str(python), '-m', 'pip', 'freeze', '--all'], text=True)
         fortran = subprocess.check_output([env['FC'], '--version'], text=True)

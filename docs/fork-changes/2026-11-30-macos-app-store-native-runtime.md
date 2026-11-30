@@ -121,3 +121,28 @@ test deselected. Full macOS scan/worker qualification remains pending. Native
 owner: build_macos_native_deps.py, inspected at e65f84a6; caller: native release
 workflow. Upstream merge assessment: narrow build fix for pinned PyTorch, to be
 reviewed when its source pin changes; no alternate runtime or product Case.
+
+### Follow-up: qualification run 46329273981
+
+PyTorch and torchvision source compilation both succeeded. Wheel delocation then
+failed because torchvision's @rpath/libtorch_python.dylib was outside its isolated
+wheel extraction directory. The existing build_macos_native_deps.py owner now
+links torchvision with @loader_path/../torch/lib, resolves its exact installed
+custom Torch through a build-only DYLD_LIBRARY_PATH, and excludes that specific
+Torch directory from copying into the torchvision wheel. This is a packaging
+copy filter, not a native-audit exemption: Torch is still independently delocated
+and fully scanned; the assembled relocated worker must load both packages.
+No missing-dependency suppression is enabled, and external image libraries still
+must be copied and scanned. This avoids shipping a second libtorch runtime.
+Inspected owner revision: 24dfdca6; callers: native release workflow and wheel
+qualification. Deleted path: unconfigured independent torchvision delocation.
+
+A real macOS clang/delocate regression reproduces the original missing-library
+failure, then verifies no libtorch copy in torchvision and successful dylib
+execution after relocating both packages and deleting the build installation.
+All 65 focused tests pass across the existing venv suite (64 passed, the new
+optional-delocate test skipped) and an isolated delocate 0.13.0 run (all 5 native
+wheel tests passed, including that new test). Full artifact scan/acceptance and
+publication remain pending. No product contract, Case or scan policy changed.
+Upstream merge assessment: fork packaging only; retain while custom Torch is an
+independently installed worker dependency.

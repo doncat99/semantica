@@ -47,3 +47,47 @@ def test_torch_eigen_configuration_loads_function_probe_without_find_blas(tmp_pa
     result = subprocess.run(['cmake', '-S', str(tmp_path), '-B', str(tmp_path / 'build')],
                             capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_torchvision_delocation_keeps_one_relocatable_torch_owner(tmp_path):
+    import os
+    import sys
+    import ctypes
+    if sys.platform != 'darwin':
+        pytest.skip('requires Mach-O linker and loader')
+    pytest.importorskip('delocate')
+    installed = tmp_path / 'installed'
+    torch_lib = installed / 'torch/lib'
+    vision = installed / 'torchvision'
+    torch_lib.mkdir(parents=True)
+    vision.mkdir()
+    (tmp_path / 'torch.c').write_text('int torch_value(void) { return 42; }\n')
+    (tmp_path / 'vision.c').write_text('extern int torch_value(void); int vision_value(void) { return torch_value(); }\n')
+    subprocess.run(['clang', '-dynamiclib', str(tmp_path / 'torch.c'), '-install_name',
+                    '@rpath/libtorch_probe.dylib', '-o', str(torch_lib / 'libtorch_probe.dylib')], check=True)
+    env = module.torchvision_build_env(os.environ.copy())
+    subprocess.run(['clang', '-dynamiclib', str(tmp_path / 'vision.c'), '-L' + str(torch_lib),
+                    '-ltorch_probe', *env['LDFLAGS'].split(), '-o', str(vision / 'image.so')], check=True)
+    wheels = tmp_path / 'wheels'
+    wheels.mkdir()
+    wheel = wheels / 'torchvision-0.26.0-cp312-cp312-macosx_11_0_arm64.whl'
+    with zipfile.ZipFile(wheel, 'w') as archive:
+        archive.write(vision / 'image.so', 'torchvision/image.so')
+        archive.writestr('torchvision-0.26.0.dist-info/WHEEL',
+                          'Wheel-Version: 1.0\nRoot-Is-Purelib: false\nTag: cp312-cp312-macosx_11_0_arm64\n')
+        archive.writestr('torchvision-0.26.0.dist-info/RECORD', '')
+    output = tmp_path / 'output'
+    output.mkdir()
+    isolated = subprocess.run([str(Path(sys.executable).parent / 'delocate-wheel'),
+                               '-w', str(output), str(wheel)], capture_output=True, text=True)
+    assert isolated.returncode != 0
+    assert 'libtorch_probe.dylib not found' in isolated.stderr
+    module.delocate_wheels(Path(sys.executable), wheels, output, os.environ.copy(), torch_lib)
+    relocated = tmp_path / 'relocated'
+    with zipfile.ZipFile(next(output.glob('*.whl'))) as archive:
+        assert not any('libtorch' in name for name in archive.namelist())
+        archive.extractall(relocated)
+    shutil.copytree(installed / 'torch', relocated / 'torch')
+    shutil.rmtree(installed)
+    library = ctypes.CDLL(str(relocated / 'torchvision/image.so'))
+    assert library.vision_value() == 42
