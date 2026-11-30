@@ -245,3 +245,24 @@ API scopes; GUI, video, BLAS and Accelerate remain disabled. No empty marker is
 fabricated and no packaging or native check is bypassed. The regression first
 failed on the incomplete module list. Actual source build and full worker
 qualification remain pending; Case and upstream-merge boundaries are unchanged.
+
+### Follow-up: qualification run 46361470537
+
+OpenCV now built and installed successfully; Linux and Windows again passed
+relocated acceptance. macOS stopped before PDFium compilation because ctypesgen
+4f5d6e46 had removed its Python packaging entrypoints. No audit/acceptance or
+publication success is claimed. Inspected pypdfium2 5.13.0's build requirements,
+`setupsrc/base.py::run_ctypesgen`, and ctypesgen history: removal happened in
+acf90580 on September 3, after pypdfium2 5.13.0 shipped on August 13.
+The existing `prepare_pdfium_builder` owner now binds its requirements to
+956523ebca0a5d6dcf93aa3eea2454e295470031, the installable generator present at
+that release. Mutable dependency context drift fails explicitly. This is the
+single supported build input, not a runtime fallback.
+
+The dependency regression failed before the fix. Focused suite: 72 passed,
+one optional local delocate test skipped. Separately installed that exact
+ctypesgen checkout into an isolated environment and generated C bindings using
+the pypdfium2 command arguments; fork marker, generated constant and function
+were verified. Full PDFium build, final scan, relocated acceptance and artifact
+publication remain pending. Case/data-schema boundaries are unchanged;
+upstream merge assessment: requalify the generator pin with pypdfium2 updates.

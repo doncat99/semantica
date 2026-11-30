@@ -137,16 +137,23 @@ def test_wheel_audit_finishes_inventory_after_a_failure(tmp_path):
     assert len(list(tmp_path.glob('*-audit.json'))) == 2
 
 
-def test_pdfium_build_removes_only_unused_appkit_link_at_source_owner(tmp_path):
+def test_pdfium_build_removes_only_unused_appkit_link_at_source_owner(tmp_path, monkeypatch):
     source = tmp_path / 'pypdfium2'
     (source / 'setupsrc').mkdir(parents=True)
     (source / 'setupsrc/build_toolchained.py').write_text(
         'def patch_pdfium(*args):\n    shared_autopatches(PDFiumDir)\n')
+    (source / 'pyproject.toml').write_text(
+        '[build-system]\nrequires=["ctypesgen @ git+https://github.com/pypdfium2-team/ctypesgen@pypdfium2"]\n')
     pdfium = tmp_path / 'pdfium'
     pdfium.mkdir()
     build = pdfium / 'BUILD.gn'
     build.write_text('frameworks = [\n      "AppKit.framework",\n      "CoreFoundation.framework",\n]\n')
     module.prepare_pdfium_builder(source)
+    calls = []
+    monkeypatch.setattr(module, 'run', lambda args, **kwargs: calls.append(args))
+    module.install_build_requirements(Path('/build/bin/python'), source, {})
+    # The version present when pypdfium2 5.13.0 shipped still has Python packaging.
+    assert calls[0][-1].endswith('@956523ebca0a5d6dcf93aa3eea2454e295470031')
     scope = {'PDFiumDir': pdfium, 'shared_autopatches': lambda root: None,
              'run_cmd': lambda *args, **kwargs: module.PDFIUM_REVISION}
     exec((source / 'setupsrc/build_toolchained.py').read_text(), scope)

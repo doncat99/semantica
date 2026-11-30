@@ -22,7 +22,8 @@ SOURCES = {
     'pypdfium2': ('https://github.com/pypdfium2-team/pypdfium2.git', '5.13.0', 'a4659102e4c258ee18c661232c0f9763f6c85ad0'),
 }
 PDFIUM_REVISION = '5e6d1de5071fb1d0730e45604a6885eed7f2d6b1'
-CTYPESGEN_REVISION = '4f5d6e46aa40bb6bc55c5377434eee75ec0ef346'
+# Match the installable generator available when pypdfium2 5.13.0 shipped.
+CTYPESGEN_REVISION = '956523ebca0a5d6dcf93aa3eea2454e295470031'
 
 
 def run(args: list[str], *, env: dict[str, str] | None = None, cwd: Path | None = None) -> None:
@@ -42,6 +43,12 @@ def prepare_torch_cmake(source: Path) -> None:
 
 
 def prepare_pdfium_builder(source: Path) -> None:
+    config = source / 'pyproject.toml'
+    content = config.read_text()
+    dependency = 'ctypesgen@pypdfium2'
+    if dependency not in content:
+        raise ValueError('pypdfium2 ctypesgen dependency contract changed')
+    config.write_text(content.replace(dependency, f'ctypesgen@{CTYPESGEN_REVISION}'))
     # PDFium's mac renderer uses CoreGraphics; its root AppKit link is unused.
     builder = source / 'setupsrc/build_toolchained.py'
     anchor = '    shared_autopatches(PDFiumDir)'
@@ -213,10 +220,6 @@ def main() -> None:
             }
             if package == 'pypdfium2':
                 prepare_pdfium_builder(source)
-                # The upstream build requirements name a branch; bind it immutably.
-                config = source / 'pyproject.toml'
-                config.write_text(config.read_text().replace(
-                    'ctypesgen@pypdfium2', f'ctypesgen@{CTYPESGEN_REVISION}'))
             install_build_requirements(python, source, package_env)
             run([str(python), '-m', 'build', '--wheel', '--no-isolation', '--outdir', str(wheels)], cwd=source, env=package_env)
             # torchvision must build against this exact Torch, including its runtime dependencies.
