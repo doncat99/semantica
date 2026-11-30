@@ -60,10 +60,20 @@ def build_loadable_sqlite(platform_lock, output):
     with tarfile.open(source_archive) as archive:
         archive.extractall(build_root, filter="data")
     source = (build_root / platform_lock["sqliteSourceRevision"]).resolve(strict=True)
-    subprocess.run([str(source / "configure"), f"--prefix={install_root}",
-                    "--disable-static"], cwd=source, check=True)
-    subprocess.run(["make", "-j2"], cwd=source, check=True)
-    subprocess.run(["make", "install"], cwd=source, check=True)
+    build_env = os.environ.copy()
+    build_env["CFLAGS"] = " ".join(filter(None, ("-DSQLITE_ENABLE_RTREE", build_env.get("CFLAGS"))))
+    configure = [str(source / "configure"), f"--prefix={install_root}", "--disable-static"]
+    subprocess.run(configure, cwd=source, env=build_env, check=True)
+    subprocess.run(["make", "-j2"], cwd=source, env=build_env, check=True)
+    subprocess.run(["make", "install"], cwd=source, env=build_env, check=True)
+    probe = subprocess.run(
+        [str(install_root / "bin/sqlite3"), ":memory:"],
+        input="SELECT sqlite_compileoption_used('ENABLE_RTREE');\n"
+              "CREATE VIRTUAL TABLE t USING rtree_i32(id,min,max);\n"
+              "SELECT name FROM sqlite_master WHERE name='t';\n",
+        text=True, capture_output=True, env=build_env, check=True)
+    if probe.stdout.splitlines() != ["1", "t"]:
+        raise RuntimeError(f"pinned SQLite build lacks rtree_i32: {probe.stdout!r}")
     library = install_root / "lib/libsqlite3.dylib"
     symbols = subprocess.check_output(["nm", "-gU", str(library)], text=True)
     if "_sqlite3_load_extension" not in symbols:
@@ -108,7 +118,9 @@ def build_headless_macos_python(platform_lock, output):
     subprocess.run(["make", "install", "BINLIBDEST=" + str(install_root / "lib/python3.12")],
                    cwd=source, env=build_env, check=True)
     subprocess.run([str(install_root / "bin/python3"), "-c",
-                    "import sqlite3; assert callable(sqlite3.Connection.enable_load_extension)"],
+                    "import sqlite3; c=sqlite3.connect(':memory:'); "
+                    "assert callable(sqlite3.Connection.enable_load_extension); "
+                    "c.execute('CREATE VIRTUAL TABLE t USING rtree_i32(id,min,max)')"],
                    env=build_env, check=True)
     # CPython's macOS setup can still install tkinter metadata when headers are
     # discovered indirectly. Remove the GUI-only standard-library pieces from

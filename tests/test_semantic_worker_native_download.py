@@ -65,6 +65,7 @@ def test_headless_macos_python_enables_loadable_sqlite_extensions(tmp_path):
 
 def test_loadable_sqlite_build_is_digest_locked_and_exports_extension_api(tmp_path, monkeypatch):
     commands = []
+    environments = []
     revision = "sqlite-autoconf-3540100"
 
     class Archive:
@@ -82,8 +83,11 @@ def test_loadable_sqlite_build_is_digest_locked_and_exports_extension_api(tmp_pa
     def download(_url, destination, _digest):
         destination.write_bytes(b"locked source")
 
-    def run(command, **_kwargs):
+    def run(command, **kwargs):
         commands.append(command)
+        environments.append(kwargs.get("env", {}))
+        if command[-1:] == [":memory:"]:
+            return type("Completed", (), {"stdout": "1\nt\n"})()
 
     def check_output(command, **_kwargs):
         commands.append(command)
@@ -104,6 +108,10 @@ def test_loadable_sqlite_build_is_digest_locked_and_exports_extension_api(tmp_pa
     assert commands[0] == [str(tmp_path / "sqlite-build" / revision / "configure"),
                            f"--prefix={install}", "--disable-static"]
     assert commands[-1] == ["nm", "-gU", str(install / "lib/libsqlite3.dylib")]
+    probe = next(command for command in commands if command[-1:] == [":memory:"])
+    assert probe == [str(install / "bin/sqlite3"), ":memory:"]
+    assert any("-DSQLITE_ENABLE_RTREE" in env.get("CFLAGS", "") for env in environments)
+    assert any(command[0] == "make" for command in commands)
     assert not (tmp_path / "sqlite-source.tgz").exists()
 
 
