@@ -6,6 +6,9 @@
   },
   "platforms": {
     "darwin-arm64": {
+      "sqliteSourceUrl": "https://www.sqlite.org/2026/sqlite-autoconf-3540100.tar.gz",
+      "sqliteSourceSha256": "926ef8d3eab93fbf6e06011901273eec076b25594a4e1cdadd50c987f4f6d64e",
+      "sqliteSourceRevision": "sqlite-autoconf-3540100",
       "pythonSourceUrl": "https://codeload.github.com/doncat99/cpython/tar.gz/55fee9cf216abe4ec0d1139f94b1930fbd0c7644",
       "pythonSourceSha256": "db3e811feb8e405ac0e89ebdec3374a9542741c00cf2f58730ab9ff73ffea8ef",
       "pythonUrl": "https://github.com/astral-sh/python-build-standalone/releases/download/20250612/cpython-3.12.11%2B20250612-aarch64-apple-darwin-install_only.tar.gz",

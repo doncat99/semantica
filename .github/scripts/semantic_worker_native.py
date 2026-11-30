@@ -49,12 +49,37 @@ def headless_macos_python_configure_args(configure_script, install_root):
             "ac_cv_lib_tk_Tk_Init=no", "ac_cv_lib_tcl_Tcl_Init=no"]
 
 
+def build_loadable_sqlite(platform_lock, output):
+    output.mkdir(parents=True, exist_ok=True)
+    source_archive = output / "sqlite-source.tgz"
+    download(platform_lock["sqliteSourceUrl"], source_archive,
+             platform_lock["sqliteSourceSha256"])
+    build_root = output.resolve() / "sqlite-build"
+    install_root = output.resolve() / "sqlite"
+    build_root.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(source_archive) as archive:
+        archive.extractall(build_root, filter="data")
+    source = (build_root / platform_lock["sqliteSourceRevision"]).resolve(strict=True)
+    subprocess.run([str(source / "configure"), f"--prefix={install_root}",
+                    "--disable-static"], cwd=source, check=True)
+    subprocess.run(["make", "-j2"], cwd=source, check=True)
+    subprocess.run(["make", "install"], cwd=source, check=True)
+    library = install_root / "lib/libsqlite3.dylib"
+    symbols = subprocess.check_output(["nm", "-gU", str(library)], text=True)
+    if "_sqlite3_load_extension" not in symbols:
+        raise RuntimeError("pinned SQLite build does not export sqlite3_load_extension")
+    shutil.rmtree(build_root)
+    source_archive.unlink()
+    return install_root
+
+
 def build_headless_macos_python(platform_lock, output):
     """Build the release interpreter without Tk/Tcl or framework GUI links."""
     source_archive = output / "python-source.tgz"
     download(platform_lock["pythonSourceUrl"], source_archive, platform_lock["pythonSourceSha256"])
     build_root = output.resolve() / "python-build"
     install_root = output.resolve() / "python"
+    sqlite_root = build_loadable_sqlite(platform_lock, output)
     build_root.mkdir(parents=True, exist_ok=True)
     with tarfile.open(source_archive) as archive:
         archive.extractall(build_root, filter="data")
@@ -72,8 +97,10 @@ def build_headless_macos_python(platform_lock, output):
     configure = headless_macos_python_configure_args(configure_script, install_root)
     build_env = os.environ.copy()
     build_env.update({
-        "CPPFLAGS": "-I/opt/homebrew/opt/openssl@3/include",
-        "LDFLAGS": "-L/opt/homebrew/opt/openssl@3/lib",
+        "CPPFLAGS": f"-I{sqlite_root / 'include'} -I/opt/homebrew/opt/openssl@3/include",
+        "LDFLAGS": f"-L{sqlite_root / 'lib'} -L/opt/homebrew/opt/openssl@3/lib",
+        "DYLD_LIBRARY_PATH": os.pathsep.join(filter(None, (
+            str(sqlite_root / "lib"), build_env.get("DYLD_LIBRARY_PATH")))),
         "PKG_CONFIG_PATH": "/opt/homebrew/opt/openssl@3/lib/pkgconfig",
     })
     subprocess.run(configure, cwd=source, env=build_env, check=True)
@@ -82,7 +109,7 @@ def build_headless_macos_python(platform_lock, output):
                    cwd=source, env=build_env, check=True)
     subprocess.run([str(install_root / "bin/python3"), "-c",
                     "import sqlite3; assert callable(sqlite3.Connection.enable_load_extension)"],
-                   check=True)
+                   env=build_env, check=True)
     # CPython's macOS setup can still install tkinter metadata when headers are
     # discovered indirectly. Remove the GUI-only standard-library pieces from
     # the release runtime before provenance validation.
@@ -97,6 +124,7 @@ def build_headless_macos_python(platform_lock, output):
     subprocess.run(["uv", "tool", "run", "--from", "delocate==0.13.0", "delocate-path",
                     "-L", ".dylibs", str(install_root)], check=True)
     relocate_copied_dylib_ids(install_root)
+    shutil.rmtree(sqlite_root)
     shutil.rmtree(build_root)
     source_archive.unlink()
     (output / "python-release.json").write_text(json.dumps({
@@ -104,6 +132,9 @@ def build_headless_macos_python(platform_lock, output):
         "sourceUrl": platform_lock["pythonSourceUrl"],
         "sourceSha256": platform_lock["pythonSourceSha256"],
         "sourceRevision": platform_lock["pythonSourceRevision"],
+        "sqliteSourceUrl": platform_lock["sqliteSourceUrl"],
+        "sqliteSourceSha256": platform_lock["sqliteSourceSha256"],
+        "sqliteSourceRevision": platform_lock["sqliteSourceRevision"],
         "configure": configure[2:],
     }, indent=2) + "\n")
 

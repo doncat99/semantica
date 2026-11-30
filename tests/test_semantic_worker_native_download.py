@@ -63,6 +63,50 @@ def test_headless_macos_python_enables_loadable_sqlite_extensions(tmp_path):
     assert "--enable-loadable-sqlite-extensions" in configure
 
 
+def test_loadable_sqlite_build_is_digest_locked_and_exports_extension_api(tmp_path, monkeypatch):
+    commands = []
+    revision = "sqlite-autoconf-3540100"
+
+    class Archive:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def extractall(self, destination, **_kwargs):
+            source = destination / revision
+            source.mkdir(parents=True)
+            (source / "configure").touch()
+
+    def download(_url, destination, _digest):
+        destination.write_bytes(b"locked source")
+
+    def run(command, **_kwargs):
+        commands.append(command)
+
+    def check_output(command, **_kwargs):
+        commands.append(command)
+        return "_sqlite3_load_extension\n"
+
+    monkeypatch.setattr(MODULE, "download", download)
+    monkeypatch.setattr(MODULE.tarfile, "open", lambda *_args: Archive())
+    monkeypatch.setattr(MODULE.subprocess, "run", run)
+    monkeypatch.setattr(MODULE.subprocess, "check_output", check_output)
+    lock = {
+        "sqliteSourceUrl": "https://sqlite.org/sqlite.tar.gz",
+        "sqliteSourceSha256": "1" * 64,
+        "sqliteSourceRevision": revision,
+    }
+
+    install = MODULE.build_loadable_sqlite(lock, tmp_path)
+
+    assert commands[0] == [str(tmp_path / "sqlite-build" / revision / "configure"),
+                           f"--prefix={install}", "--disable-static"]
+    assert commands[-1] == ["nm", "-gU", str(install / "lib/libsqlite3.dylib")]
+    assert not (tmp_path / "sqlite-source.tgz").exists()
+
+
 def test_copied_python_libraries_have_relocatable_ids_and_load_after_move(tmp_path):
     import ctypes
     import shutil
