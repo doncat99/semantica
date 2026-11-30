@@ -266,3 +266,25 @@ the pypdfium2 command arguments; fork marker, generated constant and function
 were verified. Full PDFium build, final scan, relocated acceptance and artifact
 publication remain pending. Case/data-schema boundaries are unchanged;
 upstream merge assessment: requalify the generator pin with pypdfium2 updates.
+
+### Follow-up: qualification run 46364765130
+
+All six native wheels compiled and completed the full per-wheel audit inventory.
+The only failure was cv2/cv2.abi3.so linking AppKit; NumPy, SciPy, PyTorch,
+torchvision and the rebuilt PDFium passed their wheel scans. This is not yet
+assembled-worker or relocated functional acceptance. Inspected the exact OpenCV
+gitlink b4c5ec4042f097e2a5b386b9d413ec7333d0a184: imgcodecs/CMakeLists.txt
+unconditionally compiles apple_conversions.mm and macosx_conversions.mm and links
+AppKit, regardless of headless/GUI options. Their consumers are native ObjC/Swift
+CGImage/NSImage conversion APIs; the worker uses Python image arrays and codecs.
+
+The existing native dependency build owner now removes these two source build
+blocks before compilation, verifies the full gitlink revision and exact patch
+contexts, and records the revision/patch in its receipt. Standard image codecs,
+resize and morphology remain. No installed binary is removed or rewritten and
+no scan exemption is added. Regression was red before the source preparation
+fix; focused suite is 73 passed, one optional local delocate test skipped.
+Full rebuilt wheel scan, relocated worker acceptance and publication remain
+pending. No product or data schema change; existing no-case and packaged startup
+Case boundaries remain. Upstream merge assessment: requalify the two build
+contexts and Python-only consumer assumption with any OpenCV pin update.

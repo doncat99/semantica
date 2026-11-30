@@ -178,3 +178,32 @@ def test_opencv_source_build_disables_gui_blas_video_and_retains_image_ops():
     modules = next(flag.split('=', 1)[1].split(',') for flag in flags if flag.startswith('-DBUILD_LIST='))
     # The pinned Python stub generator unconditionally refines Feature2D and camera APIs.
     assert {'core', 'imgproc', 'imgcodecs', 'python3', 'features2d', 'calib3d'} <= set(modules)
+
+
+def test_opencv_headless_source_excludes_native_image_bridges(tmp_path, monkeypatch):
+    source = tmp_path / 'opencv'
+    build = source / 'modules/imgcodecs/CMakeLists.txt'
+    build.parent.mkdir(parents=True)
+    bridges = (
+        'if(APPLE OR APPLE_FRAMEWORK)\n'
+        '  list(APPEND imgcodecs_srcs ${CMAKE_CURRENT_LIST_DIR}/src/apple_conversions.h)\n'
+        '  list(APPEND imgcodecs_srcs ${CMAKE_CURRENT_LIST_DIR}/src/apple_conversions.mm)\n'
+        'endif()\n'
+        'if(APPLE AND (NOT IOS) AND (NOT XROS))\n'
+        '  list(APPEND imgcodecs_srcs ${CMAKE_CURRENT_LIST_DIR}/src/macosx_conversions.mm)\n'
+        '  list(APPEND IMGCODECS_LIBRARIES "-framework AppKit")\n'
+        'endif()\n'
+    )
+    image_sources = 'list(APPEND imgcodecs_srcs src/loadsave.cpp src/grfmt_png.cpp)\n'
+    build.write_text(image_sources + bridges)
+    monkeypatch.setattr(module.subprocess, 'check_output', lambda *args, **kwargs:
+                        'b4c5ec4042f097e2a5b386b9d413ec7333d0a184\n')
+    module.prepare_opencv_source(source)
+    assert build.read_text() == image_sources
+    build.write_text(image_sources + bridges.replace('AppKit', 'ChangedAppKit'))
+    with pytest.raises(ValueError, match='OpenCV image bridge build contract'):
+        module.prepare_opencv_source(source)
+    assert 'apple_conversions.mm' in build.read_text()
+    monkeypatch.setattr(module.subprocess, 'check_output', lambda *args, **kwargs: 'wrong-revision\n')
+    with pytest.raises(ValueError, match='OpenCV source revision'):
+        module.prepare_opencv_source(source)

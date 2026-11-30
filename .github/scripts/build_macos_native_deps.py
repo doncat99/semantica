@@ -24,6 +24,7 @@ SOURCES = {
 PDFIUM_REVISION = '5e6d1de5071fb1d0730e45604a6885eed7f2d6b1'
 # Match the installable generator available when pypdfium2 5.13.0 shipped.
 CTYPESGEN_REVISION = '956523ebca0a5d6dcf93aa3eea2454e295470031'
+OPENCV_REVISION = 'b4c5ec4042f097e2a5b386b9d413ec7333d0a184'
 
 
 def run(args: list[str], *, env: dict[str, str] | None = None, cwd: Path | None = None) -> None:
@@ -86,6 +87,30 @@ def scipy_build_env(env: dict[str, str]) -> dict[str, str]:
         'CFLAGS': ' '.join([env.get('CFLAGS', ''), *c_flags]).strip(),
         'FFLAGS': ' '.join([env.get('FFLAGS', ''), *fortran_flags]).strip(),
     }
+
+
+def prepare_opencv_source(source: Path) -> None:
+    revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=source, text=True).strip()
+    if revision != OPENCV_REVISION:
+        raise ValueError(f'OpenCV source revision mismatch: {revision}')
+    build = source / 'modules/imgcodecs/CMakeLists.txt'
+    content = build.read_text()
+    # These ObjC/Swift bridges are unconditional even in headless Python builds.
+    bridges = (
+        'if(APPLE OR APPLE_FRAMEWORK)\n'
+        '  list(APPEND imgcodecs_srcs ${CMAKE_CURRENT_LIST_DIR}/src/apple_conversions.h)\n'
+        '  list(APPEND imgcodecs_srcs ${CMAKE_CURRENT_LIST_DIR}/src/apple_conversions.mm)\n'
+        'endif()\n',
+        'if(APPLE AND (NOT IOS) AND (NOT XROS))\n'
+        '  list(APPEND imgcodecs_srcs ${CMAKE_CURRENT_LIST_DIR}/src/macosx_conversions.mm)\n'
+        '  list(APPEND IMGCODECS_LIBRARIES "-framework AppKit")\n'
+        'endif()\n',
+    )
+    for bridge in bridges:
+        if content.count(bridge) != 1:
+            raise ValueError('OpenCV image bridge build contract changed')
+        content = content.replace(bridge, '')
+    build.write_text(content)
 
 
 def opencv_build_env(env: dict[str, str]) -> dict[str, str]:
@@ -213,6 +238,7 @@ def main() -> None:
                 run(['git', 'submodule', 'update', '--init', '--recursive', '--depth', '1'], cwd=source)
             if package == 'opencv_python_headless':
                 run(['git', 'submodule', 'update', '--init', '--depth', '1', 'opencv'], cwd=source)
+                prepare_opencv_source(source / 'opencv')
             package_env = opencv_build_env(env) if package == 'opencv_python_headless' else torch_env if package == 'torch' else torchvision_build_env(env) if package == 'torchvision' else env | {
                 'PDFIUM_PLATFORM': 'sourcebuild-toolchained',
                 'PDFIUM_VER': '7913', 'MACOSX_DEPLOYMENT_TARGET': '12.0',
@@ -238,7 +264,8 @@ def main() -> None:
         'sourcePatches': {'torch': 'include(CheckFunctionExists) in cmake/Dependencies.cmake',
                           'scipy': 'private semantica_ LP64 shim ABI in C and Fortran',
                           'pdfium': 'remove unused AppKit link from root BUILD.gn',
-                          'opencv': 'headless core/imgproc/imgcodecs/features2d/calib3d/python3; no BLAS or video'},
+                          'opencv': 'headless image operations; no ObjC/Swift image bridges, BLAS or video'},
+        'opencvRevision': OPENCV_REVISION,
         'pdfiumRevision': PDFIUM_REVISION,
         'ctypesgenRevision': CTYPESGEN_REVISION,
         'toolchain': toolchain.splitlines(),
