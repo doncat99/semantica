@@ -70,6 +70,14 @@ def test_rebuild_keeps_active_generation_and_fences_pending_generation(tmp_path,
         status = store.publication_status('project-1')
         assert status['state'] == 'pending'
         assert store.read_publication_scene('project-1', old_generation, {'fields': ['id'], 'kind': 'nodes'})['generation'] == old_generation
+        assert store.active_publication_status('project-1')['generation'] == old_generation
+        from semantica.semantic_query import admit_native_store, QueryError
+        from types import SimpleNamespace
+        reference = SimpleNamespace(project='project-1', generation=old_generation)
+        assert admit_native_store(reference, 'project-1', store) is store
+        candidate = SimpleNamespace(project='project-1', generation=status['generation'])
+        with pytest.raises(QueryError, match='stale or not ready'):
+            admit_native_store(candidate, 'project-1', store)
         with pytest.raises(ProcessingError, match='not ready'):
             store.read_publication_scene('project-1', status['generation'], {'fields': ['id'], 'kind': 'nodes'})
     finally:

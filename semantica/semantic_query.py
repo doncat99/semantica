@@ -18,8 +18,8 @@ def admit_native_store(reference, project, owner):
     check_query_cancellation()
     if reference.project != project:
         raise QueryError('native store project differs from request project')
-    status = owner.publication_status(project)
-    if status is None or status['generation'] != reference.generation or status['state'] != 'ready':
+    status = owner.active_publication_status(project)
+    if status is None or status['generation'] != reference.generation:
         raise QueryError('native publication stale or not ready')
     check_query_cancellation()
     return owner
@@ -197,7 +197,9 @@ def query_semantic_artifact(request: SemanticQueryRequest, *, session, metrics=N
         if request.method != 'query':
             raise QueryError('native query requires method=query')
         owner = session.borrow(request.semantic_store, request.project_id)
-        status = owner.publication_status(request.project_id)
+        status = owner.active_publication_status(request.project_id)
+        if status is None or status['generation'] != request.generation:
+            raise QueryError('native publication stale or not ready')
         for name in ('keyword', 'semantic'):
             descriptor = getattr(request.native_indexes, name)
             if descriptor is not None and _receipt(descriptor.receipt) != status['indexes'].get(name):

@@ -165,6 +165,23 @@ def test_native_query_rejects_stale_receipt_and_source_binding(ready):
         query_semantic_artifact(request(result, sourceArtifacts={'source-1':bad.model_dump(by_alias=True)}), session=session)
 
 
+def test_query_keeps_active_publication_available_during_pending_rebuild(ready):
+    result, reader, session = ready
+    owner = session.borrow(request(result).semantic_store, 'project-1')
+    candidate = owner.begin_publication('project-1',
+        expected_generation=result['publication']['generation'], source_count=1, canonical_count=None)
+
+    active_request = request(result, sourceArtifacts={'source-1': reader.model_dump(by_alias=True)})
+    assert query_semantic_artifact(active_request, session=session).total == 1
+
+    candidate_request = active_request.model_copy(update={
+        'generation': candidate['generation'],
+        'semantic_store': active_request.semantic_store.model_copy(update={'generation': candidate['generation']}),
+    })
+    with pytest.raises(QueryError, match='stale or not ready'):
+        query_semantic_artifact(candidate_request, session=session)
+
+
 def test_native_query_preserves_owner_scores_order_and_empty_source_scope(ready, monkeypatch):
     from semantica.vector_store.sqlite_vec_store import SQLiteVecStore
     from semantica.vector_store.vector_store import VectorRetriever

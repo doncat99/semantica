@@ -269,7 +269,8 @@ def handle_request(raw: Dict[str, Any]) -> Dict[str, Any]:
         owner = _native_store.borrow(selected.semantic_store,selected.project_id)
         descriptor=selected.native_indexes.semantic
         receipt=descriptor.receipt.model_dump(exclude_none=True)
-        if owner.publication_status(selected.project_id)['indexes']['semantic'] != receipt:
+        status = owner.active_publication_status(selected.project_id)
+        if status is None or status['generation'] != selected.semantic_store.generation or status['indexes']['semantic'] != receipt:
             raise ProcessingError('Evidence index differs from current native publication')
         # Exact native ownership is checked before consulting derived associations.
         owner.read_record_binding(selected.project_id,selected.semantic_store.generation,selected.record_id)

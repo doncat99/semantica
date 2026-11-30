@@ -307,6 +307,15 @@ class PublicationRecords:
                 result["indexes"][kind] = identity
         return result
 
+    @_locked
+    def active_status(self):
+        """Return the currently activated publication, independent of a pending build candidate."""
+        self.generation = self._pointer(self.registry_head, 'active', self.registry)
+        if self.generation is None:
+            return None
+        result = self.status()
+        return result if result is not None and result['state'] == 'ready' else None
+
     def fence(self, generation, state="ready"):
         self.scalar(generation)
         self.generation = self.scalar(generation)

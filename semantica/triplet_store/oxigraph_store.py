@@ -67,6 +67,10 @@ class OxigraphStore:
         from .publication_records import PublicationRecords
         return PublicationRecords(self, project).status()
 
+    def active_publication_status(self, project):
+        from .publication_records import PublicationRecords
+        return PublicationRecords(self, project).active_status()
+
     def publication_attribute_reference(self, project, generation, entity, name):
         from .publication_records import PublicationRecords
         return PublicationRecords(self, project).attribute_reference(generation, entity, name)
