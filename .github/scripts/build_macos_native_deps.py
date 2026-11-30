@@ -37,6 +37,25 @@ def prepare_torch_cmake(source: Path) -> None:
     dependencies.write_text('include(CheckFunctionExists)\n' + dependencies.read_text())
 
 
+def scipy_build_env(env: dict[str, str]) -> dict[str, str]:
+    # SciPy's LP64 C shims and ODRPACK Fortran callers share this private ABI.
+    names = (
+        'caxpy ccopy cgemm cgemv cswap ctrsm ctrsv dasum daxpy dcabs1 dcopy '
+        'dgemm dgemv dnrm2 dswap dtrsm dtrsv dzasum dznrm2 icamax idamax isamax '
+        'izamax lsame sasum saxpy scasum scnrm2 scopy sgemm sgemv snrm2 sswap '
+        'strsm strsv xerbla_array zaxpy zcopy zgemm zgemv zswap ztrsm ztrsv'
+    ).split()
+    c_flags = [f'-D{name}_=semantica_{name}_' for name in names]
+    c_flags += ['-Dxerbla_array__=semantica_xerbla_array__']
+    fortran_flags = ['-cpp', '-ffixed-line-length-none']
+    for name in names:
+        fortran_flags += [f'-D{name}=semantica_{name}', f'-D{name.upper()}=semantica_{name}']
+    return env | {
+        'CFLAGS': ' '.join([env.get('CFLAGS', ''), *c_flags]).strip(),
+        'FFLAGS': ' '.join([env.get('FFLAGS', ''), *fortran_flags]).strip(),
+    }
+
+
 def torchvision_build_env(env: dict[str, str]) -> dict[str, str]:
     return env | {'BUILD_VERSION': '0.26.0', 'FORCE_CUDA': '0',
                   'LDFLAGS': (env.get('LDFLAGS', '') + ' -Wl,-rpath,@loader_path/../torch/lib').strip()}
@@ -63,6 +82,7 @@ def audit_wheels(directory: Path) -> list[dict]:
     owner = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(owner)
     reports = []
+    failures = []
     for wheel in wheels:
         with tempfile.TemporaryDirectory(prefix='semantica-darwin-wheel-audit-') as scratch:
             root = Path(scratch)
@@ -70,6 +90,9 @@ def audit_wheels(directory: Path) -> list[dict]:
                 archive.extractall(root)
             try:
                 report = owner.validate_macos_headless_runtime(root)
+            except ValueError as error:
+                failures.append(f"{wheel.name}: {error}")
+                continue
             finally:
                 diagnostic = root / 'macos-native-audit.json'
                 if diagnostic.is_file():
@@ -77,6 +100,8 @@ def audit_wheels(directory: Path) -> list[dict]:
             if not report or not report['images']:
                 raise ValueError(f'native wheel contains no audited images: {wheel.name}')
             reports.append({'wheel': wheel.name, **report})
+    if failures:
+        raise ValueError("native wheel audits failed: " + "\n".join(failures))
     return reports
 
 
@@ -106,11 +131,20 @@ def main() -> None:
         wheels = scratch / 'wheels'
         wheels.mkdir()
         for package, version in (('numpy', '2.5.3'), ('scipy', '1.18.1')):
-            run([str(python), '-m', 'pip', 'wheel', '--no-deps', '--no-binary', package,
+            package_env = scipy_build_env(env) if package == 'scipy' else env
+            run([str(python), '-m', 'pip', 'wheel', '--no-cache-dir', '--no-deps', '--no-binary', package,
                  '--config-settings=setup-args=-Dblas=scipy-openblas',
                  '--config-settings=setup-args=-Dlapack=scipy-openblas',
-                 '--wheel-dir', str(wheels), f'{package}=={version}'], env=env)
+                 '--wheel-dir', str(wheels), f'{package}=={version}'], env=package_env)
             run([str(python), '-m', 'pip', 'install', '--no-deps', str(next(wheels.glob(f'{package}-*.whl')))], env=env)
+            if package == 'scipy':
+                run([str(python), '-c',
+                     'import numpy as n; from scipy import linalg, odr; '
+                     'assert n.allclose(linalg.blas.daxpy(n.array([1.,2.]),n.array([3.,4.]),a=2),[5,8]); '
+                     'assert n.allclose(linalg.blas.zgemm(1,n.eye(2,dtype=complex),n.eye(2,dtype=complex)),n.eye(2)); '
+                     'assert n.allclose(linalg.solve([[2.,0.],[0.,3.]],[4.,9.]),[2.,3.]); '
+                     'fit=odr.ODR(odr.Data([0.,1.,2.],[1.,3.,5.]),odr.Model(lambda b,x:b[0]*x+b[1]),beta0=[0.,0.]).run(); '
+                     'assert n.allclose(fit.beta,[2.,1.])'], env=env)
         torch_env = env | {
             'BLAS': 'Eigen', 'CMAKE_DISABLE_FIND_PACKAGE_BLAS': 'ON',
             'CMAKE_DISABLE_FIND_PACKAGE_LAPACK': 'ON',
@@ -144,7 +178,8 @@ def main() -> None:
         'sources': {name: {'url': url, 'tag': tag, 'revision': revision}
                     for name, (url, tag, revision) in SOURCES.items()},
         'openblas': {'url': OPENBLAS_URL, 'sha256': OPENBLAS_SHA256},
-        'sourcePatches': {'torch': 'include(CheckFunctionExists) in cmake/Dependencies.cmake'},
+        'sourcePatches': {'torch': 'include(CheckFunctionExists) in cmake/Dependencies.cmake',
+                          'scipy': 'private semantica_ LP64 shim ABI in C and Fortran'},
         'toolchain': toolchain.splitlines(),
         'fortranCompiler': fortran.splitlines(),
         'audit': report,

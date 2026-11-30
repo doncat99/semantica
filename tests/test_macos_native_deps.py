@@ -93,3 +93,45 @@ def test_torchvision_delocation_keeps_one_relocatable_torch_owner(tmp_path):
     shutil.rmtree(installed)
     library = ctypes.CDLL(str(relocated / 'torchvision/image.so'))
     assert library.vision_value() == 42
+
+
+def test_scipy_c_and_fortran_shims_have_private_symbols(tmp_path):
+    import os
+    import ctypes
+    import shlex
+    import sys
+    if sys.platform != 'darwin' or not shutil.which('gfortran'):
+        pytest.skip('requires Mach-O and GNU Fortran')
+    # Match SciPy's generated C wrapper and ODRPACK's fixed-format caller.
+    (tmp_path / 'shim.c').write_text(
+        '#define F_FUNC(f,F) f##_\n'
+        'double scipy_dasum_(double *x) { return *x; }\n'
+        'double F_FUNC(dasum,DASUM)(double *x) { return scipy_dasum_(x); }\n')
+    (tmp_path / 'caller.f').write_text(
+        '      DOUBLE PRECISION FUNCTION PROBE(X)\n'
+        '      DOUBLE PRECISION X,DASUM\n'
+        '      EXTERNAL DASUM\n'
+        '      PROBE=DASUM(X)\n'
+        '      END\n')
+    env = getattr(module, 'scipy_build_env', lambda env: env)(os.environ.copy())
+    subprocess.run(['clang', '-c', str(tmp_path / 'shim.c'),
+                    *shlex.split(env.get('CFLAGS', '')), '-o', str(tmp_path / 'shim.o')], check=True)
+    library_path = tmp_path / 'scipy.so'
+    subprocess.run(['gfortran', '-dynamiclib', *shlex.split(env.get('FFLAGS', '')),
+                    str(tmp_path / 'caller.f'), str(tmp_path / 'shim.o'), '-o', str(library_path)], check=True)
+    symbols = subprocess.check_output(['nm', '-j', str(library_path)], text=True).splitlines()
+    assert '_dasum_' not in symbols
+    assert '_semantica_dasum_' in symbols
+    library = ctypes.CDLL(str(library_path))
+    library.probe_.restype = ctypes.c_double
+    value = ctypes.c_double(42)
+    assert library.probe_(ctypes.byref(value)) == 42
+
+
+def test_wheel_audit_finishes_inventory_after_a_failure(tmp_path):
+    for package in ('scipy', 'torch'):
+        with zipfile.ZipFile(tmp_path / f'{package}-1.0.whl', 'w') as archive:
+            archive.writestr(f'{package}/runtime.so', b'\0_caxpy_\0')
+    with pytest.raises(ValueError, match='_caxpy'):
+        module.audit_wheels(tmp_path)
+    assert len(list(tmp_path.glob('*-audit.json'))) == 2

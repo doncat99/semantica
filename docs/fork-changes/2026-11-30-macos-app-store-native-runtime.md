@@ -154,3 +154,33 @@ Torch library directory strictly before constructing the filter and lookup path.
 The expanded test failed by finding a duplicate libtorch in torchvision before
 this fix, then all five native-wheel tests passed. Run 46336430935 was superseded
 early so it would not spend an hour rebuilding the known-incomplete recipe.
+
+### Follow-up: qualification run 46336702908
+
+Inspected e0d4cc4b and the complete macOS diagnostics: NumPy passed; SciPy
+linked only namespaced OpenBLAS/system libraries, but its generated LP64 C
+forwarders in `_fblas` and ODRPACK still defined 46 occurrences of rejected
+old BLAS symbol identities. The scientific step stopped before Torch's audit.
+Native owner remains build_macos_native_deps.py, called only by the native
+release workflow. Inspection of pinned SciPy 1.18.1's `_build_utils` wrapper
+generator and ODRPACK callers confirms these are internal forwarding symbols,
+not calls to Accelerate.
+
+The source-build environment now gives those internal C definitions/references
+and their Fortran callers one `semantica_` namespace. The actual provider stays
+scipy_openblas32; no binary is removed, stripped, or exempted, and no scanner
+policy changes. Fixed-format Fortran uses unbounded source lines so the longer
+identifiers cannot truncate calls. Python's public SciPy API is unchanged.
+Pip's local wheel cache is disabled for these builds so compiler recipes cannot
+silently reuse a wheel built with different flags. BLAS real/complex operations,
+linear solving and ODR fitting are checked immediately after SciPy installation.
+
+A real clang/GNU Fortran regression first reproduced `_dasum_` in nm output,
+then passed with only the private shim identity and a successful call across
+the C/Fortran boundary. A second red regression proved auditing stopped after
+one wheel; the same owner now scans all wheels, retains each diagnostic and
+fails with the combined findings. Focused suite: 66 passed, one optional
+delocate test skipped; isolated delocate suite: all seven native tests passed.
+Full artifact scan, relocated acceptance and publication remain pending.
+No product schema/Case change; no data mutation. Upstream merge assessment:
+fork scientific build configuration only, revalidate when SciPy changes.
