@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 from zipfile import ZipFile
-from importlib.metadata import version
+from importlib.metadata import version, distributions
 
 root = Path(sys.argv[1]).resolve()
 destination = Path(sys.argv[2]).resolve()
@@ -62,6 +62,8 @@ assert Path(parse_source.__code__.co_filename).is_relative_to(root)
 selected_packages = dict(release["packages"])
 for package in ("docling", "docling-slim", "docling-ibm-models"):
     assert version(package) == selected_packages[package], package
+assert not any("pdfium" in name.lower() for name in selected_packages)
+assert not any("pdfium" in dist.metadata["Name"].lower() for dist in distributions())
 # Exercise the image operations used by TableFormer and RapidOCR after relocation.
 import cv2
 import numpy as np

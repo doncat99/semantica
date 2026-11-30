@@ -62,7 +62,7 @@ try:
     from docling.document_converter import DocumentConverter, PdfFormatOption
     from docling.datamodel.base_models import InputFormat
     from docling.datamodel.backend_options import PdfBackendOptions
-    from docling.backend.pypdfium2_backend import PyPdfiumDocumentBackend
+    from docling.backend.pymupdf_backend import PyMuPdfDocumentBackend
     from docling.datamodel.pipeline_options import PdfPipelineOptions, RapidOcrOptions, TableFormerMode
     DOCLING_AVAILABLE = True
     DOCLING_IMPORT_ERROR = None
@@ -224,7 +224,7 @@ class DoclingParser:
                                              backend_options=PdfBackendOptions(enforce_same_font=False))
                 if self.force_full_page_ocr:
                     # Native segmented word cells bypass OCR in table matching.
-                    pdf_format.backend = PyPdfiumDocumentBackend
+                    pdf_format.backend = PyMuPdfDocumentBackend
                 self._converter = DocumentConverter(format_options={
                     InputFormat.PDF: pdf_format,
                     InputFormat.IMAGE: PdfFormatOption(pipeline_options=pipeline_options),

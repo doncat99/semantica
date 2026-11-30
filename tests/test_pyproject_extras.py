@@ -94,3 +94,11 @@ def test_all_bundles_include_langdetect():
     default language, so ``semantica[all]`` has to pull it in."""
     assert "nlp-langdetect" in _extras_in_all_bundles()
     assert any("langdetect" in spec for spec in _extras()["nlp-langdetect"])
+
+
+def test_development_locks_do_not_restore_pdfium():
+    for relative in ("requirements-ci.txt", ".github/requirements/benchmark-extra.in",
+                     ".github/requirements/benchmark-extra.txt"):
+        text = (PYPROJECT.parent / relative).read_text(encoding="utf-8")
+        assert not re.search(r"^(?:pypdfium2|pdfplumber)(?:\[|[=<>!~ @])",
+                             text, re.MULTILINE | re.IGNORECASE), relative

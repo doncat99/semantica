@@ -324,12 +324,12 @@ def test_macos_native_inputs_reject_missing_or_modified_wheels(tmp_path):
     with pytest.raises(ValueError, match='receipt'):
         macos_native_wheels(tmp_path)
     files = []
-    for name in ('numpy', 'scipy', 'torch', 'torchvision', 'pypdfium2', 'opencv_python_headless'):
+    for name in ('numpy', 'scipy', 'torch', 'torchvision', 'opencv_python_headless'):
         path = tmp_path / f'{name}-1.0-py3-none-any.whl'
         path.write_bytes(name.encode())
         files.append({'path': path.name, 'sha256': digest_file(path).removeprefix('sha256:')})
     (tmp_path / 'native-deps-release.json').write_text(json.dumps({'files': files}))
-    assert len(macos_native_wheels(tmp_path)) == 6
+    assert len(macos_native_wheels(tmp_path)) == 5
     path.write_bytes(b'replaced')
     with pytest.raises(ValueError, match='digest'):
         macos_native_wheels(tmp_path)
@@ -360,3 +360,18 @@ def test_bundle_installs_only_the_complete_lock_without_dependency_resolution(tm
     with pytest.raises(InstalledLock):
         bundle.build_bundle(python_root=python_root, wheel=wheel, models_root=models,
                             output=tmp_path / 'bundle', uv='uv', source_revision='a' * 40)
+
+
+@pytest.mark.parametrize('relative', [
+    'python/lib/python3.12/site-packages/pypdfium2/__init__.py',
+    'python/Lib/site-packages/pypdfium2_raw/bindings.py',
+    'python/lib/libpdfium.dylib',
+    'python/Lib/site-packages/pypdfium2-5.13.0.dist-info/METADATA',
+])
+def test_bundle_rejects_pdfium_even_with_a_valid_inventory(tmp_path, relative):
+    path = tmp_path / relative
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b'prohibited runtime')
+    manifest = {'files': [{'path': relative, 'size': path.stat().st_size, 'sha256': digest_file(path)}]}
+    with pytest.raises(ValueError, match='PDFium'):
+        verify_bundle_inventory(tmp_path, manifest)

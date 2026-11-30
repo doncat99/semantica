@@ -40,7 +40,7 @@ class TestDoclingParser(unittest.TestCase):
             self.assertEqual(len(lines), 3)
             self.assertTrue(all(line["type"] == "progress" for line in lines))
             return SimpleNamespace(document=document, status="success", pages=[
-                SimpleNamespace(cells=[SimpleNamespace(text="Usable document content", from_ocr=force_ocr)])])
+                SimpleNamespace(page_no=1, cells=[SimpleNamespace(text="Usable document content", from_ocr=force_ocr)])])
         self.mock_converter.convert.side_effect = convert
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "private-name.pdf"
@@ -136,7 +136,7 @@ class TestDoclingParser(unittest.TestCase):
         document = DoclingDocument(name="ocr")
         document.add_text(label=DocItemLabel.TEXT, text="Content")
         self.mock_converter.convert.return_value = SimpleNamespace(document=document, status="success", pages=[
-            SimpleNamespace(cells=[SimpleNamespace(text="Content", from_ocr=True)])])
+            SimpleNamespace(page_no=1, cells=[SimpleNamespace(text="Content", from_ocr=True)])])
         with patch.object(Path, 'exists', return_value=True):
             for force in [False, True]:
                 parse_source(Path("source.pdf"), name="source.pdf", mime_type="application/pdf", force_ocr=force)
@@ -166,8 +166,8 @@ class TestDoclingParser(unittest.TestCase):
         option = self.mock_converter_cls.call_args.kwargs["format_options"][InputFormat.PDF]
         self.assertFalse(option.backend_options.enforce_same_font)
         self.assertFalse(option.pipeline_options.do_ocr)
-        from docling.backend.pypdfium2_backend import PyPdfiumDocumentBackend
-        self.assertIsNot(option.backend, PyPdfiumDocumentBackend)
+        from docling.backend.pymupdf_backend import PyMuPdfDocumentBackend
+        self.assertIsNot(option.backend, PyMuPdfDocumentBackend)
         self.assertEqual(option.backend.__module__, "docling.backend.docling_parse_backend")
 
     def test_page_projection_uses_all_docling_provenance_entries(self):
@@ -190,17 +190,17 @@ class TestDoclingParser(unittest.TestCase):
     def test_force_ocr_configures_full_page_and_reports_actual_cell_origin(self):
         document = MagicMock()
         document.tables = []
-        document.pages = []
+        document.pages = {}
         document.export_to_text.return_value = "Recovered text"
         self.mock_converter.convert.return_value = SimpleNamespace(
-            document=document, status="success", pages=[SimpleNamespace(cells=[SimpleNamespace(text="Recovered text", from_ocr=True)])]
+            document=document, status="success", pages=[SimpleNamespace(page_no=1, cells=[SimpleNamespace(text="Recovered text", from_ocr=True)])]
         )
         with patch.object(Path, 'exists', return_value=True):
             result = DoclingParser(enable_ocr=True, force_full_page_ocr=True).parse("fixture.pdf", include_document=True)
         from docling.datamodel.base_models import InputFormat
-        from docling.backend.pypdfium2_backend import PyPdfiumDocumentBackend
+        from docling.backend.pymupdf_backend import PyMuPdfDocumentBackend
         pdf = self.mock_converter_cls.call_args.kwargs["format_options"][InputFormat.PDF]
-        self.assertIs(pdf.backend, PyPdfiumDocumentBackend)
+        self.assertIs(pdf.backend, PyMuPdfDocumentBackend)
         options = pdf.pipeline_options
         self.assertTrue(options.do_ocr)
         self.assertTrue(options.ocr_options.force_full_page_ocr)
@@ -210,9 +210,9 @@ class TestDoclingParser(unittest.TestCase):
     def test_mixed_origin_comes_from_cells_not_requested_ocr_setting(self):
         document = MagicMock()
         document.tables = []
-        document.pages = []
+        document.pages = {}
         self.mock_converter.convert.return_value = SimpleNamespace(
-            document=document, status="success", pages=[SimpleNamespace(cells=[
+            document=document, status="success", pages=[SimpleNamespace(page_no=1, cells=[
                 SimpleNamespace(text="Native", from_ocr=False), SimpleNamespace(text="Scanned", from_ocr=True)
             ])]
         )
@@ -223,7 +223,7 @@ class TestDoclingParser(unittest.TestCase):
     def test_missing_cells_do_not_mislabel_ocr_output_as_native(self):
         document = MagicMock()
         document.tables = []
-        document.pages = []
+        document.pages = {}
         document.export_to_text.return_value = "Recovered text"
         self.mock_converter.convert.return_value = SimpleNamespace(
             document=document, status="success", pages=[]
@@ -235,7 +235,7 @@ class TestDoclingParser(unittest.TestCase):
     def test_native_only_conversion_can_use_assembled_text_without_cells(self):
         document = MagicMock()
         document.tables = []
-        document.pages = []
+        document.pages = {}
         document.export_to_text.return_value = "Native text"
         self.mock_converter.convert.return_value = SimpleNamespace(
             document=document, status="success", pages=[]
@@ -294,7 +294,7 @@ class TestDoclingParser(unittest.TestCase):
         mock_result = MagicMock()
         mock_result.document.export_to_markdown.return_value = "# Test Content"
         mock_result.document.tables = []
-        mock_result.document.pages = []
+        mock_result.document.pages = {}
         
         # Mock metadata
         mock_result.input.file.name = "test.pdf"

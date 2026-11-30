@@ -44,7 +44,7 @@ def _violations(source, path):
                     if Path(command[0]).name in COMMANDS and path != PDF_OWNER:
                         violations.append((node.lineno, command[0]))
         for module in modules:
-            if module.split(".")[0] == "pdfplumber":
+            if module.split(".")[0] in {"pdfplumber", "pypdfium2", "pypdfium2_raw"}:
                 violations.append((node.lineno, module))
             elif module.split(".")[0] in READERS and path != PDF_OWNER:
                 violations.append((node.lineno, module))
@@ -74,7 +74,7 @@ def test_tracked_code_uses_native_reader_owners():
     "safe_import('pypdf')", "subprocess.run(['pdftotext', 'input.pdf', '-'])",
     "os.system('/usr/bin/pdfinfo input.pdf')",
     "from docling.document_converter import DocumentConverter",
-    "from docling.backend.pypdfium2_backend import PyPdfiumDocumentBackend",
+    "from docling.backend.pymupdf_backend import PyMuPdfDocumentBackend",
 ])
 def test_gate_rejects_bypasses_in_builders_workers_and_examples(source):
     assert _violations(source, "semantica/semantic_publication_builder.py")
@@ -93,3 +93,8 @@ def test_gate_allows_native_owners_and_unrelated_file_io():
 ])
 def test_gate_rejects_pdfplumber_even_in_native_owner(source):
     assert _violations(source, PDF_OWNER)
+
+
+@pytest.mark.parametrize("module", ["pypdfium2", "pypdfium2_raw", "pypdfium2.raw"])
+def test_pdfium_is_prohibited_even_in_pdf_owner(module):
+    assert _violations(f"import {module}", PDF_OWNER)

@@ -46,6 +46,9 @@ or fabricate a successful result.
 
 ## PDF parsing ownership
 
+- App-wide PDFium / pypdfium2 use and distribution are prohibited. PyMuPDF owns
+  native PDF reading and rendering, including Docling internal rasterization.
+
 - `PDFParser` uses PyMuPDF. Do not import, install as a direct project
   dependency, or restore pdfplumber, including inside this owner. Historical
   `use_text_flow` experiments do not authorize a backend rollback. Preserve

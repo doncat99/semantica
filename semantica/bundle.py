@@ -278,6 +278,15 @@ def prune_worker_models(root: Path) -> None:
                     duplicate.unlink()
 
 
+def validate_pdf_runtime_files(paths) -> None:
+    """Reject transitive PDFium packages and native payloads on every platform."""
+    prohibited = [path for path in paths if any(
+        "pdfium" in part.lower() for part in Path(path).parts
+    )]
+    if prohibited:
+        raise ValueError(f"PDFium runtime is prohibited: {prohibited[:10]}")
+
+
 def verify_bundle_inventory(root: Path, manifest: dict) -> None:
     """Verify that the bundle contains exactly the immutable manifest files."""
     expected = {item["path"]: item for item in manifest["files"]}
@@ -294,6 +303,7 @@ def verify_bundle_inventory(root: Path, manifest: dict) -> None:
         return files
 
     actual = inventory()
+    validate_pdf_runtime_files(actual)
     missing = sorted(expected.keys() - actual.keys())
     extra = sorted(actual.keys() - expected.keys())
     if missing or extra:
@@ -355,8 +365,8 @@ def macos_native_wheels(directory: Path) -> list[Path]:
             raise ValueError(f"duplicate macOS native package: {package}")
         packages.add(package)
         wheels.append(path.resolve())
-    if packages != {"numpy", "scipy", "torch", "torchvision", "pypdfium2", "opencv_python_headless"} or set(directory.glob("*.whl")) != {directory / p.name for p in wheels}:
-        raise ValueError("macOS requires exactly the six qualified native wheels")
+    if packages != {"numpy", "scipy", "torch", "torchvision", "opencv_python_headless"} or set(directory.glob("*.whl")) != {directory / p.name for p in wheels}:
+        raise ValueError("macOS requires exactly the five qualified native wheels")
     return wheels
 
 
@@ -422,6 +432,7 @@ def build_bundle(*, python_root: Path, wheel: Path, models_root: Path, output: P
     capabilities = subprocess.run([str(python), "-I", "-B", "-c",
         "import json; from semantica.bundle import acceleration_inventory; print(json.dumps(acceleration_inventory()))"],
         capture_output=True, text=True, check=True)
+    validate_pdf_runtime_files(path.relative_to(output).as_posix() for path in output.rglob("*") if path.is_file())
     inventory = json.loads(capabilities.stdout)
     validate_acceleration_profile(acceleration, inventory, json.loads(packages.stdout))
     (output / "release.json").write_text(json.dumps({

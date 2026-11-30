@@ -21,10 +21,7 @@ SOURCES = {
     'opencv_python_headless': ('https://github.com/doncat99/opencv-python.git', 'codex/semantica-macos-runtime', '9641b7af9b13210592779f0bb8286b28bf90d75b'),
     'torch': ('https://github.com/doncat99/pytorch.git', 'codex/semantica-macos-runtime', '276d5fa5520dc03d5914ac134d130b59f979f598'),
     'torchvision': ('https://github.com/doncat99/vision.git', 'codex/semantica-macos-runtime', '336d36e8db990a905498c73933e35231876e28bc'),
-    'pypdfium2': ('https://github.com/doncat99/pypdfium2.git', 'codex/semantica-macos-runtime', '8f80bae5f4c85bfdddf266f0a8c9f04d5ab495e1'),
 }
-PDFIUM_REVISION = '0ebf7e087f7014dfac04c35a4ba0691b16b3b52c'
-CTYPESGEN_REVISION = '956523ebca0a5d6dcf93aa3eea2454e295470031'
 OPENCV_REVISION = 'be2e4b82aa26447715129bc65508bd96e6db5754'
 
 
@@ -188,13 +185,10 @@ def main() -> None:
             'MAX_JOBS': '3', 'CMAKE_BUILD_PARALLEL_LEVEL': '3',
             'PYTORCH_BUILD_VERSION': '2.11.0', 'PYTORCH_BUILD_NUMBER': '0',
         }
-        for package in ('opencv_python_headless', 'pypdfium2', 'torch', 'torchvision'):
+        for package in ('opencv_python_headless', 'torch', 'torchvision'):
             source = clone_source(package, scratch)
-            package_env = opencv_build_env(env) if package == 'opencv_python_headless' else torch_env if package == 'torch' else torchvision_build_env(env) if package == 'torchvision' else env | {
-                'PDFIUM_PLATFORM': 'sourcebuild-toolchained',
-                'PDFIUM_VER': '7913', 'MACOSX_DEPLOYMENT_TARGET': '12.0',
-                'SYSTEM_VERSION_COMPAT': '0',
-            }
+            package_env = (opencv_build_env(env) if package == 'opencv_python_headless'
+                           else torch_env if package == 'torch' else torchvision_build_env(env))
             install_build_requirements(python, source, package_env)
             run([str(python), '-m', 'build', '--wheel', '--no-isolation', '--outdir', str(wheels)], cwd=source, env=package_env)
             # torchvision must build against this exact Torch, including its runtime dependencies.
@@ -216,11 +210,8 @@ def main() -> None:
         'openblas': {'url': OPENBLAS_URL, 'sha256': OPENBLAS_SHA256},
         'sourcePatches': {'torch': 'include(CheckFunctionExists) in cmake/Dependencies.cmake',
                           'scipy': 'private semantica_ LP64 shim ABI in C and Fortran',
-                          'pdfium': 'remove unused AppKit link from root BUILD.gn',
                           'opencv': 'headless image operations; no ObjC/Swift image bridges, BLAS or video'},
         'opencvRevision': OPENCV_REVISION,
-        'pdfiumRevision': PDFIUM_REVISION,
-        'ctypesgenRevision': CTYPESGEN_REVISION,
         'toolchain': toolchain.splitlines(),
         'fortranCompiler': fortran.splitlines(),
         'audit': report,

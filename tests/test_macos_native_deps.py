@@ -141,7 +141,7 @@ def test_opencv_source_build_disables_gui_blas_video_and_retains_image_ops():
 
 def test_native_builds_use_maintained_forks_with_exact_revisions():
     import re
-    assert set(module.SOURCES) == {'numpy', 'scipy', 'torch', 'torchvision', 'opencv_python_headless', 'pypdfium2'}
+    assert set(module.SOURCES) == {'numpy', 'scipy', 'torch', 'torchvision', 'opencv_python_headless'}
     for url, branch, revision in module.SOURCES.values():
         assert url.startswith('https://github.com/doncat99/')
         assert branch == 'codex/semantica-macos-runtime'

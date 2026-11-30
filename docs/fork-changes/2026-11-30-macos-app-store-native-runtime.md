@@ -367,3 +367,52 @@ Final local fork-integration verification: the expanded native dependency,
 release, bundle, download and validation-diagnostics suite passed 82 tests;
 one optional local delocate test was skipped because delocate is unavailable.
 The macOS CI wheel relocation check remains mandatory.
+
+## 2026-11-30 correction: remove PDFium throughout the App
+
+The user rejected PDFium distribution and use throughout the App. The earlier
+PDFium source-build plan above is superseded; its forks remain historical
+provenance, not runtime or build inputs. Inspected native owners at ad26d1a7:
+PDFParser already uses PyMuPDF; DoclingParser's forced OCR selected PDFium, and
+Docling's own reading/rasterization consumers used PDFium internally.
+
+The formal doncat99/docling fork replaces those native owners with PyMuPDF at
+21a44bd669e44ccc94f02b0a120a1bcff220dc1b. Its immutable docling-slim wheel
+2.149.0+ontoscience.1 is pinned by URL and SHA256 in pyproject and all six worker
+locks. Docling structured parsing, OCR and model inference remain. The forced
+OCR adapter now selects PyMuPdfDocumentBackend. The native build removes
+pypdfium2, PDFium and ctypesgen inputs; five scientific wheels remain.
+Frontend PDF.js and required third-party license notices are unaffected.
+
+All six locks remove PDFium. Worker common requirements pin RapidOCR 3.10.0
+and headless OpenCV 4.13.0.92. Older CPU locks pinned RapidOCR 3.9.2 whose
+metadata selects GUI OpenCV; regenerating without this owner correction would
+reintroduce that distribution. No dependency override disguises this mismatch.
+Bundle inventory rejects PDFium paths even when included in a valid manifest;
+relocated acceptance checks installed package names and release metadata.
+The reader ownership gate also rejects PDFium imports inside PDFParser itself.
+
+Focused evidence: Docling PDF/password/bookmark/structured-backend suite
+126 passed, two skipped; script/OCR suite 41 passed; PyMuPDF's four Mach-O
+images passed symbol/link audit. Semantica adapter suite 18 passed. Remaining
+consumer checks, full native rebuild, relocated acceptance and host release are
+not implied by those results and will be recorded when completed. No stored
+schema change or paid model rerun is required by this dependency replacement.
+Upstream merge review must preserve the single PyMuPDF reader/rendering owner
+and requalify future Docling, RapidOCR and native dependency changes.
+
+Additional verification on 2026-11-30: Docling consumer lifecycle/Office/CLI
+checks passed 233 tests and its mandatory `make validate` passed. Its follow-up
+commit 899d12b1 changes tests/docs only; the published functional wheel remains
+bound to 21a44bd669e4. Repeating native backend tests against the actual worker
+Docling-core 2.106.0 and docling-parse 7.25.0 pins passed 42 tests. The combined
+Semantica bundle/native-build/ownership/adapter/release/extras suite passed
+123 tests, with one optional local delocate test skipped.
+
+CI and benchmark dependency locks also remove PDFium; benchmark inputs use
+PyMuPDF instead of pdfplumber. CI requirements now consume the same immutable
+Docling fork wheel and RapidOCR 3.10 headless distribution. Dependency-lock
+regressions guard against reintroducing PDFium through development tooling.
+These local checks do not qualify the complete worker or final App; full native
+workflow scans, relocated model acceptance and immutable artifact publication
+remain the release gates before updating the host pin.

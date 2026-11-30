@@ -3,7 +3,7 @@ neo4j
 faiss-cpu
 torch
 pyarrow
-pdfplumber
+pymupdf>=1.28.2,<1.29
 python-pptx
 openpyxl
 lxml

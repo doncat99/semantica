@@ -32,6 +32,16 @@ def test_worker_locks_include_headless_opencv_used_by_tableformer_and_ocr():
         assert "opencv-python-headless==4.13.0.92" in contents, lock.name
 
 
+def test_worker_locks_use_pymupdf_without_pdfium():
+    locks = sorted((Path(__file__).parents[1] / ".github/requirements").glob("semantic-worker-*.lock"))
+    assert len(locks) == 6
+    for lock in locks:
+        contents = lock.read_text().lower()
+        assert "pdfium" not in contents, lock.name
+        assert "pymupdf==1.28.2" in contents, lock.name
+        assert "rapidocr==3.10.0" in contents, lock.name
+
+
 def test_darwin_native_lock_pins_headless_source_runtime():
     lock = json.loads((Path(__file__).parents[1] / ".github/requirements/semantic-worker-native.json").read_text())
     darwin = lock["platforms"]["darwin-arm64"]
@@ -221,7 +231,7 @@ def test_acceptance_checks_selected_package_versions():
     start = next(index for index, node in enumerate(tree.body)
                  if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == "selected_packages" for target in node.targets))
     check = compile(ast.Module(body=tree.body[start:start + 2], type_ignores=[]), str(SCRIPT), "exec")
-    selected = {"docling": "2.141.0", "docling-slim": "2.149.0+ontoscience.1", "docling-ibm-models": "4.0.4+ontoscience.3"}
+    selected = {"docling": "2.149.0", "docling-slim": "2.149.0+ontoscience.1", "docling-ibm-models": "4.0.4+ontoscience.3"}
     scope = {"release": {"packages": list(selected.items())}, "version": selected.__getitem__}
     exec(check, scope)
     with pytest.raises(AssertionError, match="docling-slim"):
