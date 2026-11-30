@@ -82,7 +82,9 @@ def test_torchvision_delocation_keeps_one_relocatable_torch_owner(tmp_path):
                                '-w', str(output), str(wheel)], capture_output=True, text=True)
     assert isolated.returncode != 0
     assert 'libtorch_probe.dylib not found' in isolated.stderr
-    module.delocate_wheels(Path(sys.executable), wheels, output, os.environ.copy(), torch_lib)
+    linked = tmp_path / 'linked-torch-lib'
+    linked.symlink_to(torch_lib, target_is_directory=True)
+    module.delocate_wheels(Path(sys.executable), wheels, output, os.environ.copy(), linked)
     relocated = tmp_path / 'relocated'
     with zipfile.ZipFile(next(output.glob('*.whl'))) as archive:
         assert not any('libtorch' in name for name in archive.namelist())

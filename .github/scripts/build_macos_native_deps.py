@@ -44,6 +44,7 @@ def torchvision_build_env(env: dict[str, str]) -> dict[str, str]:
 
 def delocate_wheels(python: Path, wheels: Path, output: Path,
                     env: dict[str, str], torch_lib: Path) -> None:
+    torch_lib = torch_lib.resolve(strict=True)
     for wheel in sorted(wheels.glob('*.whl')):
         args = [str(python.parent / 'delocate-wheel'), '-w', str(output)]
         wheel_env = env

@@ -146,3 +146,11 @@ wheel tests passed, including that new test). Full artifact scan/acceptance and
 publication remain pending. No product contract, Case or scan policy changed.
 Upstream merge assessment: fork packaging only; retain while custom Torch is an
 independently installed worker dependency.
+
+Before the rerun reached scientific compilation, an additional real symlink
+regression exposed that delocate canonicalizes dependency paths (/var can become
+/private/var) before applying its copy filter. The owner now resolves the exact
+Torch library directory strictly before constructing the filter and lookup path.
+The expanded test failed by finding a duplicate libtorch in torchvision before
+this fix, then all five native-wheel tests passed. Run 46336430935 was superseded
+early so it would not spend an hour rebuilding the known-incomplete recipe.
