@@ -87,7 +87,8 @@ def opencv_build_env(env: dict[str, str]) -> dict[str, str]:
         'ENABLE_HEADLESS': '1', 'ENABLE_CONTRIB': '0',
         'CMAKE_BUILD_PARALLEL_LEVEL': '3',
         'CMAKE_ARGS': ' '.join((
-            '-DBUILD_LIST=core,imgproc,imgcodecs,python3',
+            # The upstream stub generator also requires Feature2D and camera APIs.
+            '-DBUILD_LIST=core,imgproc,imgcodecs,features2d,calib3d,python3',
             '-DWITH_LAPACK=OFF', '-DWITH_ACCELERATE=OFF', '-DWITH_OPENCL=OFF',
             '-DWITH_FFMPEG=OFF', '-DWITH_AVFOUNDATION=OFF', '-DWITH_QT=OFF',
             '-DWITH_COCOA=OFF', '-DBUILD_opencv_highgui=OFF', '-DBUILD_opencv_videoio=OFF',
@@ -234,7 +235,7 @@ def main() -> None:
         'sourcePatches': {'torch': 'include(CheckFunctionExists) in cmake/Dependencies.cmake',
                           'scipy': 'private semantica_ LP64 shim ABI in C and Fortran',
                           'pdfium': 'remove unused AppKit link from root BUILD.gn',
-                          'opencv': 'headless core/imgproc/imgcodecs/python3; no BLAS or video'},
+                          'opencv': 'headless core/imgproc/imgcodecs/features2d/calib3d/python3; no BLAS or video'},
         'pdfiumRevision': PDFIUM_REVISION,
         'ctypesgenRevision': CTYPESGEN_REVISION,
         'toolchain': toolchain.splitlines(),

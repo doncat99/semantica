@@ -230,3 +230,18 @@ publication and the host pin/release are still pending. No product/data schema
 change; no-case rationale is dependency/tooling remediation, with packaged startup
 remaining the host journey owner. Upstream merge assessment: narrow release-source
 patches must be rechecked when OpenCV, PDFium or pypdfium2 pins change.
+
+### Follow-up: qualification run 46358852720
+
+Linux and Windows passed relocated acceptance. macOS compiled OpenCV's selected
+image modules but wheel packaging failed because the pinned OpenCV Python stub
+generator unconditionally refines Feature2D and camera APIs. The missing scopes
+prevented generation of `py.typed`; this was not a native audit pass or failure.
+Inspected the exact OpenCV gitlink b4c5ec4042f097e2a5b386b9d413ec7333d0a184
+`modules/python/src2/typing_stubs_generation/api_refinement.py::NODES_TO_REFINE`
+and opencv-python 4ddfc013 `setup.py` package classification. The existing source
+build now includes features2d/calib3d so the upstream generator has its required
+API scopes; GUI, video, BLAS and Accelerate remain disabled. No empty marker is
+fabricated and no packaging or native check is bypassed. The regression first
+failed on the incomplete module list. Actual source build and full worker
+qualification remain pending; Case and upstream-merge boundaries are unchanged.

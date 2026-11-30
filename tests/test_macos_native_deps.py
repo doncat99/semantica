@@ -168,4 +168,6 @@ def test_opencv_source_build_disables_gui_blas_video_and_retains_image_ops():
                  '-DWITH_FFMPEG=OFF', '-DWITH_AVFOUNDATION=OFF', '-DWITH_QT=OFF',
                  '-DWITH_COCOA=OFF', '-DBUILD_opencv_highgui=OFF', '-DBUILD_opencv_videoio=OFF'):
         assert flag in flags
-    assert '-DBUILD_LIST=core,imgproc,imgcodecs,python3' in flags
+    modules = next(flag.split('=', 1)[1].split(',') for flag in flags if flag.startswith('-DBUILD_LIST='))
+    # The pinned Python stub generator unconditionally refines Feature2D and camera APIs.
+    assert {'core', 'imgproc', 'imgcodecs', 'python3', 'features2d', 'calib3d'} <= set(modules)
