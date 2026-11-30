@@ -89,3 +89,17 @@ runtime libraries remain subject to delocation and the same full native scan;
 this does not qualify the artifact before the rerun and worker acceptance pass.
 The failed CI build is the reproduction; this is a build-environment correction,
 not a product contract or scan-policy change.
+
+### Follow-up: relocation-invariant native audit
+
+At a94cebb4 the canonical `validate_macos_headless_runtime` stored otool's
+absolute input path in the inventory-tracked audit JSON. Relocated acceptance
+reruns this owner, changing the report digest even when every native image is
+unchanged. The owner now invokes otool/nm with bundle-relative paths and the
+bundle root as cwd. Actual load commands remain untouched and strictly audited.
+The new relocation regression failed on changed report bytes before the fix,
+then passed with full inventory verification. Focused native/build/release suite:
+64 passed, one model acceptance test deselected (local sqlite-vec unavailable).
+This is a tool-only correction, not worker artifact acceptance. Callers remain
+bundle construction, wheel qualification and relocated acceptance; no alternate
+auditor was added. Upstream merge assessment: fork release tooling only.

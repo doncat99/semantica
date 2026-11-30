@@ -296,6 +296,28 @@ def test_macos_audit_distinguishes_namespaced_symbols_without_allowlisting(tmp_p
         validate_macos_headless_runtime(tmp_path)
 
 
+def test_macos_audit_preserves_inventory_after_relocation(tmp_path, monkeypatch):
+    import semantica.bundle as bundle
+    monkeypatch.setattr(bundle.platform, 'system', lambda: 'Darwin')
+    root = tmp_path / 'original'
+    root.mkdir()
+    (root / 'runtime.so').write_bytes(b'native fixture')
+
+    def inspect(command, **kwargs):
+        stdout = f'{command[-1]}:\n\t/usr/lib/libSystem.B.dylib\n' if command[0] == 'otool' else ''
+        return SimpleNamespace(returncode=0, stdout=stdout, stderr='')
+
+    monkeypatch.setattr(bundle.subprocess, 'run', inspect)
+    validate_macos_headless_runtime(root)
+    report = (root / 'macos-native-audit.json').read_bytes()
+    manifest = {'files': [manifest_for(path)['files'][0] for path in root.iterdir()]}
+    relocated = tmp_path / 'relocated'
+    root.rename(relocated)
+    validate_macos_headless_runtime(relocated)
+    assert (relocated / 'macos-native-audit.json').read_bytes() == report
+    verify_bundle_inventory(relocated, manifest)
+
+
 def test_macos_native_inputs_reject_missing_or_modified_wheels(tmp_path):
     import json
     from semantica.bundle import macos_native_wheels

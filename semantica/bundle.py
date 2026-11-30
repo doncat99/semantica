@@ -108,7 +108,7 @@ def validate_macos_headless_runtime(root: Path) -> dict | None:
             if platform.system() == "Darwin":
                 for command in ("otool", "nm"):
                     flags = "-L" if command == "otool" else "-j"
-                    result = subprocess.run([command, flags, str(path)], capture_output=True, text=True)
+                    result = subprocess.run([command, flags, relative], cwd=root, capture_output=True, text=True)
                     if result.returncode:
                         violations.append({"file": relative, "reason": f"{command} failed", "detail": result.stderr})
                     if command == "otool":
