@@ -35,7 +35,8 @@ def test_worker_locks_include_headless_opencv_used_by_tableformer_and_ocr():
 def test_darwin_native_lock_pins_headless_source_runtime():
     lock = json.loads((Path(__file__).parents[1] / ".github/requirements/semantic-worker-native.json").read_text())
     darwin = lock["platforms"]["darwin-arm64"]
-    assert darwin["pythonSourceUrl"].endswith("Python-3.12.11.tgz")
+    assert darwin["pythonSourceUrl"] == ("https://codeload.github.com/doncat99/cpython/tar.gz/" + darwin["pythonSourceRevision"])
+    assert len(darwin["pythonSourceRevision"]) == 40
     assert len(darwin["pythonSourceSha256"]) == 64
 
 SCRIPT = Path(__file__).parents[1] / ".github/scripts/semantic_worker_release.py"

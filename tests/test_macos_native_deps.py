@@ -34,20 +34,6 @@ def test_build_requirements_come_from_pinned_source(tmp_path, monkeypatch):
     assert calls == [['/build/bin/python', '-m', 'pip', 'install', 'setuptools>=70.1,<82', 'cmake>=3.27', 'ninja']]
 
 
-def test_torch_eigen_configuration_loads_function_probe_without_find_blas(tmp_path):
-    if not shutil.which('cmake'):
-        pytest.skip('CMake required for native configuration regression')
-    (tmp_path / 'cmake').mkdir()
-    (tmp_path / 'cmake/Dependencies.cmake').write_text('CHECK_FUNCTION_EXISTS(mmap HAVE_MMAP)\n')
-    (tmp_path / 'CMakeLists.txt').write_text(
-        'cmake_minimum_required(VERSION 3.27)\nproject(native_probe C)\n'
-        'include(cmake/Dependencies.cmake)\n'
-        'if(NOT HAVE_MMAP)\nmessage(FATAL_ERROR "mmap probe failed")\nendif()\n')
-    module.prepare_torch_cmake(tmp_path)
-    result = subprocess.run(['cmake', '-S', str(tmp_path), '-B', str(tmp_path / 'build')],
-                            capture_output=True, text=True)
-    assert result.returncode == 0, result.stdout + result.stderr
-
 
 def test_torchvision_delocation_keeps_one_relocatable_torch_owner(tmp_path):
     import os
@@ -137,35 +123,6 @@ def test_wheel_audit_finishes_inventory_after_a_failure(tmp_path):
     assert len(list(tmp_path.glob('*-audit.json'))) == 2
 
 
-def test_pdfium_build_removes_only_unused_appkit_link_at_source_owner(tmp_path, monkeypatch):
-    source = tmp_path / 'pypdfium2'
-    (source / 'setupsrc').mkdir(parents=True)
-    (source / 'setupsrc/build_toolchained.py').write_text(
-        'def patch_pdfium(*args):\n    shared_autopatches(PDFiumDir)\n')
-    (source / 'pyproject.toml').write_text(
-        '[build-system]\nrequires=["ctypesgen @ git+https://github.com/pypdfium2-team/ctypesgen@pypdfium2"]\n')
-    pdfium = tmp_path / 'pdfium'
-    pdfium.mkdir()
-    build = pdfium / 'BUILD.gn'
-    build.write_text('frameworks = [\n      "AppKit.framework",\n      "CoreFoundation.framework",\n]\n')
-    module.prepare_pdfium_builder(source)
-    calls = []
-    monkeypatch.setattr(module, 'run', lambda args, **kwargs: calls.append(args))
-    module.install_build_requirements(Path('/build/bin/python'), source, {})
-    # The version present when pypdfium2 5.13.0 shipped still has Python packaging.
-    assert calls[0][-1].endswith('@956523ebca0a5d6dcf93aa3eea2454e295470031')
-    scope = {'PDFiumDir': pdfium, 'shared_autopatches': lambda root: None,
-             'run_cmd': lambda *args, **kwargs: module.PDFIUM_REVISION}
-    exec((source / 'setupsrc/build_toolchained.py').read_text(), scope)
-    scope['patch_pdfium']()
-    assert 'AppKit' not in build.read_text()
-    assert 'CoreFoundation.framework' in build.read_text()
-    build.write_text('frameworks = ["AppKit.framework"]')
-    scope['run_cmd'] = lambda *args, **kwargs: 'wrong-revision'
-    with pytest.raises(ValueError, match='PDFium source revision'):
-        scope['patch_pdfium']()
-    assert 'AppKit' in build.read_text()
-
 
 def test_opencv_source_build_disables_gui_blas_video_and_retains_image_ops():
     env = module.opencv_build_env({})
@@ -180,30 +137,30 @@ def test_opencv_source_build_disables_gui_blas_video_and_retains_image_ops():
     assert {'core', 'imgproc', 'imgcodecs', 'python3', 'features2d', 'calib3d'} <= set(modules)
 
 
-def test_opencv_headless_source_excludes_native_image_bridges(tmp_path, monkeypatch):
-    source = tmp_path / 'opencv'
-    build = source / 'modules/imgcodecs/CMakeLists.txt'
-    build.parent.mkdir(parents=True)
-    bridges = (
-        'if(APPLE OR APPLE_FRAMEWORK)\n'
-        '  list(APPEND imgcodecs_srcs ${CMAKE_CURRENT_LIST_DIR}/src/apple_conversions.h)\n'
-        '  list(APPEND imgcodecs_srcs ${CMAKE_CURRENT_LIST_DIR}/src/apple_conversions.mm)\n'
-        'endif()\n'
-        'if(APPLE AND (NOT IOS) AND (NOT XROS))\n'
-        '  list(APPEND imgcodecs_srcs ${CMAKE_CURRENT_LIST_DIR}/src/macosx_conversions.mm)\n'
-        '  list(APPEND IMGCODECS_LIBRARIES "-framework AppKit")\n'
-        'endif()\n'
-    )
-    image_sources = 'list(APPEND imgcodecs_srcs src/loadsave.cpp src/grfmt_png.cpp)\n'
-    build.write_text(image_sources + bridges)
-    monkeypatch.setattr(module.subprocess, 'check_output', lambda *args, **kwargs:
-                        'b4c5ec4042f097e2a5b386b9d413ec7333d0a184\n')
-    module.prepare_opencv_source(source)
-    assert build.read_text() == image_sources
-    build.write_text(image_sources + bridges.replace('AppKit', 'ChangedAppKit'))
-    with pytest.raises(ValueError, match='OpenCV image bridge build contract'):
-        module.prepare_opencv_source(source)
-    assert 'apple_conversions.mm' in build.read_text()
+
+
+def test_native_builds_use_maintained_forks_with_exact_revisions():
+    import re
+    assert set(module.SOURCES) == {'numpy', 'scipy', 'torch', 'torchvision', 'opencv_python_headless', 'pypdfium2'}
+    for url, branch, revision in module.SOURCES.values():
+        assert url.startswith('https://github.com/doncat99/')
+        assert branch == 'codex/semantica-macos-runtime'
+        assert re.fullmatch('[0-9a-f]{40}', revision)
+
+
+def test_source_clone_rejects_moved_branch_before_submodules(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(module, 'run', lambda args, **kwargs: calls.append(args))
     monkeypatch.setattr(module.subprocess, 'check_output', lambda *args, **kwargs: 'wrong-revision\n')
-    with pytest.raises(ValueError, match='OpenCV source revision'):
-        module.prepare_opencv_source(source)
+    with pytest.raises(ValueError, match='numpy source revision mismatch'):
+        module.clone_source('numpy', tmp_path)
+    assert len(calls) == 1
+    assert calls[0][:2] == ['git', 'clone']
+
+
+def test_source_clone_uses_exact_fork_without_rewriting_sources(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(module, 'run', lambda args, **kwargs: calls.append(args))
+    monkeypatch.setattr(module.subprocess, 'check_output', lambda *args, **kwargs: module.SOURCES['scipy'][2])
+    assert module.clone_source('scipy', tmp_path) == tmp_path / 'scipy'
+    assert calls[-1] == ['git', 'submodule', 'update', '--init', '--recursive', '--depth', '1']

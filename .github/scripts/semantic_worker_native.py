@@ -49,7 +49,7 @@ def build_headless_macos_python(platform_lock, output):
     build_root.mkdir(parents=True, exist_ok=True)
     with tarfile.open(source_archive) as archive:
         archive.extractall(build_root, filter="data")
-    source = next(build_root.glob("Python-3.12.11")).resolve()
+    source = (build_root / ("cpython-" + platform_lock["pythonSourceRevision"])).resolve(strict=True)
     configure_script = source / "configure"
     if not configure_script.is_file():
         # Some mirrored CPython source archives omit generated autotools files.
@@ -95,6 +95,7 @@ def build_headless_macos_python(platform_lock, output):
         "kind": "cpython-source-headless", "version": "3.12.11",
         "sourceUrl": platform_lock["pythonSourceUrl"],
         "sourceSha256": platform_lock["pythonSourceSha256"],
+        "sourceRevision": platform_lock["pythonSourceRevision"],
         "configure": configure[2:],
     }, indent=2) + "\n")
 

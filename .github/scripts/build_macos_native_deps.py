@@ -16,15 +16,16 @@ ROOT = Path(__file__).resolve().parents[2]
 OPENBLAS_URL = 'https://files.pythonhosted.org/packages/fb/4d/13b7ac90331a8a63b02079724a79f5a5de51f2cebeaca4faf66216e34c6e/scipy_openblas32-0.3.34.481.3-py3-none-macosx_11_0_arm64.whl'
 OPENBLAS_SHA256 = '813bb8101da2f64555c4a5e71c3714539d92b0b4f1841ec12b80d50e56cde46c'
 SOURCES = {
-    'opencv_python_headless': ('https://github.com/opencv/opencv-python.git', '92', '4ddfc013fd1f13d9b9e379dbebf2cdbeb052e7f8'),
-    'torch': ('https://github.com/pytorch/pytorch.git', 'v2.11.0', '70d99e998b4955e0049d13a98d77ae1b14db1f45'),
-    'torchvision': ('https://github.com/pytorch/vision.git', 'v0.26.0', '336d36e8db990a905498c73933e35231876e28bc'),
-    'pypdfium2': ('https://github.com/pypdfium2-team/pypdfium2.git', '5.13.0', 'a4659102e4c258ee18c661232c0f9763f6c85ad0'),
+    'numpy': ('https://github.com/doncat99/numpy.git', 'codex/semantica-macos-runtime', '21b328ea71b5d45817de9bf58dd9d54a8178d36c'),
+    'scipy': ('https://github.com/doncat99/scipy.git', 'codex/semantica-macos-runtime', '07704e234a3ff57a9d1972221e03e4bb9038d7e6'),
+    'opencv_python_headless': ('https://github.com/doncat99/opencv-python.git', 'codex/semantica-macos-runtime', '9641b7af9b13210592779f0bb8286b28bf90d75b'),
+    'torch': ('https://github.com/doncat99/pytorch.git', 'codex/semantica-macos-runtime', '276d5fa5520dc03d5914ac134d130b59f979f598'),
+    'torchvision': ('https://github.com/doncat99/vision.git', 'codex/semantica-macos-runtime', '336d36e8db990a905498c73933e35231876e28bc'),
+    'pypdfium2': ('https://github.com/doncat99/pypdfium2.git', 'codex/semantica-macos-runtime', '8f80bae5f4c85bfdddf266f0a8c9f04d5ab495e1'),
 }
-PDFIUM_REVISION = '5e6d1de5071fb1d0730e45604a6885eed7f2d6b1'
-# Match the installable generator available when pypdfium2 5.13.0 shipped.
+PDFIUM_REVISION = '0ebf7e087f7014dfac04c35a4ba0691b16b3b52c'
 CTYPESGEN_REVISION = '956523ebca0a5d6dcf93aa3eea2454e295470031'
-OPENCV_REVISION = 'b4c5ec4042f097e2a5b386b9d413ec7333d0a184'
+OPENCV_REVISION = 'be2e4b82aa26447715129bc65508bd96e6db5754'
 
 
 def run(args: list[str], *, env: dict[str, str] | None = None, cwd: Path | None = None) -> None:
@@ -35,39 +36,6 @@ def run(args: list[str], *, env: dict[str, str] | None = None, cwd: Path | None 
 def install_build_requirements(python: Path, source: Path, env: dict[str, str]) -> None:
     requirements = tomllib.loads((source / 'pyproject.toml').read_text())['build-system']['requires']
     run([str(python), '-m', 'pip', 'install', *requirements], env=env)
-
-
-def prepare_torch_cmake(source: Path) -> None:
-    # FindBLAS normally imports this module; Eigen builds disable FindBLAS.
-    dependencies = source / 'cmake/Dependencies.cmake'
-    dependencies.write_text('include(CheckFunctionExists)\n' + dependencies.read_text())
-
-
-def prepare_pdfium_builder(source: Path) -> None:
-    config = source / 'pyproject.toml'
-    content = config.read_text()
-    dependency = 'ctypesgen@pypdfium2'
-    if dependency not in content:
-        raise ValueError('pypdfium2 ctypesgen dependency contract changed')
-    config.write_text(content.replace(dependency, f'ctypesgen@{CTYPESGEN_REVISION}'))
-    # PDFium's mac renderer uses CoreGraphics; its root AppKit link is unused.
-    builder = source / 'setupsrc/build_toolchained.py'
-    anchor = '    shared_autopatches(PDFiumDir)'
-    patch = f'''
-    revision = run_cmd(["git", "rev-parse", "HEAD"], cwd=PDFiumDir, capture=True).strip()
-    if revision != {PDFIUM_REVISION!r}:
-        raise ValueError(f"PDFium source revision mismatch: {{revision}}")
-    build_file = PDFiumDir / "BUILD.gn"
-    content = build_file.read_text()
-    appkit = '      "AppKit.framework",\\n'
-    if content.count(appkit) != 1:
-        raise ValueError("PDFium AppKit build contract changed")
-    build_file.write_text(content.replace(appkit, ""))
-'''
-    content = builder.read_text()
-    if content.count(anchor) != 1:
-        raise ValueError('pypdfium2 source build contract changed')
-    builder.write_text(content.replace(anchor, anchor + patch))
 
 
 def scipy_build_env(env: dict[str, str]) -> dict[str, str]:
@@ -87,30 +55,6 @@ def scipy_build_env(env: dict[str, str]) -> dict[str, str]:
         'CFLAGS': ' '.join([env.get('CFLAGS', ''), *c_flags]).strip(),
         'FFLAGS': ' '.join([env.get('FFLAGS', ''), *fortran_flags]).strip(),
     }
-
-
-def prepare_opencv_source(source: Path) -> None:
-    revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=source, text=True).strip()
-    if revision != OPENCV_REVISION:
-        raise ValueError(f'OpenCV source revision mismatch: {revision}')
-    build = source / 'modules/imgcodecs/CMakeLists.txt'
-    content = build.read_text()
-    # These ObjC/Swift bridges are unconditional even in headless Python builds.
-    bridges = (
-        'if(APPLE OR APPLE_FRAMEWORK)\n'
-        '  list(APPEND imgcodecs_srcs ${CMAKE_CURRENT_LIST_DIR}/src/apple_conversions.h)\n'
-        '  list(APPEND imgcodecs_srcs ${CMAKE_CURRENT_LIST_DIR}/src/apple_conversions.mm)\n'
-        'endif()\n',
-        'if(APPLE AND (NOT IOS) AND (NOT XROS))\n'
-        '  list(APPEND imgcodecs_srcs ${CMAKE_CURRENT_LIST_DIR}/src/macosx_conversions.mm)\n'
-        '  list(APPEND IMGCODECS_LIBRARIES "-framework AppKit")\n'
-        'endif()\n',
-    )
-    for bridge in bridges:
-        if content.count(bridge) != 1:
-            raise ValueError('OpenCV image bridge build contract changed')
-        content = content.replace(bridge, '')
-    build.write_text(content)
 
 
 def opencv_build_env(env: dict[str, str]) -> dict[str, str]:
@@ -178,6 +122,23 @@ def audit_wheels(directory: Path) -> list[dict]:
     return reports
 
 
+def clone_source(package: str, scratch: Path) -> Path:
+    url, branch, revision = SOURCES[package]
+    source = scratch / package
+    run(['git', 'clone', '--depth', '1', '--branch', branch, url, str(source)])
+    actual = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=source, text=True).strip()
+    if actual != revision:
+        raise ValueError(f'{package} source revision mismatch: {actual}')
+    if package in ('numpy', 'scipy', 'torch'):
+        run(['git', 'submodule', 'update', '--init', '--recursive', '--depth', '1'], cwd=source)
+    if package == 'opencv_python_headless':
+        run(['git', 'submodule', 'update', '--init', '--depth', '1', 'opencv'], cwd=source)
+        actual = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=source / 'opencv', text=True).strip()
+        if actual != OPENCV_REVISION:
+            raise ValueError(f'OpenCV source revision mismatch: {actual}')
+    return source
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument('--python', required=True, type=Path)
@@ -203,12 +164,13 @@ def main() -> None:
         env['PKG_CONFIG_PATH'] = str(pkgconfig)
         wheels = scratch / 'wheels'
         wheels.mkdir()
-        for package, version in (('numpy', '2.5.3'), ('scipy', '1.18.1')):
+        for package in ('numpy', 'scipy'):
+            source = clone_source(package, scratch)
             package_env = scipy_build_env(env) if package == 'scipy' else env
-            run([str(python), '-m', 'pip', 'wheel', '--no-cache-dir', '--no-deps', '--no-binary', package,
+            run([str(python), '-m', 'pip', 'wheel', '--no-cache-dir', '--no-deps',
                  '--config-settings=setup-args=-Dblas=scipy-openblas',
                  '--config-settings=setup-args=-Dlapack=scipy-openblas',
-                 '--wheel-dir', str(wheels), f'{package}=={version}'], env=package_env)
+                 '--wheel-dir', str(wheels), str(source)], env=package_env)
             run([str(python), '-m', 'pip', 'install', '--no-deps', str(next(wheels.glob(f'{package}-*.whl')))], env=env)
             if package == 'scipy':
                 run([str(python), '-c',
@@ -227,25 +189,12 @@ def main() -> None:
             'PYTORCH_BUILD_VERSION': '2.11.0', 'PYTORCH_BUILD_NUMBER': '0',
         }
         for package in ('opencv_python_headless', 'pypdfium2', 'torch', 'torchvision'):
-            url, tag, revision = SOURCES[package]
-            source = scratch / package
-            run(['git', 'clone', '--depth', '1', '--branch', tag, url, str(source)])
-            actual = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=source, text=True).strip()
-            if actual != revision:
-                raise ValueError(f'{package} source revision mismatch: {actual}')
-            if package == 'torch':
-                prepare_torch_cmake(source)
-                run(['git', 'submodule', 'update', '--init', '--recursive', '--depth', '1'], cwd=source)
-            if package == 'opencv_python_headless':
-                run(['git', 'submodule', 'update', '--init', '--depth', '1', 'opencv'], cwd=source)
-                prepare_opencv_source(source / 'opencv')
+            source = clone_source(package, scratch)
             package_env = opencv_build_env(env) if package == 'opencv_python_headless' else torch_env if package == 'torch' else torchvision_build_env(env) if package == 'torchvision' else env | {
                 'PDFIUM_PLATFORM': 'sourcebuild-toolchained',
                 'PDFIUM_VER': '7913', 'MACOSX_DEPLOYMENT_TARGET': '12.0',
                 'SYSTEM_VERSION_COMPAT': '0',
             }
-            if package == 'pypdfium2':
-                prepare_pdfium_builder(source)
             install_build_requirements(python, source, package_env)
             run([str(python), '-m', 'build', '--wheel', '--no-isolation', '--outdir', str(wheels)], cwd=source, env=package_env)
             # torchvision must build against this exact Torch, including its runtime dependencies.
@@ -254,12 +203,16 @@ def main() -> None:
             'import sysconfig; print(sysconfig.get_path("purelib"))'], text=True).strip()) / 'torch/lib'
         delocate_wheels(python, wheels, output, env, torch_lib)
         report = audit_wheels(output)
+        submodules = {name: subprocess.check_output(
+            ['git', 'submodule', 'status', '--recursive'], cwd=scratch / name, text=True).splitlines()
+            for name in SOURCES}
         toolchain = subprocess.check_output([str(python), '-m', 'pip', 'freeze', '--all'], text=True)
         fortran = subprocess.check_output([env['FC'], '--version'], text=True)
     receipt = {
         'recipe': 'macos-namespaced-openblas-eigen',
-        'sources': {name: {'url': url, 'tag': tag, 'revision': revision}
+        'sources': {name: {'url': url, 'branch': tag, 'revision': revision}
                     for name, (url, tag, revision) in SOURCES.items()},
+        'submodules': submodules,
         'openblas': {'url': OPENBLAS_URL, 'sha256': OPENBLAS_SHA256},
         'sourcePatches': {'torch': 'include(CheckFunctionExists) in cmake/Dependencies.cmake',
                           'scipy': 'private semantica_ LP64 shim ABI in C and Fortran',

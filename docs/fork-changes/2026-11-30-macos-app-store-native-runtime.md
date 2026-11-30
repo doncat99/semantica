@@ -288,3 +288,82 @@ Full rebuilt wheel scan, relocated worker acceptance and publication remain
 pending. No product or data schema change; existing no-case and packaged startup
 Case boundaries remain. Upstream merge assessment: requalify the two build
 contexts and Python-only consumer assumption with any OpenCV pin update.
+
+### Follow-up: maintained upstream forks (2026-11-30)
+
+User requirement: every source-built dependency must have a real doncat99 GitHub
+fork of its upstream project, so upstream development remains traceable. GitHub
+`fork`, `parent`, and `source` metadata were checked, rather than accepting a
+normal repository containing copied sources. The ten direct source owners below
+are formal upstream forks. Canonical local checkouts retain an `upstream` remote.
+
+| Source owner | GitHub parent | Pinned fork revision |
+| --- | --- | --- |
+| [doncat99/cpython](https://github.com/doncat99/cpython) | python/cpython | `55fee9cf216abe4ec0d1139f94b1930fbd0c7644` |
+| [doncat99/numpy](https://github.com/doncat99/numpy) | numpy/numpy | `21b328ea71b5d45817de9bf58dd9d54a8178d36c` |
+| [doncat99/scipy](https://github.com/doncat99/scipy) | scipy/scipy | `07704e234a3ff57a9d1972221e03e4bb9038d7e6` |
+| [doncat99/pytorch](https://github.com/doncat99/pytorch) | pytorch/pytorch | `276d5fa5520dc03d5914ac134d130b59f979f598` |
+| [doncat99/vision](https://github.com/doncat99/vision) | pytorch/vision | `336d36e8db990a905498c73933e35231876e28bc` |
+| [doncat99/opencv-python](https://github.com/doncat99/opencv-python) | opencv/opencv-python | `9641b7af9b13210592779f0bb8286b28bf90d75b` |
+| [doncat99/opencv](https://github.com/doncat99/opencv) | opencv/opencv | `be2e4b82aa26447715129bc65508bd96e6db5754` |
+| [doncat99/pypdfium2](https://github.com/doncat99/pypdfium2) | pypdfium2-team/pypdfium2 | `8f80bae5f4c85bfdddf266f0a8c9f04d5ab495e1` |
+| [doncat99/ctypesgen](https://github.com/doncat99/ctypesgen) | pypdfium2-team/ctypesgen | `956523ebca0a5d6dcf93aa3eea2454e295470031` |
+| [doncat99/pdfium](https://github.com/doncat99/pdfium) | chromium/pdfium | `0ebf7e087f7014dfac04c35a4ba0691b16b3b52c` |
+
+Native owners inspected: CPython configure/Modules/Setup; NumPy and SciPy Meson
+builds; PyTorch cmake/Dependencies.cmake; OpenCV imgcodecs/CMakeLists.txt;
+opencv-python's gitlink; pypdfium2's toolchained builder and ctypesgen requirement;
+PDFium BUILD.gn. OpenCV/PyTorch/PDFium patches now live in those native forks.
+Semantica's three runtime source-rewrite helpers and their obsolete rewrite tests
+are deleted. Its build owner only configures, clones and verifies exact commits,
+builds wheels, and audits the result. NumPy/SciPy now build the pinned fork
+checkouts instead of downloading PyPI sdists. CPython uses a digest-verified
+immutable fork archive and records the source commit. PDFium metadata queries
+retain upstream's API; its actual compilation checks out the patched fork SHA.
+
+The NumPy/SciPy/PyTorch/opencv-python direct submodule references now use doncat99
+forks and preserve immutable gitlinks (OpenCV points at its patched fork commit).
+Their 54 distinct GitHub upstream dependencies have verified formal forks.
+The native receipt also inventories recursive submodule commits. This is source
+provenance, not an alternative runtime implementation or a data migration.
+
+Upstream maintenance: fetch the original upstream remote, review/merge the new
+upstream revision into the maintained build branch, resolve patches at their
+native owners, update affected gitlinks and exact Semantica source pins, then
+repeat full wheel scans and relocated worker acceptance before publishing.
+Do not force-sync away downstream fixes, follow mutable upstream HEAD in a
+release, or edit an installed binary. Fork availability alone is not a qualified
+artifact, and GitHub does not automatically merge upstream changes.
+
+Regression evidence: moved fork branches are rejected before submodule/build
+work; the six source builds require exact full SHAs and doncat99 URLs. Existing
+wheel audit, numerical ABI, image module, relocation and bundle regressions
+remain. Focused suite: 73 passed, one optional local delocate test skipped.
+Native-source/tooling change: no new product Case or persisted schema contract;
+journey-packaged-mac-startup remains the packaged primary Case. Full rebuilt
+wheel scans, relocated acceptance, release publication and host integration are
+still pending at this point. Upstream merge assessment: native patches and all
+pinned source/generator contexts must be requalified on updates.
+
+Additional fork verification: recursive submodule inspection covered 90 source
+revisions and 24 nested upstream repository references, all in verified GitHub
+fork networks. Another 14 upstream projects have formal doncat99 forks:
+Chromium, LLVM, Abseil, Brotli, fast_float, FreeType, HarfBuzz, ICU,
+libjpeg-turbo, libpng, simdutf, zlib, OpenSSL and OpenBLAS. Renamed upstream
+repositories and same-network CUTLASS aliases were verified by network ancestry,
+not by repository name alone. PDFium DEPS still resolves its original immutable
+Googlesource split-repository commits; these are not falsely represented as
+matching full-tree GitHub commits. The formal forks provide maintained upstream
+projects, without inventing fork relationships for mirrors.
+
+The pypdfium2 native fork additionally tests its actual source-acquisition
+function: gclient uses the PDFium fork and exact commit and rejects a mismatched
+checkout. Both isolated tests passed. Raw parent/source and revision inventories
+are retained outside the checkout in the host semantica-mas-audit evidence
+directory. These inventories supplement, rather than replace, final binary
+provenance and worker acceptance.
+
+Final local fork-integration verification: the expanded native dependency,
+release, bundle, download and validation-diagnostics suite passed 82 tests;
+one optional local delocate test was skipped because delocate is unavailable.
+The macOS CI wheel relocation check remains mandatory.
