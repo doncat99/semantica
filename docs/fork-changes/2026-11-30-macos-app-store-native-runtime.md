@@ -416,3 +416,49 @@ regressions guard against reintroducing PDFium through development tooling.
 These local checks do not qualify the complete worker or final App; full native
 workflow scans, relocated model acceptance and immutable artifact publication
 remain the release gates before updating the host pin.
+
+## 2026-11-30 correction: minimal public-API repair, retain MPS
+
+The earlier framework-wide ban and CPU-only rebuild were overbroad. Accelerate,
+AppKit and standard BLAS function names are not themselves private APIs. A full
+737-image provider audit distinguishes Apple's deprecated imports from local
+math definitions and bundled third-party implementations. The old App audit is
+not proof that this was the exact submitted MAS binary.
+
+Native owners: bundle.validate_macos_headless_runtime and acceleration_inventory,
+the macOS native dependency build script, relocated acceptance, and PyTorch ATen's
+existing CPU BLAS/LAPACK declarations. PyTorch fork fab8e64639923dadc6766412679ae6136ff2b097
+binds those LP64 declarations to the SDK's public macOS 13.3+ $NEWLAPACK ABI.
+Its two standalone tests link the actual declarations and exercise real double
+and complex matrix operations, dot products and factorization. The macOS build
+uses vecLib with USE_MPS=1 and deployment target 14.0; full wheel qualification
+is still required. No replacement math implementation or runtime selector is added.
+
+NumPy, torchvision and headless OpenCV now use digest-pinned official wheels.
+SciPy uses the same version's official macOS 12 OpenBLAS wheel, avoiding the
+macOS 14 wheel's deprecated Accelerate imports without a source rebuild. The
+custom NumPy/SciPy/OpenCV/torchvision source-build helpers are deleted. Headless
+CPython remains necessary because the prior interpreter imported the rejected
+NSWindow notification; the PDFium removal and PyMuPDF/Docling fork remain intact.
+
+The canonical scanner still records every matching symbol and its provider,
+rejects deprecated Apple imports, unknown-provider imports and the private
+notification, and rejects Tk/Tcl and host Homebrew paths. Public framework links
+and third-party/local BLAS definitions no longer cause false private-API errors.
+New regressions first reproduced the provider distinction before repair.
+
+Relocated acceptance defaults to auto on macOS through Docling's existing
+AcceleratorOptions/decide_device owner. macOS artifacts must report MPS built.
+A temporary Torch forward hook observes actual MPS tensor inputs during Docling
+fixture parsing; an available/selected MPS device must execute model forwards.
+Receipts distinguish built capability, hardware availability and observed model
+inference. A headless hosted runner without GPU cannot establish local MPS
+inference acceptance. No receipt claims otherwise.
+
+Focused bundle/build/release regressions: 78 passed. The MPS capability and macOS
+auto-device specifications failed before repair. Full Torch wheel build, final
+native audit, relocated worker acceptance, local MPS acceptance, publication and
+host release remain pending. This tooling/dependency correction changes no stored
+schema or product pass criteria; host packaged startup keeps
+journey-packaged-mac-startup as its primary Case. Upstream merges must requalify
+the public LP64 binding declarations and exact official wheel inputs.

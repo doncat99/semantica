@@ -76,7 +76,7 @@ def test_acceleration_inventory_does_not_confuse_build_with_available_hardware(m
     monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(
         __version__="test-cuda-build", version=SimpleNamespace(cuda="13.0"),
         cuda=SimpleNamespace(is_available=lambda: False, device_count=lambda: 0),
-        backends=SimpleNamespace(mps=SimpleNamespace(is_available=lambda: False)),
+        backends=SimpleNamespace(mps=SimpleNamespace(is_available=lambda: False, is_built=lambda: True)),
     ))
     monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(
         __version__="test-ort", get_available_providers=lambda: ["CPUExecutionProvider"],
@@ -84,6 +84,8 @@ def test_acceleration_inventory_does_not_confuse_build_with_available_hardware(m
     evidence = acceleration_inventory()
     assert evidence["torch"]["cudaBuild"] == "13.0"
     assert evidence["torch"]["cudaAvailable"] is False
+    assert evidence["torch"]["mpsBuilt"] is True
+    assert evidence["torch"]["mpsAvailable"] is False
     assert evidence["onnxruntime"]["availableProviders"] == ["CPUExecutionProvider"]
     assert "gpuValidated" not in evidence
 
@@ -276,7 +278,7 @@ def test_macos_audit_includes_extensionless_interpreter_and_all_failures(tmp_pat
     native = tmp_path / 'python/lib/runtime.so'
     native.parent.mkdir(parents=True)
     native.write_bytes(b'\0_ztrsv_\0')
-    monkeypatch.setattr(bundle.subprocess, 'run', lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout='', stderr=''))
+    monkeypatch.setattr(bundle.subprocess, 'run', lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=' (undefined) external _ztrsv_ (from Accelerate)', stderr=''))
     with pytest.raises(ValueError) as failure:
         validate_macos_headless_runtime(tmp_path)
     assert 'python3.12' in str(failure.value)
@@ -292,6 +294,7 @@ def test_macos_audit_distinguishes_namespaced_symbols_without_allowlisting(tmp_p
     monkeypatch.setattr(bundle.subprocess, 'run', lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout='', stderr=''))
     validate_macos_headless_runtime(tmp_path)
     native.write_bytes(b'\0_caxpy_\0')
+    monkeypatch.setattr(bundle.subprocess, 'run', lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=' (undefined) external _caxpy_ (from Accelerate)', stderr=''))
     with pytest.raises(ValueError, match='_caxpy'):
         validate_macos_headless_runtime(tmp_path)
 
@@ -375,3 +378,34 @@ def test_bundle_rejects_pdfium_even_with_a_valid_inventory(tmp_path, relative):
     manifest = {'files': [{'path': relative, 'size': path.stat().st_size, 'sha256': digest_file(path)}]}
     with pytest.raises(ValueError, match='PDFium'):
         verify_bundle_inventory(tmp_path, manifest)
+
+
+def test_macos_audit_distinguishes_local_blas_from_deprecated_apple_imports(tmp_path, monkeypatch):
+    import semantica.bundle as bundle
+    monkeypatch.setattr(bundle.platform, 'system', lambda: 'Darwin')
+    (tmp_path / 'runtime.so').write_bytes(b'\0_dgemm_\0_dgemm$NEWLAPACK\0')
+    symbols = ['00000000 (__TEXT,__text) non-external _dgemm_',
+               ' (undefined) external _dgemm$NEWLAPACK (from Accelerate)']
+
+    def inspect(command, **kwargs):
+        stdout = '\n'.join(symbols) if command[0] == 'nm' else '\t/System/Library/Frameworks/Accelerate.framework/Accelerate\n'
+        return SimpleNamespace(returncode=0, stdout=stdout, stderr='')
+
+    monkeypatch.setattr(bundle.subprocess, 'run', inspect)
+    report = validate_macos_headless_runtime(tmp_path)
+    assert report['images'][0]['symbolFindings'][0]['kind'] == 'definition'
+    symbols.append(' (undefined) external _dgemm_ (from Accelerate)')
+    with pytest.raises(ValueError, match='_dgemm'):
+        validate_macos_headless_runtime(tmp_path)
+
+
+def test_macos_audit_accepts_public_blas_from_bundled_openblas(tmp_path, monkeypatch):
+    import semantica.bundle as bundle
+    monkeypatch.setattr(bundle.platform, 'system', lambda: 'Darwin')
+    (tmp_path / 'runtime.so').write_bytes(b'\0_dgemm_\0')
+    def inspect(command, **kwargs):
+        stdout = (' (undefined) external _dgemm_ (from libopenblas)'
+                  if command[0] == 'nm' else '\t@loader_path/libopenblas.dylib\n')
+        return SimpleNamespace(returncode=0, stdout=stdout, stderr='')
+    monkeypatch.setattr(bundle.subprocess, 'run', inspect)
+    validate_macos_headless_runtime(tmp_path)

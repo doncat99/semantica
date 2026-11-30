@@ -26,6 +26,7 @@ def acceleration_inventory() -> dict:
             "cudaBuild": torch.version.cuda,
             "cudaAvailable": torch.cuda.is_available(),
             "cudaDeviceCount": torch.cuda.device_count(),
+            "mpsBuilt": torch.backends.mps.is_built(),
             "mpsAvailable": torch.backends.mps.is_available(),
         },
         "onnxruntime": {
@@ -86,7 +87,7 @@ def validate_macos_headless_runtime(root: Path) -> dict | None:
                   for p in gui_paths]
     images = []
     # Match complete symbol tokens, including Fortran trailing underscores.
-    # A namespaced OpenBLAS symbol is a different API, not a provider exemption.
+    # BLAS names alone are public mathematical routines; classify their provider.
     patterns = [(symbol, re.compile(rb"(?<![A-Za-z0-9_.$])" + re.escape(symbol.encode())
                                    + rb"_*(?![A-Za-z0-9_.$])"))
                 for symbol in _MAC_APP_STORE_FORBIDDEN_SYMBOLS]
@@ -99,32 +100,44 @@ def validate_macos_headless_runtime(root: Path) -> dict | None:
             if stream.read(4) not in magic and path.suffix not in {".dylib", ".so", ".bundle"}:
                 continue
             relative = path.relative_to(root).as_posix()
+            raw_symbols = []
             if path.stat().st_size:
                 with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as payload:
                     for symbol, pattern in patterns:
                         if pattern.search(payload):
-                            violations.append({"file": relative, "reason": "forbidden symbol", "symbol": symbol})
+                            raw_symbols.append(symbol)
+                            if symbol == "_NSWindowDidOrderOnScreenNotification" or platform.system() != "Darwin":
+                                violations.append({"file": relative, "reason": "forbidden symbol", "symbol": symbol})
             image = {"file": relative, "sha256": digest_file(path)}
             if platform.system() == "Darwin":
                 for command in ("otool", "nm"):
-                    flags = "-L" if command == "otool" else "-j"
+                    flags = "-L" if command == "otool" else "-m"
                     result = subprocess.run([command, flags, relative], cwd=root, capture_output=True, text=True)
                     if result.returncode:
-                        violations.append({"file": relative, "reason": f"{command} failed", "detail": result.stderr})
+                        violations.append({"file": relative, "reason": f"{command} failed", "detail": result.stderr, "unclassifiedSymbols": raw_symbols})
                     if command == "otool":
                         image["loadCommands"] = result.stdout
-                        for marker in ("Accelerate.framework", "AppKit.framework", "Cocoa.framework",
-                                       "Tk.framework", "Tcl.framework", "/opt/homebrew/", "/usr/local/opt/"):
+                        for marker in ("Tk.framework", "Tcl.framework", "/opt/homebrew/", "/usr/local/opt/"):
                             if marker in result.stdout:
                                 violations.append({"file": relative, "reason": "forbidden link", "link": marker})
                     else:
-                        # Local definitions and undefined imports have the same strict rule.
-                        for name in result.stdout.splitlines():
-                            for symbol in _MAC_APP_STORE_FORBIDDEN_SYMBOLS:
-                                if name == symbol or name.rstrip("_") == symbol.rstrip("_"):
-                                    finding = {"file": relative, "reason": "forbidden symbol", "symbol": symbol}
-                                    if finding not in violations:
-                                        violations.append(finding)
+                        image["symbolFindings"] = []
+                        for line in result.stdout.splitlines():
+                            for symbol, pattern in patterns:
+                                if not pattern.search(line.encode()):
+                                    continue
+                                imported = "(undefined)" in line
+                                provider = re.search(r"\(from ([^)]+)\)", line)
+                                provider = provider.group(1) if provider else None
+                                image["symbolFindings"].append({
+                                    "symbol": symbol, "kind": "import" if imported else "definition",
+                                    "provider": provider, "detail": line.strip(),
+                                })
+                                if imported and (provider is None or provider in {
+                                    "Accelerate", "vecLib", "libBLAS", "libLAPACK", "BLAS", "LAPACK",
+                                } or symbol == "_NSWindowDidOrderOnScreenNotification"):
+                                    violations.append({"file": relative, "reason": "deprecated Apple API import",
+                                                       "symbol": symbol, "provider": provider})
             images.append(image)
     report = {"images": images, "violations": violations}
     (root / "macos-native-audit.json").write_text(json.dumps(report, indent=2) + "\n")

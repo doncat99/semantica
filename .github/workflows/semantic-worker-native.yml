@@ -66,7 +66,7 @@ jobs:
       run:
         shell: bash
     env:
-      DOCLING_DEVICE: cpu
+      DOCLING_DEVICE: ${{ matrix.target == 'darwin-arm64' && 'auto' || 'cpu' }}
       ORT_DISABLE_TELEMETRY: '1'
       PYTHONDONTWRITEBYTECODE: '1'
     steps:
@@ -90,12 +90,9 @@ jobs:
         with:
           path: native-inputs/macos-native-deps
           key: macos-arm64-cp312-native-${{ hashFiles('.github/scripts/build_macos_native_deps.py', '.github/requirements/semantic-worker-darwin-arm64.lock', 'semantica/bundle.py', '.github/workflows/semantic-worker-native.yml') }}
-      - name: Build macOS scientific dependencies without Accelerate
+      - name: Qualify official macOS wheels and build Torch with public Accelerate and MPS
         if: matrix.target == 'darwin-arm64' && steps.macos-wheels.outputs.cache-hit != 'true'
         run: |
-          brew install gcc@14 pkgconf
-          export FC="$(brew --prefix gcc@14)/bin/gfortran-14"
-          "$FC" --version
           native-inputs/${{ matrix.python }} -I -B .github/scripts/build_macos_native_deps.py \
             --python native-inputs/${{ matrix.python }} \
             --output native-inputs/macos-native-deps

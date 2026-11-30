@@ -12,7 +12,7 @@ from importlib.metadata import version, distributions
 root = Path(sys.argv[1]).resolve()
 destination = Path(sys.argv[2]).resolve()
 # Docling reads model settings during imports, before the first conversion.
-os.environ.update(DOCLING_ARTIFACTS_PATH=str(root / "models"), HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", DOCLING_DEVICE="cpu", ORT_DISABLE_TELEMETRY="1")
+os.environ.update(DOCLING_ARTIFACTS_PATH=str(root / "models"), HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", DOCLING_DEVICE=os.environ.get("DOCLING_DEVICE", "auto" if sys.platform == "darwin" else "cpu"), ORT_DISABLE_TELEMETRY="1")
 
 # Qualify the installed parser with the same denied host MIME reads as a sandbox.
 host_mime_files = frozenset(mimetypes.knownfiles)
@@ -43,6 +43,25 @@ manifest = json.loads((root / "manifest.json").read_text())
 release = json.loads((root / "release.json").read_text())
 capabilities = acceleration_inventory()
 profile = release.get("accelerationProfile", "cpu")
+if sys.platform == "darwin":
+    assert capabilities["torch"]["mpsBuilt"], "macOS Torch must retain MPS support"
+import torch
+from torch.utils._pytree import tree_leaves
+from docling.datamodel.accelerator_options import AcceleratorOptions
+from docling.utils.accelerator_utils import decide_device
+selected_device = decide_device(AcceleratorOptions().device)
+mps_forward_modules = set()
+mps_forward_calls = 0
+
+
+def record_model_device(module, inputs):
+    global mps_forward_calls
+    if any(isinstance(value, torch.Tensor) and value.device.type == "mps"
+           for value in tree_leaves(inputs)):
+        mps_forward_calls += 1
+        if len(mps_forward_modules) < 64:
+            mps_forward_modules.add(type(module).__module__ + "." + type(module).__qualname__)
+
 validate_acceleration_profile(profile, capabilities, release["packages"])
 if profile == "directml":
     from omegaconf import OmegaConf
@@ -133,6 +152,8 @@ with tempfile.TemporaryDirectory(prefix="semantica-native-acceptance-") as direc
     (scratch / "table.csv").write_text('name,value\nKnowledge Evidence,73\n', encoding="utf-8")
     (scratch / "article.xml").write_text('<?xml version="1.0"?><!DOCTYPE article PUBLIC "-//NLM//DTD JATS (Z39.96) Journal Publishing DTD v1.3 20210610//EN" "JATS-journalpublishing1-3.dtd"><article><front><article-meta><title-group><article-title>Knowledge Evidence 73</article-title></title-group></article-meta></front><body><sec><title>Evidence</title><p>Knowledge Evidence 73</p></sec></body></article>', encoding="utf-8")
     parsed = []
+    # Observe real Docling model execution, rather than a standalone GPU probe.
+    device_hook = torch.nn.modules.module.register_module_forward_pre_hook(record_model_device)
     for name, mime, force, expected in [
         ("native.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", False, "\u5317\u4eac\u5927\u5b66"),
         ("scan.pdf", "application/pdf", True, "\u5317\u4eac\u5927\u5b66"),
@@ -151,6 +172,9 @@ with tempfile.TemporaryDirectory(prefix="semantica-native-acceptance-") as direc
         if force:
             assert result.origin == "ocr"
         parsed.append({"name": name, "origin": result.origin, "textLength": len(result.text)})
+    device_hook.remove()
+    if selected_device == "mps":
+        assert mps_forward_calls > 0, "Docling parsed fixtures without observed MPS model inference"
     for name, mime in [("legacy.doc", "application/msword"), ("legacy.wpd", "application/vnd.wordperfect")]:
         (scratch / name).write_bytes(b"legacy")
         try:
@@ -212,6 +236,8 @@ with tempfile.TemporaryDirectory(prefix="semantica-native-acceptance-") as direc
         "modelPathAcceptance": json.loads(model_result.read_text()),
         "accelerationProfile": profile,
         "accelerationCapabilities": capabilities,
-        "accelerationValidation": {"device": "cpu", "gpuInferenceValidated": False},
+        "accelerationValidation": {"device": selected_device,
+            "gpuInferenceValidated": mps_forward_calls > 0,
+            "mpsForwardCalls": mps_forward_calls, "mpsForwardModules": sorted(mps_forward_modules)},
         "nativeExplorer": {"completeUi": True, "nodes": 2, "edges": 1},
         "parserDependencyClosureVerified": True, "parserDependencyFiles": len(parser_files)}, indent=2) + "\n")
