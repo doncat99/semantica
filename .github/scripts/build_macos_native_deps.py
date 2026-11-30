@@ -31,6 +31,12 @@ def install_build_requirements(python: Path, source: Path, env: dict[str, str]) 
     run([str(python), '-m', 'pip', 'install', *requirements], env=env)
 
 
+def prepare_torch_cmake(source: Path) -> None:
+    # FindBLAS normally imports this module; Eigen builds disable FindBLAS.
+    dependencies = source / 'cmake/Dependencies.cmake'
+    dependencies.write_text('include(CheckFunctionExists)\n' + dependencies.read_text())
+
+
 def audit_wheels(directory: Path) -> list[dict]:
     wheels = sorted(directory.glob('*.whl'))
     if not wheels:
@@ -102,6 +108,7 @@ def main() -> None:
             if actual != revision:
                 raise ValueError(f'{package} source revision mismatch: {actual}')
             if package == 'torch':
+                prepare_torch_cmake(source)
                 run(['git', 'submodule', 'update', '--init', '--recursive', '--depth', '1'], cwd=source)
             package_env = torch_env if package == 'torch' else env | {'BUILD_VERSION': '0.26.0', 'FORCE_CUDA': '0'}
             install_build_requirements(python, source, package_env)
@@ -118,6 +125,7 @@ def main() -> None:
         'sources': {name: {'url': url, 'tag': tag, 'revision': revision}
                     for name, (url, tag, revision) in SOURCES.items()},
         'openblas': {'url': OPENBLAS_URL, 'sha256': OPENBLAS_SHA256},
+        'sourcePatches': {'torch': 'include(CheckFunctionExists) in cmake/Dependencies.cmake'},
         'toolchain': toolchain.splitlines(),
         'fortranCompiler': fortran.splitlines(),
         'audit': report,

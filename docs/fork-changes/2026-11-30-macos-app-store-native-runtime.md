@@ -103,3 +103,21 @@ then passed with full inventory verification. Focused native/build/release suite
 This is a tool-only correction, not worker artifact acceptance. Callers remain
 bundle construction, wheel qualification and relocated acceptance; no alternate
 auditor was added. Upstream merge assessment: fork release tooling only.
+
+### Follow-up: qualification run 46327230176
+
+Linux and Windows passed relocated worker acceptance (OCR/native document formats,
+fresh build/query workers, receipt-backed model path, post-run inventory).
+macOS built NumPy and SciPy successfully, then PyTorch configuration failed at
+`cmake/Dependencies.cmake:1556`: unknown CHECK_FUNCTION_EXISTS. Inspection of
+pinned PyTorch 70d99e998b4955e0049d13a98d77ae1b14db1f45 shows these unconditional
+UNIX probes relied on FindBLAS importing CheckFunctionExists. The existing
+scientific-wheel recipe now prepends that standard CMake module explicitly to
+the pinned source before building with Eigen and FindBLAS disabled. The receipt
+records this source patch. No BLAS discovery or forbidden API is re-enabled.
+A real CMake configuration regression reproduced the unknown-command error
+before the fix; focused suite now has 65 passing tests, one local model-acceptance
+test deselected. Full macOS scan/worker qualification remains pending. Native
+owner: build_macos_native_deps.py, inspected at e65f84a6; caller: native release
+workflow. Upstream merge assessment: narrow build fix for pinned PyTorch, to be
+reviewed when its source pin changes; no alternate runtime or product Case.
