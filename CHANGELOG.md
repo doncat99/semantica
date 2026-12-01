@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security and compatibility
+
+- Raise the supported Python floor to 3.11.5 so the patched soupsieve release
+  can be installed; 3.11.0–3.11.4 are no longer supported.
+- Update patched dependency floors and CI lockfiles, remove the OpenTelemetry
+  advisory acceptance, and update the Docker security inputs.
+
 ### Added
 
 - `DecisionRecorder` and `AgentContext` gain opt-in `evaluators`/`eval_config` constructor parameters that run `semantica.evals` evaluators (e.g. `decision_scores`) automatically during `record_decision()`, storing `eval_score`/`eval_passed`/`eval_details` in `Decision.metadata`. Fully backward-compatible: omitting `evaluators` leaves recording behavior unchanged. Evaluator failures are logged and never block decision persistence. Both the `graph_store` and `context_graph` `AgentContext` decision backends run the hook.

@@ -212,9 +212,10 @@ pip install -e . --group dev
 pre-commit install
 ```
 
-Semantica supports Python **3.11–3.13** (`requires-python = ">=3.11,<3.14"`). Python 3.10
-support ended in 0.8.0; see the CHANGELOG.
-CI runs on 3.11 and the Install Matrix covers the whole range.
+Semantica supports Python **3.11.5–3.13** (`requires-python = ">=3.11.5,<3.14"`). Python 3.11.0–3.11.4
+are below the supported floor because the patched soupsieve release requires 3.11.5. Python 3.10
+support ended in 0.8.0; see the CHANGELOG. CI resolves its lock for 3.11.5,
+while the Install Matrix tests the current 3.11 patch and Python 3.12–3.13.
 
 #### Reproducible environment with uv (recommended)
 
@@ -222,10 +223,10 @@ The repository commits a `uv.lock`, so `uv` can build the exact same
 environment for every contributor:
 
 ```bash
-pip install uv==0.13.4        # same version CI uses (.github/requirements/uv-tool.txt)
+pip install uv==0.13.7        # same version CI uses (.github/requirements/uv-tool.txt)
 uv sync                       # creates .venv from uv.lock, including the `dev` group
 uv sync --extra explorer      # add whichever extras you are working on
-uv sync --python 3.11         # match CI's interpreter (any of 3.11-3.13 works)
+uv sync --python 3.11.5       # match CI's dependency-lock target
 uv run pytest tests/
 ```
 

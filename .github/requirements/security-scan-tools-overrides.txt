@@ -29,3 +29,7 @@ opentelemetry-exporter-otlp-proto-common>=1.45.1,<2
 opentelemetry-exporter-otlp-proto-http>=1.45.1,<2
 opentelemetry-instrumentation-requests>=0.66b1,<1
 opentelemetry-instrumentation-threading>=0.66b1,<1
+
+# semgrep pins wcmatch to an affected release. 11.2 fixes the polynomial-time
+# glob matching advisory while retaining the semantics used by the scan.
+wcmatch>=11.2,<12
