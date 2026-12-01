@@ -55,6 +55,7 @@ from typing import Any
 # editable installs (egg-info / dist-info is not regenerated on every version
 # bump, so it can reflect a stale value).
 from semantica import __version__ as _SEMANTICA_VERSION
+from semantica.context._graph_file_lock import graph_file_lock, locked_graph_session, locked_graph_write
 
 # ── logging ────────────────────────────────────────────────────────────────
 _log_level = getattr(logging, os.environ.get("SEMANTICA_LOG_LEVEL", "WARNING").upper(), logging.WARNING)
@@ -79,17 +80,24 @@ _kg_load_ok: bool = True
 _graph_cache: Any = None
 
 
+@locked_graph_session
 def _get_graph():
     global _graph, _kg_load_ok, _graph_cache
-    if os.environ.get("SEMANTICA_KG_AUTO_RELOAD", "").strip().lower() == "true":
+    kg_path = os.environ.get("SEMANTICA_KG_PATH", "").strip()
+    if kg_path:
         if _graph_cache is None:
             from semantica.context._graph_cache import _PersistedGraphCache
 
             _graph_cache = _PersistedGraphCache()
         try:
-            _graph = _graph_cache.get_graph(_graph, os.environ.get("SEMANTICA_KG_PATH") or "")
+            _graph = _graph_cache.get_graph(_graph, kg_path)
         except Exception:
             _kg_load_ok = False
+            if _graph is None:
+                from semantica.context import ContextGraph
+
+                _graph = ContextGraph(advanced_analytics=True)
+                return _graph
             raise
         _kg_load_ok = True
         return _graph
@@ -118,14 +126,17 @@ def _get_graph():
 
 
 def _save_graph(graph, path: str) -> None:
+    with graph_file_lock(path):
+        _save_graph_locked(graph, path)
+
+
+def _save_graph_locked(graph, path: str) -> None:
     if not _kg_load_ok:
         raise ValueError(
             "Persistence blocked: the configured SEMANTICA_KG_PATH "
             "could not be loaded. Repair the source and retry."
         )
-    if os.environ.get("SEMANTICA_KG_AUTO_RELOAD", "").strip().lower() == "true":
-        if _graph_cache is None:
-            raise ValueError("The graph source has not been loaded.")
+    if path and _graph_cache is not None:
         _graph_cache.save_graph(graph, path)
     else:
         graph.save_to_file(path)
@@ -204,6 +215,7 @@ def _tool_extract_relations(args: dict) -> dict:
     }
 
 
+@locked_graph_write
 def _tool_record_decision(args: dict) -> dict:
     """Record a decision with full context into the graph."""
     required = ["category", "scenario", "reasoning", "outcome", "confidence"]
@@ -324,6 +336,7 @@ def _drop_link_edges(graph, edges) -> None:
         log.exception("could not roll back link_decisions")
 
 
+@locked_graph_write
 def _tool_link_decisions(args: dict) -> dict:
     """Create a typed causal relationship between two recorded decisions."""
     source = str(args.get("source") or "").strip()
@@ -375,6 +388,7 @@ def _tool_link_decisions(args: dict) -> dict:
     }
 
 
+@locked_graph_write
 def _tool_add_entity(args: dict) -> dict:
     """Add a node/entity to the knowledge graph."""
     node_id = args.get("id", "")
@@ -413,6 +427,7 @@ def _tool_add_entity(args: dict) -> dict:
     return {"status": "added", "id": node_id}
 
 
+@locked_graph_write
 def _tool_add_relationship(args: dict) -> dict:
     """Add a relationship (edge) between two entities."""
     source = args.get("source", "")
@@ -573,6 +588,7 @@ def _tool_get_graph_summary(args: dict) -> dict:
         return {"error": str(exc), "graph_ready": False}
 
 
+@locked_graph_write
 def _tool_update_node(args: dict) -> dict:
     """Update properties of an existing node and persist to SEMANTICA_KG_PATH.
 
@@ -609,6 +625,7 @@ def _tool_update_node(args: dict) -> dict:
         return {"error": str(exc)}
 
 
+@locked_graph_write
 def _tool_delete_node(args: dict) -> dict:
     """Archive a node (soft delete) and persist to SEMANTICA_KG_PATH.
 

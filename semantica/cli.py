@@ -12,16 +12,6 @@ import re
 import sys
 import time
 
-try:  # POSIX advisory locking
-    import fcntl
-except ImportError:  # pragma: no cover - Windows
-    fcntl = None  # type: ignore[assignment]
-
-try:  # Windows advisory locking
-    import msvcrt
-except ImportError:  # pragma: no cover - POSIX
-    msvcrt = None  # type: ignore[assignment]
-
 # Reconfigure stdout/stderr to UTF-8 on Windows before any other import
 # captures sys.stdout (Rich, Click). This prevents UnicodeEncodeError from
 # box-drawing characters and emoji on the default cp1252 code page.
@@ -1379,7 +1369,6 @@ def build_alias(
 
 MEMORY_GRAPH_BACKEND = "memory"
 _NO_RATIONALE = "(no rationale provided)"
-_LOCK_TIMEOUT_SECONDS = 10.0
 # `semantica init` offers memory as its default and ContextGraph serves it
 # without any server, so it is also the fallback when nothing is configured.
 _DEFAULT_GRAPH_BACKEND = MEMORY_GRAPH_BACKEND
@@ -1485,70 +1474,16 @@ def _save_context_graph(cli_ctx: CLIContext, graph: Any) -> None:
     graph.save_to_file(path)
 
 
-def _try_lock_exclusive(fd: int) -> bool:
-    """Take an exclusive advisory lock on ``fd`` without blocking."""
-    if fcntl is not None:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return True
-        except OSError:
-            return False
-    if msvcrt is not None:  # pragma: no cover - Windows only
-        try:
-            os.lseek(fd, 0, os.SEEK_SET)
-            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-            return True
-        except OSError:
-            return False
-    # No locking primitive available: proceed rather than refuse to record.
-    return True
-
-
-def _unlock(fd: int) -> None:
-    """Release the advisory lock held on ``fd``."""
-    if fcntl is not None:
-        fcntl.flock(fd, fcntl.LOCK_UN)
-    elif msvcrt is not None:  # pragma: no cover - Windows only
-        os.lseek(fd, 0, os.SEEK_SET)
-        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-
-
 @contextlib.contextmanager
 def _memory_graph_lock(cli_ctx: CLIContext) -> Iterator[None]:
-    """Serialise read-modify-write of the memory graph across CLI processes.
+    """Serialize CLI graph transactions through the MCP's shared lock owner."""
+    from .context._graph_file_lock import graph_file_lock
 
-    ``decision record`` loads the whole graph, adds a node and writes it back.
-    Two invocations that load before either saves would silently lose the
-    earlier decision — ``save_to_file`` replaces the file atomically, so the
-    write is never torn, but the lost update is invisible.
-
-    Uses an OS advisory lock (``flock``, or ``msvcrt.locking`` on Windows) on a
-    sidecar ``.lock`` file. The kernel releases it when the holder exits, so
-    there is no staleness timeout to guess at and a crashed writer cannot wedge
-    the CLI. Deliberately never unlinks the file: removing it would let a
-    second process create a fresh inode and lock that instead, re-introducing
-    the double-entry this prevents — which is exactly what an mtime-based
-    "reclaim an old lock" rule does to a writer that is merely slow or
-    suspended.
-    """
-    lock_path = _memory_graph_path(cli_ctx).with_suffix(".lock")
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
-    deadline = time.monotonic() + _LOCK_TIMEOUT_SECONDS
     try:
-        while not _try_lock_exclusive(fd):
-            if time.monotonic() >= deadline:
-                raise click.ClickException(
-                    f"Timed out waiting for another semantica command to finish "
-                    f"writing {_memory_graph_path(cli_ctx)}."
-                )
-            time.sleep(0.05)
-        try:
+        with graph_file_lock(_memory_graph_path(cli_ctx)):
             yield
-        finally:
-            _unlock(fd)
-    finally:
-        os.close(fd)
+    except RuntimeError as exc:
+        raise click.ClickException(str(exc)) from exc
 
 
 def _decision_from_node(node: Dict[str, Any]) -> Dict[str, Any]:

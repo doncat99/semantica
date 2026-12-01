@@ -1,4 +1,4 @@
-"""Contract tests for opt-in MCP refresh of persisted graph publications."""
+"""Contract tests for MCP refresh of persisted graph publications."""
 
 from __future__ import annotations
 
@@ -22,7 +22,6 @@ def test_opt_in_refresh_replaces_graph_in_both_mcp_sessions(
     path = tmp_path / "graph.json"
     _write_graph(path, "published:first")
     monkeypatch.setenv("SEMANTICA_KG_PATH", str(path))
-    monkeypatch.setenv("SEMANTICA_KG_AUTO_RELOAD", "true")
 
     if entrypoint == "console":
         from semantica import mcp_server as session
@@ -58,7 +57,6 @@ def test_failed_refresh_recovers_after_source_repair(tmp_path, monkeypatch, entr
     path = tmp_path / "graph.json"
     _write_graph(path, "published:before")
     monkeypatch.setenv("SEMANTICA_KG_PATH", str(path))
-    monkeypatch.setenv("SEMANTICA_KG_AUTO_RELOAD", "true")
 
     if entrypoint == "console":
         from semantica import mcp_server as session
@@ -97,7 +95,6 @@ def test_mutation_refuses_to_overwrite_publication_created_during_mutation(
     path = tmp_path / "graph.json"
     _write_graph(path, "published:base")
     monkeypatch.setenv("SEMANTICA_KG_PATH", str(path))
-    monkeypatch.setenv("SEMANTICA_KG_AUTO_RELOAD", "true")
 
     if entrypoint == "console":
         from semantica import mcp_server as session

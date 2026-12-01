@@ -2282,7 +2282,9 @@ class TestMemoryGraphBackend:
         import sys as _sys
 
         ctx = self._ctx(memory_cfg)
-        lock = cli_module._memory_graph_path(ctx).with_suffix(".lock")
+        lock = cli_module._memory_graph_path(ctx).with_name(
+            cli_module._memory_graph_path(ctx).name + ".lock"
+        )
 
         with cli_module._memory_graph_lock(ctx):
             graph = cli_module._load_context_graph(ctx)

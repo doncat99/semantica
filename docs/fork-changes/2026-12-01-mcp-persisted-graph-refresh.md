@@ -44,3 +44,26 @@ default startup-only behavior remains unchanged.
 - Required consumer/regression checks after merge: both MCP session loaders, both graph-mutation surfaces, repaired-source recovery and existing MCP persistence/link regressions; completed as listed above.
 
 ## Dated follow-ups
+
+### 2026-12-01 — shared cross-process graph transaction contract
+
+- Correction: the prior record's `implemented and verified` status covered
+  revision checks only. It did not establish coordination with CLI or
+  independent writers, so it was not sufficient evidence for safe shared-file
+  writes.
+- `semantica/context/_graph_file_lock.py` is now the single lock owner. It
+  derives the permanent `<resolved graph path>.lock` sidecar, uses an OS
+  advisory lock with a bounded wait, fails closed, and supports same-thread
+  nested calls. It is used by both MCP entry points and CLI memory writes.
+- MCP file refresh is now always performed under the shared lock when a graph
+  path is configured. Every MCP mutation holds that same lock from graph
+  refresh through mutation and atomic save. `SEMANTICA_KG_AUTO_RELOAD` was
+  removed because opt-in refresh permits stale MCP writes after a coordinated
+  external publication.
+- Independent Python writers use the exported `edit_graph_file` helper or
+  hold `graph_file_lock` over the entire load-modify-save sequence. The helper
+  delegates persistence to `ContextGraph.save_to_file`, which uses a sibling
+  temporary file and `os.replace`.
+- Verification: focused lock/refresh/persistence tests — 32 passed; complete `uv run --frozen pytest -q tests/test_mcp*` — 242 passed, 8 skipped, 39 subtests passed; CLI graph-lock/concurrent-write regressions — 3 passed; Ruff on changed MCP/cache/lock/test modules and formatting on new files — passed; `git diff --check` — passed. The multiprocessing regression proves MCP waits for an independent Python process using the public lock and preserves both writes.
+- `ContextGraph.save_to_file()` atomic replacement and the cache revision guard remain in place. A failed atomic save leaves the cached graph usable only when the persisted file revision is unchanged; if it changed, the cache requires a reload.
+- Known boundary: all participants must use a filesystem with reliable OS advisory locks. Filesystems that do not provide that guarantee require one graph-writing service/API. Reload replaces the graph object, so retained Python references are not live views; vector-store caching is unchanged.

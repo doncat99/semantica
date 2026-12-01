@@ -83,8 +83,8 @@ class TestMCPSessionLoad(unittest.TestCase):
     def test_get_graph_with_nonexistent_kg_path_starts_empty(self):
         """When SEMANTICA_KG_PATH does not exist the graph initialises empty
         (no error) — matching pre-existing behaviour."""
-        with _IsolatedSession():
-            with patch.dict(os.environ, {"SEMANTICA_KG_PATH": "/nonexistent/path.json"}):
+        with _IsolatedSession(), tempfile.TemporaryDirectory() as directory:
+            with patch.dict(os.environ, {"SEMANTICA_KG_PATH": os.path.join(directory, "missing.json")}):
                 loaded = _session.get_graph()
 
         # An empty graph has no nodes; at minimum it must be a ContextGraph.

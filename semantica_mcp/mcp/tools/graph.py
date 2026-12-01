@@ -8,11 +8,13 @@ import logging
 import os
 
 from ..schemas import ADD_ENTITY, ADD_RELATIONSHIP, EMPTY, GET_ANALYTICS, SEARCH_GRAPH
+from semantica.context._graph_file_lock import locked_graph_write
 from ..session import get_graph, is_persistence_safe, save_graph
 
 log = logging.getLogger("semantica.mcp.tools.graph")
 
 
+@locked_graph_write
 def handle_add_entity(args: dict) -> dict:
     """Add a node/entity to the Semantica knowledge graph."""
     node_id = args.get("id", "").strip()
@@ -61,6 +63,7 @@ def handle_add_entity(args: dict) -> dict:
         return {"error": str(exc)}
 
 
+@locked_graph_write
 def handle_add_relationship(args: dict) -> dict:
     """Add a directed relationship (edge) between two entities."""
     source = args.get("source", "").strip()

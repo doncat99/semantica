@@ -104,5 +104,9 @@ class _PersistedGraphCache:
                 graph.save_to_file(path)
                 self.revision = self._revision(path)
             except Exception:
-                self._reload_required = True
+                # Atomic graph saves leave the prior file intact when they
+                # fail before replacement. Keep the live graph usable when
+                # its recorded source revision is still unchanged; force a
+                # reload only if the file actually moved during the attempt.
+                self._reload_required = self._revision(path) != self.revision
                 raise

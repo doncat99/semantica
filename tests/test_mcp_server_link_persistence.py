@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from semantica import mcp_server
 from semantica.context import ContextGraph
+from semantica.context._graph_cache import _PersistedGraphCache
 
 
 class TestLinkDecisionsPersistence(unittest.TestCase):
@@ -30,7 +31,15 @@ class TestLinkDecisionsPersistence(unittest.TestCase):
             )
             for scenario in ("Cause", "Effect", "Unrelated")
         ]
+        self.graph.save_to_file(str(self.path))
         self.initial_edges = list(self.graph.edges)
+        cache = _PersistedGraphCache()
+        cache.graph = self.graph
+        cache.path = str(self.path)
+        cache.revision = cache._revision(str(self.path))
+        self.cache_patch = patch.object(mcp_server, "_graph_cache", cache)
+        self.cache_patch.start()
+        self.addCleanup(self.cache_patch.stop)
         self.graph_patch = patch.multiple(
             mcp_server, _graph=self.graph, _kg_load_ok=True
         )
@@ -76,6 +85,7 @@ class TestLinkDecisionsPersistence(unittest.TestCase):
     def test_failed_save_rolls_back_only_new_edges_and_retry_works(self):
         self.graph.add_causal_relationship(self.ids[2], self.ids[1], "INFLUENCED")
         self.graph.save_to_file(str(self.path))
+        mcp_server._graph_cache.revision = mcp_server._graph_cache._revision(str(self.path))
         original_file = self.path.read_bytes()
         original_edges = list(self.graph.edges)
         original_index = dict(self.graph._edge_index)
@@ -153,11 +163,19 @@ class TestLinkDecisionsPersistence(unittest.TestCase):
         with patch.object(graph, "save_to_file", wraps=graph.save_to_file) as save:
             result = self._link()
             save.assert_not_called()
-        self.assertIn("Persistence blocked", result.get("error", ""))
+        self.assertIn("Graph operation failed", result.get("error", ""))
         self.assertEqual(self.path.read_bytes(), original)
         self.assertEqual(graph.edges, original_edges)
         self.assertEqual(graph._edge_index, original_index)
-        self.assertEqual(self._chain(), [])
+        response = mcp_server._handle(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "get_causal_chain", "arguments": {"decision_id": self.ids[1]}},
+            }
+        )
+        self.assertIn("error", response)
 
     def test_no_path_keeps_link_in_memory_without_saving(self):
         os.environ.pop("SEMANTICA_KG_PATH")

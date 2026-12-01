@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import os
 from typing import Any, Dict, Optional, Tuple
+from semantica.context._graph_file_lock import graph_file_lock, locked_graph_session
 
 log = logging.getLogger("semantica.mcp.session")
 
@@ -33,6 +34,7 @@ _load_ok: bool = True
 _graph_cache: Optional[Any] = None
 
 
+@locked_graph_session
 def get_graph() -> Any:
     """
     Return the shared ContextGraph instance, creating it on first call.
@@ -41,15 +43,21 @@ def get_graph() -> Any:
     community-detection, and embedding features are available.
     """
     global _graph, _load_ok, _graph_cache
-    if os.environ.get("SEMANTICA_KG_AUTO_RELOAD", "").strip().lower() == "true":
+    path = kg_path()
+    if path:
         if _graph_cache is None:
             from semantica.context._graph_cache import _PersistedGraphCache
 
             _graph_cache = _PersistedGraphCache()
         try:
-            _graph = _graph_cache.get_graph(_graph, kg_path())
+            _graph = _graph_cache.get_graph(_graph, path)
         except Exception:
             _load_ok = False
+            if _graph is None:
+                from semantica.context import ContextGraph
+
+                _graph = ContextGraph(advanced_analytics=True)
+                return _graph
             raise
         _load_ok = True
         return _graph
@@ -220,17 +228,16 @@ def is_persistence_safe() -> bool:
 
 def save_graph(graph: Any, path: str) -> None:
     """Save under the configured startup or opt-in revision contract."""
-    if not is_persistence_safe():
-        raise ValueError(
-            "Persistence blocked: the configured SEMANTICA_KG_PATH "
-            "could not be loaded. Repair the source and retry."
-        )
-    if os.environ.get("SEMANTICA_KG_AUTO_RELOAD", "").strip().lower() == "true":
-        if _graph_cache is None:
-            raise ValueError("The graph source has not been loaded.")
-        _graph_cache.save_graph(graph, path)
-    else:
-        graph.save_to_file(path)
+    with graph_file_lock(path):
+        if not is_persistence_safe():
+            raise ValueError(
+                "Persistence blocked: the configured SEMANTICA_KG_PATH "
+                "could not be loaded. Repair the source and retry."
+            )
+        if path and _graph_cache is not None:
+            _graph_cache.save_graph(graph, path)
+        else:
+            graph.save_to_file(path)
 
 
 def reset_graph() -> None:

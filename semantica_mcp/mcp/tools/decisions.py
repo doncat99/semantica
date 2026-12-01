@@ -8,6 +8,7 @@ import json
 import logging
 import os
 from typing import Any
+from semantica.context._graph_file_lock import locked_graph_write
 
 from ..schemas import (
     ANALYZE_DECISION_IMPACT,
@@ -22,6 +23,7 @@ from ..session import get_graph, is_persistence_safe, save_graph
 log = logging.getLogger("semantica.mcp.tools.decisions")
 
 
+@locked_graph_write
 def handle_record_decision(args: dict) -> dict:
     """Record a decision with full context into the knowledge graph."""
     required = ["category", "scenario", "reasoning", "outcome", "confidence"]
@@ -299,6 +301,7 @@ def handle_analyze_decision_impact(args: dict) -> dict:
         return {"error": str(exc)}
 
 
+@locked_graph_write
 def handle_link_decisions(args: dict) -> dict:
     """Create a typed causal relationship between two recorded decisions."""
     source = str(args.get("source") or "").strip()
