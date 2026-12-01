@@ -14,6 +14,13 @@ def test_construction_stores_model_and_api_key():
     assert llm.api_key == "fake-key"
 
 
+def test_default_model_is_current_served_default(monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    llm = OpenAI(api_key=None)
+    assert llm.model == "gpt-4o-mini"
+    assert llm.provider.model == llm.model
+
+
 def test_is_available_false_with_no_key(monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     llm = OpenAI(api_key=None)

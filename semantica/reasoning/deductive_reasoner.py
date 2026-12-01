@@ -22,9 +22,13 @@ Main Classes:
 Example Usage:
     >>> from semantica.reasoning import DeductiveReasoner, Premise
     >>> reasoner = DeductiveReasoner()
-    >>> premises = [Premise("p1", "All humans are mortal"), Premise("p2", "Socrates is human")]
-    >>> conclusion = reasoner.deduce(premises, rules)
-    >>> proof = reasoner.generate_proof(premises, conclusion)
+    >>> reasoner.reasoner.add_rule(
+    ...     "IF Human(?x) THEN Mortal(?x)"
+    ... )
+    >>> premises = [Premise("p1", "Human(Socrates)")]
+    >>> conclusions = reasoner.apply_logic(premises)
+    >>> conclusion = conclusions[0]
+    >>> proof = reasoner.prove_theorem("Mortal(Socrates)")
 
 Author: Semantica Contributors
 License: MIT

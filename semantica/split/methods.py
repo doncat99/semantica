@@ -89,6 +89,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Union
 
+from ..semantic_extract.providers import DEFAULT_OPENAI_MODEL
 from ..utils.exceptions import ProcessingError
 from ..utils.helpers import safe_import
 from ..utils.logging import get_logger
@@ -766,7 +767,7 @@ def split_llm(
         return split_recursive(text, chunk_size=chunk_size, **kwargs)
 
     try:
-        llm_provider = create_provider(provider, model=model or "gpt-3.5-turbo")
+        llm_provider = create_provider(provider, model=model or DEFAULT_OPENAI_MODEL)
 
         # First, split roughly by size
         rough_chunks = split_recursive(text, chunk_size=chunk_size, chunk_overlap=0)

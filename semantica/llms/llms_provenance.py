@@ -75,6 +75,13 @@ def _preview_result(result: Any) -> Optional[str]:
     return preview[:200]
 
 
+def _sum_tokens(prompt_tokens: Any, completion_tokens: Any) -> Optional[int]:
+    if any(isinstance(value, bool) or not isinstance(value, (int, float))
+           for value in (prompt_tokens, completion_tokens)):
+        return None
+    return prompt_tokens + completion_tokens
+
+
 class LLMProvenanceMixin:
     """
     Mixin to add provenance tracking to any LLM provider.
@@ -271,6 +278,32 @@ class LLMProvenanceMixin:
         activity_ended_at_time = datetime.utcnow().isoformat()
 
         if self.provenance:
+            response = result
+            if isinstance(result, BaseModel):
+                response = getattr(
+                    result, "_semantica_response_metadata",
+                    getattr(result, "_raw_response", None),
+                )
+            usage = getattr(response, "usage", None)
+            if response is not result and isinstance(response, dict):
+                usage = response.get("usage")
+            if usage is not None:
+                if isinstance(usage, dict):
+                    prompt_tokens = usage.get("prompt_tokens")
+                    completion_tokens = usage.get("completion_tokens")
+                else:
+                    prompt_tokens = getattr(usage, "prompt_tokens", None)
+                    completion_tokens = getattr(usage, "completion_tokens", None)
+                metadata.update(
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    total_tokens=_sum_tokens(prompt_tokens, completion_tokens),
+                )
+            cost = getattr(response, "cost", None)
+            if cost is None:
+                cost = (getattr(response, "_hidden_params", None) or {}).get("response_cost")
+            if cost is not None:
+                metadata["total_cost"] = cost
             # Pass the serialized preview rather than the raw result, so
             # _track_llm_call does not pick a model's .text/.content field.
             self._track_llm_call(

@@ -72,6 +72,7 @@ License: MIT
 import json
 import threading
 import time
+from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Union, Type
 
 try:
@@ -168,6 +169,40 @@ class ResponseText(str):
         instance.usage = usage
         instance.cost = cost
         return instance
+
+
+class ResponseDict(dict):
+    """A JSON object carrying request-local usage and cost metadata."""
+
+
+class ResponseList(list):
+    """A JSON array carrying request-local usage and cost metadata."""
+
+
+def _with_response_metadata(result, response):
+    """Preserve provider usage across JSON parsing and typed validation."""
+    raw = getattr(response, "_raw_response", response)
+    usage = raw.get("usage") if isinstance(raw, dict) else getattr(raw, "usage", None)
+    cost = getattr(raw, "cost", None)
+    if cost is None and isinstance(raw, dict):
+        cost = raw.get("response_cost")
+    hidden_params = getattr(raw, "_hidden_params", None) or {}
+    if cost is None:
+        cost = hidden_params.get("response_cost")
+    if isinstance(result, BaseModel):
+        object.__setattr__(result, "_semantica_response_metadata", SimpleNamespace(
+            usage=usage, cost=cost
+        ))
+        return result
+    if isinstance(result, dict):
+        result = ResponseDict(result)
+    elif isinstance(result, list):
+        result = ResponseList(result)
+    else:
+        return result
+    result.usage = usage
+    result.cost = cost
+    return result
 
 
 class BaseProvider:
@@ -640,7 +675,7 @@ class BaseProvider:
                             "[BaseProvider.generate_typed] Typed response received via instructor (%s).",
                             provider_name,
                         )
-                    return response
+                    return _with_response_metadata(response, response)
             except Exception as e:
                 if self._is_permanent_failure(e):
                     setattr(e, "retryable", False)
@@ -668,7 +703,8 @@ class BaseProvider:
             validation_feedback = None
             try:
                 content = self.generate(current_prompt, **typed_kwargs)
-                return schema.model_validate_json(content, context=validation_context)
+                validated = schema.model_validate_json(content, context=validation_context)
+                return _with_response_metadata(validated, content)
             except ValidationError as error:
                 # Validator explanations belong in model context, never durable diagnostics.
                 validation_feedback = error.errors(include_input=False, include_context=False, include_url=False)
@@ -734,13 +770,19 @@ class BaseProvider:
             reject()
 
 
+# Keep provider defaults in one place so wrappers and extraction paths agree.
+DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
+DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-4-6"
+DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+
+
 class OpenAIProvider(BaseProvider):
     """OpenAI provider implementation."""
 
     def __init__(
         self,
         api_key: Optional[str] = None,
-        model: str = "gpt-3.5-turbo",
+        model: str = DEFAULT_OPENAI_MODEL,
         base_url: Optional[str] = None,
         **kwargs,
     ):
@@ -889,7 +931,9 @@ class OpenAIProvider(BaseProvider):
 
         response = self.client.chat.completions.create(**create_kwargs)
         try:
-            return self._parse_json(response.choices[0].message.content)
+            return _with_response_metadata(
+                self._parse_json(response.choices[0].message.content), response
+            )
         except Exception as e:
             raise ProcessingError(f"Failed to parse JSON from OpenAI response: {e}")
 
@@ -898,7 +942,7 @@ class GeminiProvider(BaseProvider):
     """Google Gemini provider implementation."""
 
     def __init__(
-        self, api_key: Optional[str] = None, model: str = "gemini-pro", **kwargs
+        self, api_key: Optional[str] = None, model: str = DEFAULT_GEMINI_MODEL, **kwargs
     ):
         """Initialize Gemini provider."""
         super().__init__(**kwargs)
@@ -1175,7 +1219,9 @@ class GroqProvider(BaseProvider):
 
         response = self.client.chat.completions.create(**create_kwargs)
         try:
-            return self._parse_json(response.choices[0].message.content)
+            return _with_response_metadata(
+                self._parse_json(response.choices[0].message.content), response
+            )
         except Exception as e:
             raise ProcessingError(f"Failed to parse JSON from Groq response: {e}")
 
@@ -1186,7 +1232,7 @@ class AnthropicProvider(BaseProvider):
     def __init__(
         self,
         api_key: Optional[str] = None,
-        model: str = "claude-3-sonnet-20240229",
+        model: str = DEFAULT_ANTHROPIC_MODEL,
         **kwargs,
     ):
         """Initialize Anthropic provider."""

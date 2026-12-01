@@ -266,7 +266,7 @@ class TestAgnoKnowledgeGraphDataclassShapes(unittest.TestCase):
     """Real Semantica ``Entity``/``Relation`` dataclasses (text/label,
     subject/object) instead of MagicMock-shaped fakes."""
 
-    def test_ingest_text_reads_entity_text(self):
+    def test_ingest_text_forwards_entity_objects_and_preserves_name_cache(self):
         builder = _CapturingGraphBuilder()
         kg = AgnoKnowledgeGraph(
             graph_builder=builder,
@@ -275,7 +275,25 @@ class TestAgnoKnowledgeGraphDataclassShapes(unittest.TestCase):
             context_graph=_FakeContextGraph(),
         )
         kg._ingest_text("Tesla was founded by Elon Musk.", source="test")
-        self.assertEqual(builder.sources[0]["entities"], ["Tesla"])
+        entities = builder.sources[0]["entities"]
+        self.assertEqual([entity.text for entity in entities], ["Tesla"])
+        self.assertEqual([entity.label for entity in entities], ["ORG"])
+        self.assertEqual(kg._docs[0]["entities"], ["Tesla"])
+
+    def test_ingest_text_forwards_relations_under_graph_builder_key(self):
+        builder = _CapturingGraphBuilder()
+        kg = AgnoKnowledgeGraph(
+            graph_builder=builder,
+            ner_extractor=_DataclassNER(),
+            relation_extractor=_DataclassRelExtractor(),
+            context_graph=_FakeContextGraph(),
+        )
+        kg._ingest_text("Tesla was founded by Elon Musk.", source="test")
+
+        self.assertNotIn("relations", builder.sources[0])
+        relationships = builder.sources[0]["relationships"]
+        self.assertEqual(len(relationships), 1)
+        self.assertEqual(relationships[0].predicate, "FOUNDED_BY")
 
 
 if __name__ == "__main__":

@@ -37,7 +37,9 @@ from semantica.provenance import ProvenanceManager
 from semantica.semantic_extract.providers import (
     GroqProvider,
     OpenAIProvider,
+    ResponseDict,
     ResponseText,
+    _with_response_metadata,
 )
 
 _WRAPPER_CLASSES = {
@@ -459,6 +461,44 @@ class TestStructuredAndTypedPreviews:
 
         preview = recorder.calls[0]["metadata"]["response_preview"]
         assert preview == '{"answer": 42}'
+
+    def test_structured_usage_and_non_numeric_total_are_recorded_without_failure(self):
+        result = ResponseDict(answer=42)
+        result.usage = SimpleNamespace(prompt_tokens="10", completion_tokens=5)
+        result.cost = 0.003
+        wrapper, recorder = _wrapper_with(_StubLLM(structured=result))
+
+        assert wrapper.generate_structured("question") == {"answer": 42}
+        metadata = recorder.calls[0]["metadata"]
+        assert metadata["prompt_tokens"] == "10"
+        assert metadata["completion_tokens"] == 5
+        assert metadata["total_tokens"] is None
+        assert metadata["total_cost"] == 0.003
+
+    def test_typed_usage_is_recorded_without_changing_model_dump(self):
+        result = _with_response_metadata(
+            _Answer(text="ok", confidence=1),
+            ResponseText("{}", usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5)),
+        )
+        wrapper, recorder = _wrapper_with(_StubLLM(typed=result))
+
+        assert wrapper.generate_typed("question", schema=_Answer) is result
+        metadata = recorder.calls[0]["metadata"]
+        assert (metadata["prompt_tokens"], metadata["completion_tokens"], metadata["total_tokens"]) == (10, 5, 15)
+        assert result.model_dump() == {"text": "ok", "confidence": 1.0}
+
+    def test_instructor_raw_response_usage_is_recorded_without_changing_model_dump(self):
+        instructor_result = _Answer(text="ok", confidence=1)
+        instructor_result._raw_response = SimpleNamespace(
+            usage=SimpleNamespace(prompt_tokens=12, completion_tokens=8)
+        )
+        result = _with_response_metadata(instructor_result, instructor_result)
+        wrapper, recorder = _wrapper_with(_StubLLM(typed=result))
+
+        assert wrapper.generate_typed("question", schema=_Answer) is result
+        metadata = recorder.calls[0]["metadata"]
+        assert (metadata["prompt_tokens"], metadata["completion_tokens"], metadata["total_tokens"]) == (12, 8, 20)
+        assert result.model_dump() == {"text": "ok", "confidence": 1.0}
 
     def test_long_structured_preview_is_truncated(self):
         wrapper, recorder = _wrapper_with(

@@ -105,3 +105,10 @@ def test_generate_structured_passes_through_list_return():
 
     assert result == [{"id": 1}, {"id": 2}]
     assert isinstance(result, list)
+
+
+def test_default_model_matches_provider(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    gemini = Gemini(api_key=None)
+    assert gemini.model == "gemini-3.8-flash"
+    assert gemini.provider.model == gemini.model

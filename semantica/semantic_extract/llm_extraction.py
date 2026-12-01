@@ -7,7 +7,7 @@ post-processing and refinement.
 
 Supported Providers:
     - "openai": OpenAI (GPT-3.5, GPT-4, etc.)
-    - "gemini": Google Gemini (gemini-pro, etc.)
+    - "gemini": Google Gemini (current Gemini models)
     - "groq": Groq (llama2, mixtral, etc.)
     - "anthropic": Anthropic Claude (claude-3-sonnet, etc.)
     - "ollama": Ollama (local open-source models)
@@ -26,7 +26,7 @@ Key Features:
     - Relation extraction enhancement
     - Multi-provider support:
         * OpenAI (GPT-3.5, GPT-4, etc.)
-        * Google Gemini (gemini-pro, etc.)
+        * Google Gemini (current Gemini models)
         * Groq (llama2, mixtral, etc.)
         * Anthropic Claude (claude-3-sonnet, etc.)
         * Ollama (local open-source models)
@@ -49,7 +49,7 @@ Example Usage:
     >>> enhanced_relations = extractor.enhance_relations(text, relations)
     >>> 
     >>> # Using Gemini
-    >>> extractor = LLMExtraction(provider="gemini", model="gemini-pro")
+    >>> extractor = LLMExtraction(provider="gemini")
     >>> enhanced_entities = extractor.enhance_entities(text, entities)
     >>> 
     >>> # Using Ollama (local)

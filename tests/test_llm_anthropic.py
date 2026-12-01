@@ -15,6 +15,13 @@ def test_construction_stores_model_and_api_key():
     assert claude.api_key == "fake-key"
 
 
+def test_default_model_matches_provider(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    claude = Anthropic(api_key=None)
+    assert claude.model == "claude-sonnet-4-6"
+    assert claude.provider.model == claude.model
+
+
 def test_is_available_false_with_no_key(monkeypatch):
     """Without a real key, is_available() must be a real False, not truthy junk.
 

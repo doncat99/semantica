@@ -51,11 +51,11 @@ Example Usage:
     >>> response = llm.generate("Hello, world!")
     >>>
     >>> # Anthropic provider
-    >>> claude = Anthropic(model="claude-sonnet-4-6", api_key="the-key")
+    >>> claude = Anthropic(api_key="the-key")
     >>> response = claude.generate("Hello, world!")
     >>>
     >>> # Gemini provider
-    >>> gemini = Gemini(model="gemini-pro", api_key="your-key")
+    >>> gemini = Gemini(api_key="your-key")
     >>> response = gemini.generate("Hello, world!")
     >>>
     >>> # Ollama provider (local, no api_key)

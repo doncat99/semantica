@@ -21,11 +21,16 @@ Main Classes:
     - HypothesisRanking: Enum for hypothesis ranking strategies
 
 Example Usage:
-    >>> from semantica.reasoning import AbductiveReasoner, Observation
+    >>> from semantica.reasoning import (
+    ...     AbductiveReasoner, HypothesisRanking, Observation
+    ... )
     >>> reasoner = AbductiveReasoner()
-    >>> observation = Observation("obs1", "Person X is in location Y")
-    >>> hypotheses = reasoner.generate_hypotheses(observation, facts)
-    >>> best = reasoner.rank_hypotheses(hypotheses, HypothesisRanking.SIMPLICITY)
+    >>> reasoner.reasoner.add_rule("IF Disease(Flu) THEN Symptom(Fever)")
+    >>> observation = Observation("obs1", "Symptom(Fever)")
+    >>> hypotheses = reasoner.generate_hypotheses([observation])
+    >>> reasoner.ranking_strategy = HypothesisRanking.SIMPLICITY
+    >>> ranked = reasoner.rank_hypotheses(hypotheses)
+    >>> best = ranked[0]
 
 Author: Semantica Contributors
 License: MIT
