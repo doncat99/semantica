@@ -26,6 +26,24 @@ class TestSplitter(unittest.TestCase):
         self.assertEqual(splitter.chunk_overlap, 50)
         self.assertEqual(splitter.methods, ["recursive"])
 
+    def test_explicit_zero_overlap_is_preserved(self):
+        with patch("semantica.split.splitter.split_config.get", return_value=200):
+            splitter = TextSplitter(method="recursive", chunk_overlap=0)
+
+        self.assertEqual(splitter.chunk_overlap, 0)
+
+    def test_omitted_sizes_use_split_config(self):
+        def configured_value(key, default=None):
+            return {"chunk_size": 300, "chunk_overlap": 50}.get(key, default)
+
+        with patch(
+            "semantica.split.splitter.split_config.get",
+            side_effect=configured_value,
+        ):
+            splitter = TextSplitter(method="recursive")
+
+        self.assertEqual((splitter.chunk_size, splitter.chunk_overlap), (300, 50))
+
     def test_text_splitter_list_methods(self):
         splitter = TextSplitter(method=["recursive", "token"])
         self.assertEqual(splitter.methods, ["recursive", "token"])
