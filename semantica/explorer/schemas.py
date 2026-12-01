@@ -332,6 +332,10 @@ class ImportResponse(BaseModel):
     edges_added: int = 0
     nodes_imported: Optional[int] = None
     edges_imported: Optional[int] = None
+    mode: Literal["add", "replace"] = "add"
+    nodes_removed: int = 0
+    edges_removed: int = 0
+    annotations_removed: int = 0
 
 
 class AnnotationCreate(BaseModel):

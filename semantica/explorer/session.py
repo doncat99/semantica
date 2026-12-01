@@ -923,6 +923,84 @@ class GraphSession:
             self.rebuild_search_index()
         return nodes_added, edges_added
 
+    def replace_nodes_and_edges(
+        self,
+        nodes: List[Dict[str, Any]],
+        edges: List[Dict[str, Any]],
+    ) -> Dict[str, int]:
+        """Rebuild this in-memory session from a validated graph snapshot."""
+        with self._lock:
+            hierarchy_edges = [edge for edge in edges if is_skos_hierarchy_edge(edge)]
+            if hierarchy_edges:
+                validate_skos_hierarchy(hierarchy_edges, [])
+
+            scratch = ContextGraph(advanced_analytics=False)
+            scratch.add_nodes(nodes)
+            scratch.add_edges(edges)
+            if not scratch.nodes:
+                raise ValueError(
+                    "Refusing mode=replace: the payload has no loadable nodes or "
+                    "edges, so it would clear the whole graph."
+                )
+
+            old_node_ids = set(self.graph.nodes)
+            old_edge_ids = set(self.graph._edge_index)
+            has_mutation_callback = callable(getattr(self.graph, "mutation_callback", None))
+
+            with self.graph._lock:
+                self.graph.clear()
+                nodes_imported = self.graph.add_nodes(nodes)
+                edges_imported = self.graph.add_edges(edges)
+
+            new_node_ids = set(self.graph.nodes)
+            new_edge_ids = set(self.graph._edge_index)
+            stale_annotations = [
+                annotation_id
+                for annotation_id, annotation in self.annotations.items()
+                if annotation.get("node_id") not in new_node_ids
+            ]
+            for annotation_id in stale_annotations:
+                del self.annotations[annotation_id]
+
+            summary = {
+                "nodes_imported": nodes_imported,
+                "edges_imported": edges_imported,
+                "nodes_added": len(new_node_ids - old_node_ids),
+                "edges_added": len(new_edge_ids - old_edge_ids),
+                "nodes_removed": len(old_node_ids - new_node_ids),
+                "edges_removed": len(old_edge_ids - new_edge_ids),
+                "annotations_removed": len(stale_annotations),
+            }
+
+            if has_mutation_callback:
+                for edge_id in sorted(old_edge_ids - new_edge_ids, key=str):
+                    self.graph._emit_mutation(
+                        "REMOVE_EDGE",
+                        edge_id,
+                        self._replace_removal_payload(edge_id, "edge"),
+                    )
+                for node_id in sorted(old_node_ids - new_node_ids, key=str):
+                    self.graph._emit_mutation(
+                        "REMOVE_NODE",
+                        node_id,
+                        self._replace_removal_payload(node_id, "node"),
+                    )
+                self.graph._emit_mutation("RELOAD_GRAPH", "", dict(summary))
+            else:
+                self._bump_graph_revision_locked()
+
+        if not has_mutation_callback:
+            self.rebuild_search_index()
+        return summary
+
+    @staticmethod
+    def _replace_removal_payload(entity_id: Any, kind: str) -> Dict[str, Any]:
+        return {
+            "entity_id": entity_id,
+            "entity_kind": kind,
+            "reason": "import_replace",
+        }
+
     def add_node(
         self,
         node_id: str,

@@ -7,8 +7,9 @@ import io
 import json
 import logging
 import re
+from typing import Literal
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import Response
 
 from ..dependencies import get_session
@@ -62,9 +63,31 @@ def _import_response(nodes_added: int, edges_added: int, message: str = "Import 
     )
 
 
+def _apply_import(session: GraphSession, nodes: list, edges: list, mode: str) -> ImportResponse:
+    try:
+        if mode == "replace":
+            return ImportResponse(
+                status="success",
+                message="Session graph replaced from import",
+                mode="replace",
+                **session.replace_nodes_and_edges(nodes, edges),
+            )
+        nodes_added, edges_added = session.add_nodes_and_edges(nodes, edges)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _import_response(nodes_added, edges_added)
+
+
 @router.post("/api/import", response_model=ImportResponse)
 async def import_file(
     file: UploadFile = File(...),
+    mode: Literal["add", "replace"] = Query(
+        "add",
+        description=(
+            "add merges into the current session; replace rebuilds the in-memory "
+            "session from the uploaded snapshot."
+        ),
+    ),
     session: GraphSession = Depends(get_session),
 ):
     import os as _os
@@ -147,11 +170,7 @@ async def import_file(
                 }
             )
 
-        try:
-            nodes_added, edges_added = session.add_nodes_and_edges(nodes, edges)
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return _import_response(nodes_added, edges_added)
+        return _apply_import(session, nodes, edges, mode)
 
     if filename.endswith(".csv"):
         try:
@@ -221,11 +240,7 @@ async def import_file(
                 detail="No valid nodes or edges could be parsed from the CSV payload.",
             )
 
-        try:
-            nodes_added, edges_added = session.add_nodes_and_edges(nodes, edges)
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return _import_response(nodes_added, edges_added)
+        return _apply_import(session, nodes, edges, mode)
 
     raise HTTPException(
         status_code=422,

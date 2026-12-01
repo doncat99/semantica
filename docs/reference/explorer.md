@@ -75,11 +75,14 @@ The browser opens automatically at `http://127.0.0.1:8000`. The interactive API 
     ```
   </Step>
   <Step title="Import new data without restarting">
+    Importing defaults to **Add**, which merges uploaded nodes and edges into the current session. To replace the session graph with a complete snapshot, explicitly select **Replace session** in Import & Export or pass `mode=replace`:
+
     ```bash
-    # Import a JSON or CSV file into the running session
-    curl -X POST http://localhost:8000/api/import \
+    curl -X POST 'http://localhost:8000/api/import?mode=replace' \
       -F "file=@updated_graph.json"
     ```
+
+    Replace affects only the running in-memory Explorer session. It does not modify the uploaded file or any external publication. The upload must contain at least one loadable node; invalid or empty snapshots return HTTP 422 and leave the current session unchanged. The response reports imported and removed node/edge counts and annotations removed for nodes absent from the replacement snapshot.
   </Step>
   <Step title="Use via Python module">
     ```bash
@@ -309,7 +312,7 @@ Full interactive docs at `http://localhost:8000/docs`. All endpoints accept and 
     | :-------- | :------ | :----------- |
     | `/api/export` | `POST` | Export graph as JSON or CSV: body: `{format, node_ids}` |
     | `/api/export/distance-enriched` | `POST` | Export pairwise distances as CSV or JSONL |
-    | `/api/import` | `POST` | Import nodes/edges from `.json` or `.csv` file (max 50 MB) |
+    | `/api/import` | `POST` | Import nodes/edges from `.json` or `.csv` file (max 50 MB); `?mode=add` (default) merges, `?mode=replace` rebuilds the in-memory session from a non-empty snapshot |
 
   </Accordion>
   <Accordion title="Health & Info">
@@ -397,7 +400,7 @@ Install the explorer extras: `pip install "semantica[explorer]"`.
 The server only binds to `127.0.0.1` by default. To access Explorer from another machine or container, launch with `--host 0.0.0.0`.
 
 **Empty graph after import**
-The import endpoint (`/api/import`) only parses `.json` and `.csv` files. Other formats return HTTP 422. JSON files must contain a top-level `entities`/`nodes` array or `relationships`/`edges` array.
+The import endpoint (`/api/import`) only parses `.json` and `.csv` files. Other formats return HTTP 422. JSON files must contain a top-level `entities`/`nodes` array or `relationships`/`edges` array. `mode=replace` rejects snapshots without loadable nodes and preserves the current session on validation failure.
 
 **`PathFinder not available` error from `/api/graph/path`**
 Path finding requires the `semantica[kg]` extras. Install with `pip install "semantica[all]"`.

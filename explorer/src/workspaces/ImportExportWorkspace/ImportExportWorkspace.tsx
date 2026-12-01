@@ -8,6 +8,7 @@ interface Toast { id: number; type: "success" | "error"; text: string }
 export function ImportExportWorkspace() {
   const [file, setFile] = useState<File | null>(null);
   const [isUploading, setIsUploading] = useState(false);
+  const [importMode, setImportMode] = useState<"add" | "replace">("add");
   const [exportFormat, setExportFormat] = useState<"json" | "csv">("json");
   const [isExporting, setIsExporting] = useState(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
@@ -30,15 +31,22 @@ export function ImportExportWorkspace() {
 
   async function handleImport() {
     if (!file) return;
+    if (importMode === "replace" && !window.confirm(
+      `Replace the current Explorer session with ${file.name}? Nodes and edges absent from this file will be removed. This does not modify the source graph file or any OntoScience publication.`,
+    )) return;
+
     setIsUploading(true);
     try {
       const fd = new FormData();
       fd.append("file", file);
-      const res = await fetch("/api/import", { method: "POST", body: fd });
+      const res = await fetch(`/api/import?mode=${importMode}`, { method: "POST", body: fd });
       if (!res.ok) { const e = await res.json(); throw new Error(e.detail || "Import failed"); }
       const data = await res.json();
-      showToast("success", `Imported ${data.nodes_imported} nodes · ${data.edges_imported} edges`);
-      logEvent("import", `Imported ${data.nodes_imported} nodes · ${data.edges_imported} edges from ${file.name}`, { file: file.name });
+      const summary = importMode === "replace"
+        ? `Replaced session: ${data.nodes_imported} nodes · ${data.edges_imported} edges loaded; ${data.nodes_removed} nodes · ${data.edges_removed} edges removed`
+        : `Added ${data.nodes_imported} nodes · ${data.edges_imported} edges`;
+      showToast("success", summary);
+      logEvent("import", `${summary} from ${file.name}`, { file: file.name, mode: importMode });
       setFile(null);
     } catch (e: unknown) {
       showToast("error", e instanceof Error ? e.message : "Import failed");
@@ -92,6 +100,37 @@ export function ImportExportWorkspace() {
               <div style={{ color: "var(--ws-text)", fontWeight: 700, fontSize: 14 }}>Import Entities &amp; Relations</div>
             </div>
 
+            <div>
+              <div className="ws-label" id="import-mode-label">Import mode</div>
+              <div role="group" aria-labelledby="import-mode-label" style={{ display: "flex", gap: 8 }}>
+                <button
+                  type="button"
+                  className={`ws-btn ${importMode === "add" ? "ws-btn--primary" : "ws-btn--ghost"}`}
+                  aria-pressed={importMode === "add"}
+                  disabled={isUploading}
+                  onClick={() => setImportMode("add")}
+                  style={{ flex: 1, justifyContent: "center" }}
+                >
+                  Add
+                </button>
+                <button
+                  type="button"
+                  className={`ws-btn ${importMode === "replace" ? "ws-btn--primary" : "ws-btn--ghost"}`}
+                  aria-pressed={importMode === "replace"}
+                  disabled={isUploading}
+                  onClick={() => setImportMode("replace")}
+                  style={{ flex: 1, justifyContent: "center" }}
+                >
+                  Replace session
+                </button>
+              </div>
+              <div className="ws-body" style={{ marginTop: 8, fontSize: 12 }}>
+                {importMode === "add"
+                  ? "Add merges this file into the current session and keeps existing graph data."
+                  : "Replace treats this file as the complete snapshot for the current in-memory session. The source file is unchanged."}
+              </div>
+            </div>
+
             {/* Dropzone */}
             <div
               {...getRootProps()}
@@ -133,7 +172,11 @@ export function ImportExportWorkspace() {
               disabled={!file || isUploading}
               style={{ width: "100%", justifyContent: "center" }}
             >
-              {isUploading ? <><Loader2 size={15} className="ws-spin" />Uploading…</> : <><UploadCloud size={15} />Upload to Graph</>}
+              {isUploading
+                ? <><Loader2 size={15} className="ws-spin" />Uploading…</>
+                : importMode === "replace"
+                  ? <><UploadCloud size={15} />Replace session graph</>
+                  : <><UploadCloud size={15} />Add to graph</>}
             </button>
           </div>
 
