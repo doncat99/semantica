@@ -8,7 +8,7 @@ import logging
 import os
 
 from ..schemas import ADD_ENTITY, ADD_RELATIONSHIP, EMPTY, GET_ANALYTICS, SEARCH_GRAPH
-from ..session import get_graph, is_persistence_safe
+from ..session import get_graph, is_persistence_safe, save_graph
 
 log = logging.getLogger("semantica.mcp.tools.graph")
 
@@ -45,7 +45,7 @@ def handle_add_entity(args: dict) -> dict:
                     )
                 }
             try:
-                graph.save_to_file(kg_path)
+                save_graph(graph, kg_path)
             except Exception as save_exc:
                 # Roll back: remove the node so in-memory and persisted state agree.
                 try:
@@ -100,7 +100,7 @@ def handle_add_relationship(args: dict) -> dict:
                     )
                 }
             try:
-                graph.save_to_file(kg_path)
+                save_graph(graph, kg_path)
             except Exception as save_exc:
                 # Roll back: remove the edge so in-memory and persisted state agree.
                 try:

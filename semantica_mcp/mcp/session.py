@@ -30,6 +30,7 @@ _vector_store: Optional[Any] = None
 # to load; saving would overwrite the original data with an empty graph, so
 # persistence is blocked until the process is restarted with a readable file.
 _load_ok: bool = True
+_graph_cache: Optional[Any] = None
 
 
 def get_graph() -> Any:
@@ -39,7 +40,20 @@ def get_graph() -> Any:
     The graph is created with advanced_analytics=True so all centrality,
     community-detection, and embedding features are available.
     """
-    global _graph, _load_ok
+    global _graph, _load_ok, _graph_cache
+    if os.environ.get("SEMANTICA_KG_AUTO_RELOAD", "").strip().lower() == "true":
+        if _graph_cache is None:
+            from semantica.context._graph_cache import _PersistedGraphCache
+
+            _graph_cache = _PersistedGraphCache()
+        try:
+            _graph = _graph_cache.get_graph(_graph, kg_path())
+        except Exception:
+            _load_ok = False
+            raise
+        _load_ok = True
+        return _graph
+
     if _graph is None:
         from semantica.context import ContextGraph
 
@@ -204,8 +218,24 @@ def is_persistence_safe() -> bool:
     return _load_ok
 
 
+def save_graph(graph: Any, path: str) -> None:
+    """Save under the configured startup or opt-in revision contract."""
+    if not is_persistence_safe():
+        raise ValueError(
+            "Persistence blocked: the configured SEMANTICA_KG_PATH "
+            "could not be loaded. Repair the source and retry."
+        )
+    if os.environ.get("SEMANTICA_KG_AUTO_RELOAD", "").strip().lower() == "true":
+        if _graph_cache is None:
+            raise ValueError("The graph source has not been loaded.")
+        _graph_cache.save_graph(graph, path)
+    else:
+        graph.save_to_file(path)
+
+
 def reset_graph() -> None:
     """Reset the singleton (mainly useful in tests)."""
-    global _graph, _load_ok
+    global _graph, _load_ok, _graph_cache
     _graph = None
     _load_ok = True
+    _graph_cache = None

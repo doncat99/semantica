@@ -17,7 +17,7 @@ from ..schemas import (
     QUERY_DECISIONS,
     RECORD_DECISION,
 )
-from ..session import get_graph, is_persistence_safe
+from ..session import get_graph, is_persistence_safe, save_graph
 
 log = logging.getLogger("semantica.mcp.tools.decisions")
 
@@ -62,7 +62,7 @@ def handle_record_decision(args: dict) -> dict:
                     )
                 }
             try:
-                graph.save_to_file(kg_path)
+                save_graph(graph, kg_path)
             except Exception as save_exc:
                 # Atomic write failed. Roll back the in-memory mutation so the
                 # client-visible and persisted states remain consistent.
@@ -343,7 +343,7 @@ def handle_link_decisions(args: dict) -> dict:
                     )
                 }
             try:
-                graph.save_to_file(kg_path)
+                save_graph(graph, kg_path)
                 persisted = True
             except Exception as save_exc:
                 _drop_edges(graph, new_edges)

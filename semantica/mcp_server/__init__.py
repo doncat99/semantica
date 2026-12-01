@@ -76,10 +76,24 @@ _graph: Any = None
 # SEMANTICA_KG_PATH file.  When False (load failed) mutation handlers skip
 # save_to_file to avoid overwriting the original file with an empty graph.
 _kg_load_ok: bool = True
+_graph_cache: Any = None
 
 
 def _get_graph():
-    global _graph, _kg_load_ok
+    global _graph, _kg_load_ok, _graph_cache
+    if os.environ.get("SEMANTICA_KG_AUTO_RELOAD", "").strip().lower() == "true":
+        if _graph_cache is None:
+            from semantica.context._graph_cache import _PersistedGraphCache
+
+            _graph_cache = _PersistedGraphCache()
+        try:
+            _graph = _graph_cache.get_graph(_graph, os.environ.get("SEMANTICA_KG_PATH") or "")
+        except Exception:
+            _kg_load_ok = False
+            raise
+        _kg_load_ok = True
+        return _graph
+
     if _graph is None:
         from semantica.context import ContextGraph
         _graph = ContextGraph(advanced_analytics=True)
@@ -101,6 +115,20 @@ def _get_graph():
                     )
                     _kg_load_ok = False  # do not overwrite the original file
     return _graph
+
+
+def _save_graph(graph, path: str) -> None:
+    if not _kg_load_ok:
+        raise ValueError(
+            "Persistence blocked: the configured SEMANTICA_KG_PATH "
+            "could not be loaded. Repair the source and retry."
+        )
+    if os.environ.get("SEMANTICA_KG_AUTO_RELOAD", "").strip().lower() == "true":
+        if _graph_cache is None:
+            raise ValueError("The graph source has not been loaded.")
+        _graph_cache.save_graph(graph, path)
+    else:
+        graph.save_to_file(path)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -212,7 +240,7 @@ def _tool_record_decision(args: dict) -> dict:
                 )
             }
         try:
-            graph.save_to_file(kg_path)
+            _save_graph(graph, kg_path)
         except Exception as save_exc:
             # Atomic write failed. Roll back to keep states consistent.
             if hasattr(graph, "_decisions") and decision_id in graph._decisions:
@@ -330,7 +358,7 @@ def _tool_link_decisions(args: dict) -> dict:
                     )
                 }
             try:
-                graph.save_to_file(kg_path)
+                _save_graph(graph, kg_path)
             except Exception as save_exc:
                 _drop_link_edges(graph, new_edges)
                 log.exception(
@@ -373,7 +401,7 @@ def _tool_add_entity(args: dict) -> dict:
                 )
             }
         try:
-            graph.save_to_file(kg_path)
+            _save_graph(graph, kg_path)
         except Exception as save_exc:
             try:
                 with graph._lock:
@@ -416,7 +444,7 @@ def _tool_add_relationship(args: dict) -> dict:
                 )
             }
         try:
-            graph.save_to_file(kg_path)
+            _save_graph(graph, kg_path)
         except Exception as save_exc:
             try:
                 with graph._lock:
@@ -566,7 +594,7 @@ def _tool_update_node(args: dict) -> dict:
         # Persist back to disk so the change survives restarts
         kg_path = os.environ.get("SEMANTICA_KG_PATH")
         if kg_path:
-            graph.save_to_file(kg_path)
+            _save_graph(graph, kg_path)
             persisted = True
         else:
             persisted = False
@@ -597,7 +625,7 @@ def _tool_delete_node(args: dict) -> dict:
         graph.add_node_attribute(node_id, {"status": "archived"})
         kg_path = os.environ.get("SEMANTICA_KG_PATH")
         if kg_path:
-            graph.save_to_file(kg_path)
+            _save_graph(graph, kg_path)
         return {"status": "archived", "node_id": node_id, "persisted": bool(kg_path)}
     except Exception as exc:
         return {"error": str(exc)}

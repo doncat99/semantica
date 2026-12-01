@@ -146,8 +146,17 @@ The MCP server is included in the base install: no extras required.
 
 | Variable | Default | Description |
 | :-------- | :------- | :----------- |
-| `SEMANTICA_KG_PATH` | *(none: in-memory graph)* | Path to a persisted graph file to load on startup |
+| `SEMANTICA_KG_PATH` | *(none: in-memory graph)* | Path to a persisted graph file to load on first use |
+| `SEMANTICA_KG_AUTO_RELOAD` | `false` | Set to `true` to reload changed graph-file revisions before graph operations |
 | `SEMANTICA_LOG_LEVEL` | `WARNING` | Log verbosity: `DEBUG`, `INFO`, `WARNING` |
+
+### Opt-in file refresh
+
+Both MCP entry points (`python -m semantica.mcp_server` and `python -m semantica_mcp.mcp`) check the configured file revision before graph operations when `SEMANTICA_KG_AUTO_RELOAD=true`. Unchanged files reuse the cached graph; an externally published revision is loaded into a fresh `ContextGraph` before it becomes visible. Missing, invalid, or changing sources refuse the operation and can be repaired while the MCP process stays running. An initially missing or empty destination still starts with an empty graph. The default remains startup-only loading.
+
+Before a mutation is saved, the server verifies that the file still matches the revision it loaded. If a newer publication appeared, the save is refused; the next graph operation reloads that publication. Failed saves also invalidate the cached graph so a retry starts from the persisted version. `ContextGraph.save_to_file()` publishes atomically. Revision checking is not a cross-process lock, so independent writers must coordinate across the check-to-save interval. Reload replaces the graph instance; retained Python references are not live views, and vector-store caching is unchanged.
+
+For example, a scheduled publisher can atomically replace the configured JSON snapshot while an MCP client stays connected; its next graph query sees the new publication without restarting the MCP process. MCP edits continue to persist to that same file. If the publisher wins the race before an MCP edit is saved, the server rejects that edit instead of replacing the publisher's newer snapshot.
 
 <Warning>
   **The graph starts empty unless you set `SEMANTICA_KG_PATH`.** The MCP server creates a fresh in-memory `ContextGraph` on first use. Set `SEMANTICA_KG_PATH` to a previously saved graph file to restore state across server restarts. Without it, all data is lost when the process exits.

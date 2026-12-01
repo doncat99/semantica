@@ -253,6 +253,7 @@ Add to your Q Developer MCP config:
 | Variable | Default | Description |
 |---|---|---|
 | `SEMANTICA_KG_PATH` | *(in-memory only)* | Path to a JSON file used to **load** the graph on startup and **persist** mutations (record decisions, add entities/relationships) back to disk after each change. When unset the graph lives in memory only and is lost when the server exits. |
+| `SEMANTICA_KG_AUTO_RELOAD` | `false` | Set to `true` with `SEMANTICA_KG_PATH` to refresh changed persisted graph revisions before graph operations and refuse stale writes. |
 
 ---
 
