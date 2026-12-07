@@ -94,6 +94,74 @@ def ready(tmp_path):
             space=dict(binding=semantic['space']['space_id'], model=semantic['space']['modelId'], recipe=semantic['space']['recipe'])))
 
 
+@pytest.mark.parametrize('newer_candidate', [False, True])
+def test_filesystem_identity_cleanup_is_explicit_lossless_and_idempotent(ready, newer_candidate):
+    from semantica.native_maintenance import remove_filesystem_identity
+    from semantica.triplet_store.publication_records import PublicationRecords, P
+    owner = OxigraphStore(ready['semanticStorePath'])
+    try:
+        publication = PublicationRecords(owner, ready['project'])
+        encoded = publication.one(publication.head, 'completedIndexes')
+        addresses = json.loads(encoded)
+        addresses['keyword']['installation'] = dict(
+            digest=addresses['keyword']['receipt']['store_id'], identity=['9','8','7','6','5'])
+        old = json.dumps(addresses, ensure_ascii=False, separators=(',', ':'))
+        ox = owner._oxigraph
+        for field, value in (('completedIndexes', old),
+                ('completedIndexesDigest', hashlib.sha256(old.encode()).hexdigest())):
+            predicate = ox.NamedNode(P + field)
+            for quad in list(owner.store.quads_for_pattern(publication.head, predicate, None, publication.graph)):
+                owner.store.remove(quad)
+            owner.store.add(ox.Quad(publication.head, predicate, ox.Literal(value), publication.graph))
+        owner.flush()
+        if newer_candidate:
+            owner.begin_publication(ready['project'], expected_generation=ready['generation'],
+                source_count=1, canonical_count=None)
+        before = sorted(str(quad) for quad in owner.store)
+        preserved = sorted(str(quad) for quad in owner.store
+            if quad.predicate.value not in {P+'completedIndexes', P+'completedIndexesDigest'})
+    finally:
+        owner.close()
+    dry = remove_filesystem_identity(ready)
+    assert dry['filesystemIdentityPending'] is True
+    assert dry['filesystemIdentityPresent'] is True
+    owner = OxigraphStore(ready['semanticStorePath'])
+    try:
+        assert sorted(str(quad) for quad in owner.store) == before
+    finally:
+        owner.close()
+    keyword = Path(ready['keyword']['path'])
+    original_bytes = keyword.read_bytes()
+    keyword.write_bytes(original_bytes[:-1] + bytes([original_bytes[-1] ^ 1]))
+    try:
+        with pytest.raises(ProcessingError, match='digest'):
+            remove_filesystem_identity(ready, execute=True)
+        owner = OxigraphStore(ready['semanticStorePath'])
+        try:
+            assert sorted(str(quad) for quad in owner.store) == before
+        finally:
+            owner.close()
+    finally:
+        keyword.write_bytes(original_bytes)
+    with pytest.raises(ProcessingError, match='cancelled'):
+        remove_filesystem_identity(ready, execute=True, cancelled=lambda: True)
+    changed = remove_filesystem_identity(ready, execute=True)
+    assert changed['filesystemIdentityRemoved'] is True
+    assert changed['filesystemIdentityPresent'] is False
+    assert changed['publicationReference'] == ready['publicationReference']
+    assert remove_filesystem_identity(ready, execute=True)['filesystemIdentityRemoved'] is False
+    owner = OxigraphStore(ready['semanticStorePath'])
+    try:
+        publication = PublicationRecords(owner, ready['project'])
+        publication.fence(ready['generation'])
+        assert sorted(str(quad) for quad in owner.store
+            if quad.predicate.value not in {P+'completedIndexes', P+'completedIndexesDigest'}) == preserved
+        assert 'installation' not in json.loads(publication.one(publication.head, 'completedIndexes'))['keyword']
+        assert publication.status() == ready['publicationReference']
+    finally:
+        owner.close()
+
+
 def test_ready_restart_relocation_cli_and_corrupt_keyword_rejection(ready, tmp_path):
     original = verify_native_installation(ready)
     assert original['counts']['sources'] == 1
@@ -101,7 +169,7 @@ def test_ready_restart_relocation_cli_and_corrupt_keyword_rejection(ready, tmp_p
     assert original['counts']['canonicalRecords'] == 2
     assert original['counts']['vectors'] > 0
     assert original['counts']['associations'] > 0
-    assert all(isinstance(value,str) and value.isdecimal() for value in original['keywordInstallation'])
+    assert 'keywordInstallation' not in original
     restored = copy.deepcopy(ready)
     for key in ('keyword','semantic'):
         destination = tmp_path/('restored-'+key+'.sqlite')
@@ -113,7 +181,7 @@ def test_ready_restart_relocation_cli_and_corrupt_keyword_rejection(ready, tmp_p
         capture_output=True,text=True,timeout=30)
     assert result.returncode == 0, result.stderr
     verified = json.loads(result.stdout)
-    assert verified['keywordInstallation'] != original['keywordInstallation']
+    assert 'keywordInstallation' not in verified
     assert verified['counts'] == original['counts']
     with sqlite3.connect(restored['keyword']['path']) as db:
         db.execute("UPDATE metadata SET value='wrong' WHERE key='project'")
@@ -221,7 +289,7 @@ def test_live_store_pending_withdrawn_reference_and_cancellation(tmp_path):
     with pytest.raises(ProcessingError,match='initialize'):
         verify_native_installation(request)
     owner.close()
-    assert verify_native_installation(request)['keywordInstallation'] is None
+    assert 'keywordInstallation' not in verify_native_installation(request)
     with pytest.raises(ProcessingError,match='cancelled'):
         verify_native_installation(request,cancelled=lambda:True)
     mismatch=copy.deepcopy(request)

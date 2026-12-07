@@ -73,7 +73,7 @@ def verify_native_installation(request, *, cancelled=lambda: False, progress=lam
     keyword_owner = vector_owner = None
     try:
         publication = PublicationRecords(owner, reference['project'])
-        if publication.status() != reference:
+        if publication.fence(reference['generation'], reference['state']) != reference:
             raise ProcessingError('Native publication reference differs from installed owner')
         generation = reference['generation']
         # Pending builds can contain accepted paid work not yet referenced by
@@ -175,7 +175,7 @@ def verify_native_installation(request, *, cancelled=lambda: False, progress=lam
             if keyword['receipt']['store_id'] != 'sha256:' + digest.hexdigest() or _file_identity(keyword_path) != before:
                 raise ProcessingError('Native keyword carrier digest differs or changed during verification')
             keyword_owner = GraphSearchIndex.open_native_positions(keyword_path, project=reference['project'], generation=generation,
-                receipt=keyword['receipt'], installation_identity=before)
+                receipt=keyword['receipt'])
             sqlite_integrity(keyword_owner._native_db)
             keyword_sources = 0
             for source, material, representation in keyword_owner._native_db.execute('SELECT source,material,representation FROM sources'):
@@ -187,16 +187,14 @@ def verify_native_installation(request, *, cancelled=lambda: False, progress=lam
             if keyword_sources != counts['sources'] or _file_identity(keyword_path) != before:
                 raise ProcessingError('Native keyword source coverage or installation changed')
             vector_owner = _verify_vectors(path(semantic['path']), semantic, reference, publication, counts, check, sqlite_integrity)
-            installation = [str(value) for value in before]
         else:
             if request.get('keyword') is not None or request.get('semantic') is not None or reference['indexes']:
                 raise ProcessingError('Non-ready publication cannot admit query indexes')
-            installation = None
         check()
         if publication.status() != reference:
             raise ProcessingError('Native publication changed during verification')
         result = dict(state='verified', project=reference['project'], generation=generation,
-            publicationReference=reference, keywordInstallation=installation, counts=counts)
+            publicationReference=reference, counts=counts)
         if len(json.dumps(result).encode()) > 65536:
             raise ProcessingError('Native maintenance response exceeds budget')
         return result
@@ -308,8 +306,6 @@ def rebuild_reader_index(request):
             or source.resolve() == target.resolve()):
         raise ValueError('Reader upgrade requires distinct installed and staging paths')
     before = _identity(source)
-    if before != reader.artifact.installation.identity:
-        raise ValueError('Reader installation identity differs')
     # Explicit offline maintenance may traverse one complete document, never a project.
     with source.open('rb') as stream:
         raw = stream.read(64 * 1024 * 1024 + 1)
@@ -410,7 +406,7 @@ def rebuild_keyword_index(request, *, cancelled=lambda: False, progress=lambda c
                     digest.update(block)
             receipt = dict(kind='native-scalar-positions', store_id='sha256:' + digest.hexdigest(), recipe_digest=recipe)
             lexical_owner = GraphSearchIndex.open_native_positions(index_path, project=reference['project'],
-                generation=reference['generation'], receipt=receipt, installation_identity=before)
+                generation=reference['generation'], receipt=receipt)
             count = 0
             try:
                 for source, material, representation in lexical_owner._native_db.execute(
@@ -443,8 +439,7 @@ def rebuild_keyword_index(request, *, cancelled=lambda: False, progress=lambda c
             finally:
                 staging.unlink(missing_ok=True)
 
-        address = dict(path=str(target), receipt=receipt, installation=dict(digest=receipt['store_id'],
-            identity=':'.join(map(str, identity))))
+        address = dict(path=str(target), receipt=receipt)
         if actual['indexes']['keyword'] != receipt:
             if (actual['generation'] != reference['generation']
                     or actual['indexes']['semantic'] != reference['indexes']['semantic']):
@@ -456,8 +451,7 @@ def rebuild_keyword_index(request, *, cancelled=lambda: False, progress=lambda c
                 or updated['indexes']['semantic'] != reference['indexes']['semantic']):
             raise ProcessingError('Native keyword index adoption did not preserve publication identity')
         return dict(state='rebuilt', project=reference['project'], generation=reference['generation'],
-            publicationReference=updated, keyword=dict(path=str(target), receipt=receipt,
-                installation=dict(digest=receipt['store_id'], identity=':'.join(map(str, identity)))))
+            publicationReference=updated, keyword=dict(path=str(target), receipt=receipt))
     finally:
         owner.close()
 
@@ -561,6 +555,27 @@ def index_native_source_projection(request, *, rebind=False, execute=False):
         owner.close()
 
 
+def remove_filesystem_identity(request, *, execute=False, cancelled=lambda: False, progress=lambda counts: None):
+    """Approved host revision maintenance, never an implicit query-time repair."""
+    from .triplet_store.oxigraph_store import OxigraphStore
+    from .triplet_store.publication_records import PublicationRecords
+    verified = verify_native_installation(request, cancelled=cancelled, progress=progress)
+    if cancelled():
+        raise ProcessingError('Native maintenance cancelled')
+    owner = OxigraphStore(request['semanticStorePath'])
+    try:
+        reference = verified['publicationReference']
+        publication = PublicationRecords(owner, reference['project'])
+        if publication.fence(reference['generation'], reference['state']) != reference:
+            raise ProcessingError('Native publication changed before metadata cleanup')
+        changed = publication.remove_filesystem_identity(reference['generation'], execute=execute)
+        return dict(verified, filesystemIdentityRemoved=bool(changed and execute),
+            filesystemIdentityPending=bool(changed and not execute),
+            filesystemIdentityPresent=publication.remove_filesystem_identity(reference['generation']))
+    finally:
+        owner.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--request-file', required=True)
@@ -574,16 +589,22 @@ def main():
         help='Rebuild a stale derived keyword index from installed document readers')
     parser.add_argument('--rebuild-reader-index', action='store_true')
     parser.add_argument('--upgrade-saved-source', action='store_true')
+    parser.add_argument('--remove-filesystem-identity', action='store_true',
+        help='Offline removal of obsolete saved stat credentials; dry-run unless --execute')
     parser.add_argument('--execute', action='store_true')
     args = parser.parse_args()
-    if sum((args.index_source_projection, args.rebind_source_projection, args.index_embedding_scope, args.rebuild_keyword_index, args.rebuild_reader_index, args.upgrade_saved_source)) > 1:
+    if sum((args.index_source_projection, args.rebind_source_projection, args.index_embedding_scope,
+            args.rebuild_keyword_index, args.rebuild_reader_index, args.upgrade_saved_source,
+            args.remove_filesystem_identity)) > 1:
         parser.error('Choose exactly one maintenance operation')
     with open(args.request_file, 'rb') as stream:
         raw = stream.read(65537)
     if len(raw) > 65536:
         raise ProcessingError('Native maintenance request exceeds 64KiB')
     request=json.loads(raw)
-    if args.upgrade_saved_source:
+    if args.remove_filesystem_identity:
+        result = remove_filesystem_identity(request, execute=args.execute)
+    elif args.upgrade_saved_source:
         result = upgrade_saved_source(request)
     elif args.rebuild_reader_index:
         result = rebuild_reader_index(request)

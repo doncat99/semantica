@@ -208,8 +208,7 @@ def query_semantic_artifact(request: SemanticQueryRequest, *, session, metrics=N
         if request.mode in ('keyword', 'hybrid'):
             descriptor = request.native_indexes.keyword
             lexical = GraphSearchIndex.open_native_positions(descriptor.path, project=request.project_id,
-                generation=request.generation, receipt=_receipt(descriptor.receipt),
-                installation_identity=tuple(map(int, descriptor.installation.identity.split(':'))))
+                generation=request.generation, receipt=_receipt(descriptor.receipt))
             page = lexical.search_native_positions(request.query, source_ids=request.source_ids,
                 limit=128 if request.mode == 'hybrid' else request.limit,
                 after=request.position, navigation=request.navigation)

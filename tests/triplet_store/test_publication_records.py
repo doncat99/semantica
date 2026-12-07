@@ -120,7 +120,8 @@ def test_completion_checksum_damage_does_not_recompute(tmp_path):
     try:
         generation = stage(store, receipt, identity)
         owner = PublicationRecords(store, 'p')
-        addresses = {kind: dict(receipt=value) for kind, value in indexes().items()}
+        addresses = {kind: dict(path=str(tmp_path / (kind + '.sqlite')), receipt=value)
+            for kind, value in indexes().items()}
         owner.activate(generation, indexes=indexes(), completed_input='inputs', index_addresses=addresses)
         predicate = owner.iri(P+'completedIndexesDigest')
         for quad in list(store.store.quads_for_pattern(owner.head, predicate, None, owner.graph)):
@@ -831,6 +832,25 @@ def test_visible_native_scene_links_preserve_relation_qualifiers(tmp_path, monke
     assert projected['links']==[{key:link[key] for key in fields}]
     topology=store.read_publication_scene('p',generation,dict(kind='topology',fields=fields,limit=128))
     assert topology==projected
+    temporal_topology = store.read_publication_scene('p', generation, dict(
+        kind='topology', fields=['id', 'source', 'target', 'predicate', 'status', 'validTime'], limit=128))
+    assert temporal_topology['links'] == [dict(projected['links'][0], status='candidate',
+        validTime=effective['validTime'])]
+    # This fixture contains canonical effective dates. Test the missing-date
+    # contract separately rather than expecting its explicit dates to disappear.
+    temporal_quads = [quad for quad in store.store if quad.predicate.value in
+        {F+'valid_from', F+'valid_until'}]
+    assert temporal_quads
+    for quad in temporal_quads:
+        store.store.remove(quad)
+    try:
+        missing_time = store.read_publication_scene('p', generation, dict(
+            kind='topology', fields=['id', 'source', 'target', 'predicate', 'status', 'validTime'], limit=128))
+        assert missing_time['links'] == [dict(projected['links'][0], status='candidate',
+            validTime={'status': 'unavailable'})]
+    finally:
+        for quad in temporal_quads:
+            store.store.add(quad)
     map_fields=['id','source','target','predicate','status']
     visible=store.read_publication_scene('p',generation,dict(kind='links',visibleIds=['urn:canonical:0','urn:canonical:1'],fields=map_fields))
     assert visible['links']==[dict(projected['links'][0],status='candidate')]

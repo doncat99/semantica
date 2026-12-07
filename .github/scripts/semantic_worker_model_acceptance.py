@@ -95,10 +95,7 @@ def reader_request(parsed, source):
     def reference(path, kind):
         with path.open("rb") as stream:
             digest = "sha256:" + file_digest(stream, "sha256").hexdigest()
-        stat = path.stat()
-        return {"path": str(path), "kind": kind, "digest": digest, "mediaType": "application/json",
-            "installation": {"digest": digest, "identity": ":".join(map(str,
-                (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)))}}
+        return {"path": str(path), "kind": kind, "digest": digest, "mediaType": "application/json"}
     path = Path(parsed["artifactPath"])
     return {"id": "acceptance-reader", "sourceId": source["sourceId"],
         "materialRevision": source["materialRevision"], "representationRevision": parsed["representationRevision"],

@@ -9,10 +9,7 @@ from semantica.semantic_document_reader import write_reader_artifact, read_docum
 
 
 def ref(path, digest, kind):
-    stat = path.stat()
-    return {'path': str(path), 'digest': digest, 'kind': kind, 'mediaType': 'application/json',
-        'installation': {'digest': digest, 'identity': ':'.join(map(str, (
-            stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)))}}
+    return {'path': str(path), 'digest': digest, 'kind': kind, 'mediaType': 'application/json'}
 
 
 def test_reader_seeks_only_requested_unicode_items_and_continues_by_bytes(tmp_path):
@@ -49,7 +46,7 @@ def test_reader_seeks_only_requested_unicode_items_and_continues_by_bytes(tmp_pa
     assert read_document_reader(request)['header']['sourceId'] == 'source:second'
 
 
-def test_reader_rejects_changed_installation_and_oversize_single_item(tmp_path):
+def test_reader_revalidates_touched_content_and_retains_single_item_budget(tmp_path):
     payload = {'protocol': 'semantica.parsed-source.v3', 'materialRevision': 'm',
         'document': {'representation_revision': 'r', 'format': 'text', 'text': 'x' * 200}}
     path = tmp_path / 'source.json'
@@ -63,7 +60,7 @@ def test_reader_rejects_changed_installation_and_oversize_single_item(tmp_path):
     with pytest.raises(DocumentReaderBudgetError, match='budget'):
         read_document_reader(request)
     path.touch()
-    with pytest.raises(ValueError, match='installation changed'):
+    with pytest.raises(DocumentReaderBudgetError, match='budget'):
         read_document_reader(request)
 
 

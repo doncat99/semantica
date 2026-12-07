@@ -33,6 +33,8 @@ def iter_source_context_units(request, *, start, end, audit=None):
         raise ValueError('native context range is invalid')
     read_source_header(request)
     source, index = Path(request.artifact.path), Path(request.reader_index.path)
+    admitted = {Path(ref.path): _identity(Path(ref.path))
+        for ref in (request.artifact, request.reader_index)}
     deadline, total_steps, statement_steps = monotonic()+30, 0, 0
     def progress():
         nonlocal total_steps, statement_steps
@@ -128,7 +130,7 @@ def iter_source_context_units(request, *, start, end, audit=None):
                         yield item
                 yield addresses()
             for path, ref in ((source,request.artifact),(index,request.reader_index)):
-                if ref.installation.identity != _identity(path):
+                if admitted[path] != _identity(path):
                     raise ValueError('document reader installation changed during reading')
         except sqlite3.Error as exc:
             raise DocumentReaderBudgetError('native context query exceeds bounded work or temporary storage') from exc

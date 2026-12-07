@@ -304,15 +304,13 @@ def bind_parsed_source_artifact(request: BindParsedSourceRequest) -> dict[str, s
 
 
 def _source_reader_request(source, reference, field='source_windows'):
-    from .explorer.search_index import _file_identity
     from .semantic_query_schema import DocumentReaderRequest
     path = Path(reference.artifact_path).resolve()
     index = Path(reference.reader_index_path).resolve()
     if not index.is_file() or _digest_file(index) != reference.reader_index_digest:
         raise SemanticArtifactError(f'parsed source reader index digest is invalid: {source.source_id}')
     def installed(file, digest, kind):
-        return dict(path=str(file), digest=digest, kind=kind, mediaType='application/json',
-            installation=dict(digest=digest, identity=':'.join(map(str, _file_identity(file)))))
+        return dict(path=str(file), digest=digest, kind=kind, mediaType='application/json')
     return DocumentReaderRequest.model_validate(dict(id='build:'+source.source_id,
         sourceId=source.source_id, materialRevision=source.material_revision,
         representationRevision=reference.representation_revision,

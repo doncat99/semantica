@@ -18,10 +18,7 @@ def explanation(tmp_path):
         materialRevision='material', document=dict(format='pdf-text', representation_revision='representation',
             pages=[dict(text='Acme', page_number=1), dict(text='Corp', page_number=2)], metadata={})))
     def ref(file, digest, kind):
-        stat = file.stat()
-        return dict(path=str(file), digest=digest, kind=kind, mediaType='application/json',
-            installation=dict(digest=digest, identity=':'.join(map(str,
-                (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)))))
+        return dict(path=str(file), digest=digest, kind=kind, mediaType='application/json')
     source = dict(sourceId='source', materialRevision='material', representationRevision='representation',
         artifact=ref(path, digests[0], 'document-representation'),
         readerIndex=ref(path.with_suffix('.reader.sqlite'), digests[1], 'document-reader-index'))
@@ -73,7 +70,7 @@ def test_explanation_reads_exact_native_source_ranges_and_persists_only_generate
 
 
 @pytest.mark.parametrize('mutation', ['project', 'generation', 'source', 'material', 'representation',
-    'foreign_evidence', 'entity_instead_of_span', 'duplicate_evidence', 'duplicate_source', 'stale_installation'])
+    'foreign_evidence', 'entity_instead_of_span', 'duplicate_evidence', 'duplicate_source', 'stale_digest'])
 def test_explanation_rejects_wrong_binding_before_model_call(explanation, monkeypatch, mutation):
     monkeypatch.setattr(semantic_publication_builder, '_grounded_explanation',
         lambda *args: pytest.fail('must reject before model call'))
@@ -96,7 +93,7 @@ def test_explanation_rejects_wrong_binding_before_model_call(explanation, monkey
     elif mutation == 'duplicate_source':
         explanation['sources'] *= 2
     else:
-        explanation['sources'][0]['artifact']['installation']['identity'] = '0:0:0:0:0'
+        explanation['sources'][0]['artifact']['digest'] = 'sha256:' + '0' * 64
     with pytest.raises((ValueError, RuntimeError)):
         semantic_worker._explain_evidence(explanation, None)
 

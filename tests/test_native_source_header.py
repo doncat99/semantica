@@ -29,6 +29,8 @@ def test_header_is_complete_without_reading_native_body(tmp_path, monkeypatch):
             return self
         def __exit__(self, *args):
             return self.stream.__exit__(*args)
+        def fileno(self):
+            return self.stream.fileno()
         def read(self, *args):
             raise AssertionError('header admission read canonical body')
 
@@ -48,7 +50,7 @@ def test_header_is_complete_without_reading_native_body(tmp_path, monkeypatch):
         assert header[key] == value[key]
 
 
-def test_header_checks_current_binding_installation_and_cancellation(tmp_path):
+def test_header_checks_current_binding_and_allows_content_preserving_file_state_change(tmp_path):
     path = tmp_path / 'source.json'
     digests = write_reader_artifact(path, payload({'format': 'text', 'text': 'bounded'}))
     selected = request(path, digests, 'source_windows')
@@ -65,8 +67,12 @@ def test_header_checks_current_binding_installation_and_cancellation(tmp_path):
     finally:
         query_cancellation.reset(token)
     path.touch()
-    with pytest.raises(ValueError, match='installation changed'):
-        read_source_header(selected)
+    # mtime changes are operation-local filesystem state. The saved reader
+    # remains readable because its semantic identity is carried by the digest
+    # and the index metadata, while selected body segments still verify their
+    # own content digests when hydrated.
+    result = read_source_header(selected)
+    assert result['readBytes'] == 0
 
 
 def test_obsolete_header_index_fails_with_typed_rebuild_state(tmp_path):

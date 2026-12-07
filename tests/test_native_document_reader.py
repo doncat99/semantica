@@ -1,9 +1,12 @@
 """Production native reader: range fidelity, restart, no body index and bounds."""
 import json
+import os
+import shutil
 import sqlite3
 import subprocess
 import sys
 import tracemalloc
+from hashlib import sha256
 from pathlib import Path
 from threading import Event
 
@@ -18,10 +21,7 @@ from semantica.semantic_query_schema import DocumentReaderRequest
 
 def request(path, digests, field='chunks', **selection):
     def ref(file, digest, kind):
-        stat = file.stat()
-        return dict(path=str(file), digest=digest, kind=kind, mediaType='application/json',
-            installation=dict(digest=digest, identity=':'.join(map(str, (stat.st_dev, stat.st_ino,
-                stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)))))
+        return dict(path=str(file), digest=digest, kind=kind, mediaType='application/json')
     selected = dict(field=field, maxBytes=256*1024)
     selected.update(selection)
     return DocumentReaderRequest.model_validate(dict(id='reader:r', sourceId='source:authorized',
@@ -34,6 +34,66 @@ def request(path, digests, field='chunks', **selection):
 def payload(document):
     return {'protocol': 'semantica.parsed-source.v3', 'materialRevision': 'material:m',
         'document': {**document, 'representation_revision': 'representation:r'}}
+
+
+def test_saved_reader_reuses_digest_identical_relocated_content_after_real_restart(tmp_path):
+    source = tmp_path / 'original.json'
+    digests = write_reader_artifact(source, payload({'format': 'text', 'text': 'saved evidence'}))
+    saved = request(source, digests)
+    expected = read_document_reader(saved)['items']
+    relocated = tmp_path / 'relocated'
+    relocated.mkdir()
+    target = relocated / source.name
+    for original, destination in ((source, target),
+            (source.with_suffix('.reader.sqlite'), target.with_suffix('.reader.sqlite'))):
+        shutil.copyfile(original, destination)
+    # Keep the saved content/representation identities; update only locations.
+    raw = saved.model_dump(by_alias=True)
+    raw['artifact']['path'] = str(target)
+    raw['readerIndex']['path'] = str(target.with_suffix('.reader.sqlite'))
+    script = '''import json,sys
+from semantica.semantic_document_reader import read_document_reader
+from semantica.semantic_query_schema import DocumentReaderRequest
+print(json.dumps(read_document_reader(DocumentReaderRequest.model_validate_json(sys.argv[1]))))'''
+    fresh = subprocess.run([sys.executable, '-c', script, json.dumps(raw)],
+        cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=30)
+    assert fresh.returncode == 0, fresh.stderr
+    assert json.loads(fresh.stdout)['items'] == expected
+
+
+def test_native_reader_rejects_tampered_content_despite_refreshed_file_state(tmp_path):
+    source = tmp_path / 'tampered.json'
+    digests = write_reader_artifact(source, payload({'format': 'text', 'text': 'saved evidence'}))
+    read_document_reader(request(source, digests))
+    before = source.stat()
+    encoded = source.read_bytes()
+    assert b'saved evidence' in encoded
+    source.write_bytes(encoded.replace(b'saved evidence', b'other evidence'))
+    os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))
+    # A caller can describe current file state, but cannot change the receipt.
+    with pytest.raises(ValueError, match='digest'):
+        read_document_reader(request(source, digests))
+
+
+def test_cold_worker_rejects_tampered_selected_content_without_full_file_admission(tmp_path):
+    source = tmp_path / 'cold-worker.json'
+    digests = write_reader_artifact(source, payload({'format': 'text', 'text': 'saved evidence'}))
+    selected = request(source, digests).model_dump(by_alias=True)
+    encoded = source.read_bytes()
+    source.write_bytes(encoded.replace(b'saved evidence', b'other evidence'))
+    script = '''import json,sys
+from semantica.semantic_document_reader import read_document_reader
+from semantica.semantic_query_schema import DocumentReaderRequest
+try:
+    read_document_reader(DocumentReaderRequest.model_validate_json(sys.argv[1]))
+except ValueError as error:
+    if 'digest' not in str(error): raise
+    raise SystemExit(0)
+raise SystemExit('tampered selected content was accepted')
+'''
+    result = subprocess.run([sys.executable, '-c', script, json.dumps(selected)],
+        cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr or result.stdout
 
 
 def test_exact_native_ranges_reuse_scalar_owner_and_keep_unicode_offsets(tmp_path):
@@ -83,6 +143,7 @@ def test_exact_native_ranges_reject_missing_location_index_instead_of_scanning(t
     digests = write_reader_artifact(path, payload({'format': 'text', 'text': 'evidence'}))
     with sqlite3.connect(path.with_suffix('.reader.sqlite')) as db:
         db.execute('DROP INDEX items_native_range')
+    digests = (digests[0], 'sha256:' + sha256(path.with_suffix('.reader.sqlite').read_bytes()).hexdigest())
     with pytest.raises(ValueError, match='location index is missing; rebuild'):
         read_document_reader(request(path, digests, 'ranges', ranges=[{
             'nativeRef': '#/document/text', 'start': 0, 'end': 4}]))

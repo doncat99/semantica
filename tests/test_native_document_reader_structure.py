@@ -89,6 +89,11 @@ def test_real_dependency_cycle_in_index_fails_closed(tmp_path):
     with sqlite3.connect(index) as db:
         db.execute('UPDATE native_addresses SET offset=?,length=?,digest=? WHERE ref=?',
             (offset, len(raw), sha256(raw).digest(), parent.self_ref))
+        db.execute("UPDATE metadata SET value=? WHERE key='artifactDigest'",
+            ('sha256:' + sha256(path.read_bytes()).hexdigest(),))
+    # Admit this deliberately malformed fixture to exercise the deeper cycle guard.
+    digests = ('sha256:' + sha256(path.read_bytes()).hexdigest(),
+        'sha256:' + sha256(index.read_bytes()).hexdigest())
     with pytest.raises(ValueError, match='cycle'):
         structure(path, digests, [parent.self_ref])
 
@@ -104,6 +109,7 @@ def test_structure_never_silently_truncates_and_rejects_missing_and_cycles(tmp_p
     index = path.with_suffix('.reader.sqlite')
     with sqlite3.connect(index) as db:
         db.execute('DELETE FROM native_addresses WHERE ref=?', (note.self_ref,))
-    # The request helper binds the changed installation identity after index corruption.
+    # Admit the deliberate malformed fixture to retain missing-address coverage.
+    digests = (digests[0], 'sha256:' + sha256(index.read_bytes()).hexdigest())
     with pytest.raises(ValueError, match='missing'):
         structure(path, digests, [root])

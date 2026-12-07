@@ -3122,7 +3122,7 @@ def _publish_native_topics(request, publication, generation, source_builds, topi
 
 def _publish_native_indexes(request, generation, source_builds):
     """Publish native positional features and vector addresses, never content."""
-    from .explorer.search_index import GraphSearchIndex, _file_identity
+    from .explorer.search_index import GraphSearchIndex
     from .vector_store.sqlite_vec_store import SQLiteVecStore
     sources = {item.source_id:item for item in request.sources}
     def readers():
@@ -3133,8 +3133,7 @@ def _publish_native_indexes(request, generation, source_builds):
     keyword_path = native_path.parent / ('keyword-'+generation.removeprefix('generation:')+'.sqlite')
     keyword_receipt = GraphSearchIndex.publish_native_positions(keyword_path,
         project=request.project_id, generation=generation, readers=readers())
-    result = {'keyword':dict(path=str(keyword_path), receipt=keyword_receipt,
-        installation=dict(digest=keyword_receipt['store_id'], identity=':'.join(map(str,_file_identity(keyword_path)))))}
+    result = {'keyword':dict(path=str(keyword_path), receipt=keyword_receipt)}
     paths = {item['vector_store_path'] for built in source_builds for item in built.get('embeddings', []) if item.get('vector_id')}
     if not paths:
         return result
@@ -3229,8 +3228,7 @@ def _build_semantic_artifacts(request: SemanticArtifactBuildRequest, progress=No
         status = publication.status()
         keyword = completed_indexes['keyword']
         lexical = GraphSearchIndex.open_native_positions(keyword['path'], project=request.project_id,
-            generation=status['generation'], receipt=keyword['receipt'],
-            installation_identity=tuple(map(int, keyword['installation']['identity'].split(':'))))
+            generation=status['generation'], receipt=keyword['receipt'])
         lexical.close_native_positions()
         semantic = completed_indexes['semantic']
         space = semantic['space']

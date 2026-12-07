@@ -20,10 +20,7 @@ def ready(tmp_path, monkeypatch):
     def ref(file, kind):
         with file.open('rb') as stream:
             digest = 'sha256:' + file_digest(stream, 'sha256').hexdigest()
-        stat = file.stat()
-        return dict(path=str(file), kind=kind, digest=digest, mediaType='application/json',
-            installation=dict(digest=digest, identity=':'.join(map(str,
-                (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)))))
+        return dict(path=str(file), kind=kind, digest=digest, mediaType='application/json')
     reader = DocumentReaderRequest.model_validate(dict(id='reader', sourceId='source-1',
         materialRevision=payload['materialRevision'],
         representationRevision=payload['document']['representation_revision'],
@@ -157,7 +154,6 @@ def test_native_query_rejects_stale_receipt_and_source_binding(ready):
     result, reader, session = ready
     raw = request(result).model_dump(by_alias=True)
     raw['nativeIndexes']['keyword']['receipt']['store_id'] = 'sha256:'+'0'*64
-    raw['nativeIndexes']['keyword']['installation']['digest'] = 'sha256:'+'0'*64
     with pytest.raises(QueryError, match='index differs'):
         query_semantic_artifact(SemanticQueryRequest.model_validate(raw), session=session)
     bad = reader.model_copy(update={'representation_revision':'representation:other'})

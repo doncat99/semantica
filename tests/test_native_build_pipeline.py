@@ -108,10 +108,7 @@ def test_pending_native_generation_activates_and_reads_back_after_reopen(tmp_pat
         def artifact_ref(path, kind):
             with path.open('rb') as stream:
                 digest = 'sha256:' + file_digest(stream, 'sha256').hexdigest()
-            stat = path.stat()
-            return dict(path=str(path), kind=kind, digest=digest, mediaType='application/json',
-                installation=dict(digest=digest, identity=':'.join(map(str,
-                    (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)))))
+            return dict(path=str(path), kind=kind, digest=digest, mediaType='application/json')
         reader = DocumentReaderRequest.model_validate(dict(id='reader', sourceId='source-1',
             materialRevision=payload['materialRevision'],
             representationRevision=payload['document']['representation_revision'],

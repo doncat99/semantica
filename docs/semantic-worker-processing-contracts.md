@@ -27,3 +27,11 @@ receipts and checkpoints. It is not a replacement model provider. Typed generati
 and contextual output admission use BaseProvider; gateway batch embeddings retain
 the existing transport because generic SDK embedding stores do not preserve this
 receipt and batch contract. Vector space validation belongs to native VectorStore.
+
+## Filesystem state is not a processing or publication contract
+
+Native reader/query descriptors and publication records must use content digests and explicit business/semantic identities for durable validity. Device number, inode, mtime/ctime/birthtime and absolute installation path must not become persisted installation credentials or read fences, including when encoded as strings or hashes. This requirement exposes existing debt in `QueryInstallation`, native position indexes and host/worker installation references; it does not claim those owners have been repaired.
+
+Digest-preserving relocation/remount/restart must reuse admitted native results without changing generation, source IDs, vectors or paid receipts. Changed bytes must be rejected for the old digest, including same-size files with preserved timestamps. Use bounded streaming admission at the existing owner, reusable process-local validation and operation-local handle checks; do not replace bounded queries with whole-document hashing. A stale stat hint can trigger validation, never invalidate business output by itself.
+
+Maintenance completion, content integrity and query availability are separate evidence. Test these at the existing reader, keyword, maintenance and publication owners, with real process boundaries in addition to stat mocks. Host integration must update all consumers and publish the exact immutable artifact only after required contract/migration approval. The 2026-12-07 documentation change does not modify schemas, stored records or executable behavior.

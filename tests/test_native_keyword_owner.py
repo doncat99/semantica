@@ -1,5 +1,7 @@
 """Keyword positions belong to native scalar addresses, never a second body."""
 import json
+import os
+import shutil
 import sqlite3
 import re
 import time
@@ -9,6 +11,9 @@ from hashlib import sha256
 from pathlib import Path
 
 import pytest
+from docling_core.types.doc import DoclingDocument
+from docling_core.types.doc.base import BoundingBox, CoordOrigin, Size
+from docling_core.types.doc.document import ProvenanceItem
 
 from semantica.explorer.search_index import GraphSearchIndex, _file_identity
 from semantica.semantic_document_reader import write_reader_artifact, read_document_reader
@@ -38,7 +43,7 @@ def test_pdf_positions_follow_page_then_native_reading_order_across_reversible_p
     index = tmp_path / 'visual.sqlite'
     receipt = GraphSearchIndex.publish_native_positions(index, project='p', generation='g', readers=[reader])
     owner = GraphSearchIndex.open_native_positions(index, project='p', generation='g',
-        receipt=receipt, installation_identity=_file_identity(index))
+        receipt=receipt)
     first = owner.search_native_positions('ESG', limit=128)
     second = owner.search_native_positions('ESG', limit=128, after=first['nextCursor'])
     hits = first['items'] + second['items']
@@ -56,6 +61,50 @@ def publish(tmp_path, text):
     target = tmp_path / 'keyword.sqlite'
     receipt = GraphSearchIndex.publish_native_positions(target, project='p', generation='g', readers=[reader])
     return target, receipt, reader
+
+
+def test_native_keyword_positions_map_page_ranges_at_match_start(tmp_path):
+    text = 'lead crosspage tail'
+    native = DoclingDocument(name='search-page-ranges')
+    for number in (1, 2, 3):
+        native.add_page(page_no=number, size=Size(width=600, height=800))
+    located = native.add_text(label='text', text=text)
+    for number, span in [(1, (0, 8)), (2, (8, 15)), (3, (15, len(text)))]:
+        located.prov.append(ProvenanceItem(page_no=number, charspan=span,
+            bbox=BoundingBox(l=10, t=20, r=200, b=40, coord_origin=CoordOrigin.TOPLEFT)))
+    native.add_text(label='text', text='unlocated')
+    source = tmp_path / 'docling.json'
+    digests = write_reader_artifact(source, payload({'format': 'docling',
+        'document': native.export_to_dict(), 'pages': [
+            {'page_number': 1, 'origin': 'native'}, {'page_number': 2, 'origin': 'native'},
+            {'page_number': 3, 'origin': 'native'}]}))
+    reader = request(source, digests)
+    index = tmp_path / 'keyword.sqlite'
+    receipt = GraphSearchIndex.publish_native_positions(index, project='p', generation='g', readers=[reader])
+    owner = GraphSearchIndex.open_native_positions(index, project='p', generation='g',
+        receipt=receipt)
+    try:
+        first = owner.search_native_positions('crosspage', source_ids=[reader.source_id])
+        assert first['items'][0]['locator']['page'] == 1
+        assert first['items'][0]['start'] == 5
+
+        boundary = owner.search_native_positions('tail', source_ids=[reader.source_id])
+        assert boundary['items'][0]['start'] == 15
+        assert boundary['items'][0]['locator']['page'] == 3
+
+        first_page = owner.search_native_positions('a', source_ids=[reader.source_id])
+        assert first_page['items'][0]['locator']['page'] == 1
+        forward = owner.search_native_positions('a', source_ids=[reader.source_id],
+            after=first_page['items'][0]['position'], navigation='next_page')
+        assert [item['locator']['page'] for item in forward['items']] == [3]
+        backward = owner.search_native_positions('a', source_ids=[reader.source_id],
+            after=forward['items'][0]['position'], navigation='previous_page')
+        assert [item['locator']['page'] for item in backward['items']] == [1, 1]
+
+        missing = owner.search_native_positions('unlocated', source_ids=[reader.source_id])
+        assert missing['items'][0]['locator'].get('page') is None
+    finally:
+        owner.close_native_positions()
 
 
 def test_repeated_positions_do_not_repeat_term_queries_or_maintain_inverted_index(tmp_path, monkeypatch):
@@ -79,13 +128,13 @@ def test_native_keyword_has_every_position_across_reader_segments_and_restart(tm
     text = 'before ' + 'x ' * 8185 + 'ESG ESG/esg ESG\nESG end'
     path, receipt, reader = publish(tmp_path, text)
     owner = GraphSearchIndex.open_native_positions(path, project='p', generation='g',
-        receipt=receipt, installation_identity=_file_identity(path))
+        receipt=receipt)
     page = owner.search_native_positions('ESG', source_ids=[reader.source_id], limit=2)
     assert page['total'] == text.lower().count('esg') == 5
     assert len(page['items']) == 2
     owner.close_native_positions()
     owner = GraphSearchIndex.open_native_positions(path, project='p', generation='g',
-        receipt=receipt, installation_identity=_file_identity(path))
+        receipt=receipt)
     other = owner.search_native_positions('ESG', source_ids=[reader.source_id], limit=128, after=page['nextCursor'])
     hits = page['items'] + other['items']
     assert [text[item['start']:item['end']] for item in hits] == ['ESG', 'ESG', 'esg', 'ESG', 'ESG']
@@ -98,10 +147,45 @@ def test_native_keyword_has_every_position_across_reader_segments_and_restart(tm
         assert all('text' not in row[1] for name in tables for row in db.execute('PRAGMA table_info(' + name + ')'))
 
 
+def test_keyword_digest_relocation_restart_and_same_size_tampering(tmp_path):
+    path, receipt, _ = publish(tmp_path, 'ESG evidence')
+    relocated = tmp_path / 'moved.sqlite'
+    shutil.copyfile(path, relocated)
+    code = '''import json,sys
+from pathlib import Path
+from semantica.explorer.search_index import GraphSearchIndex
+owner=GraphSearchIndex.open_native_positions(Path(sys.argv[1]),project='p',generation='g',receipt=json.loads(sys.argv[2]))
+try: print(json.dumps(owner.search_native_positions('ESG')))
+finally: owner.close_native_positions()'''
+    fresh = subprocess.run([sys.executable, '-c', code, str(relocated), json.dumps(receipt)],
+        capture_output=True, text=True, timeout=30)
+    assert fresh.returncode == 0, fresh.stderr
+    assert json.loads(fresh.stdout)['total'] == 1
+    # Replacing the index at the same path keeps saved results readable in this process.
+    owner = GraphSearchIndex.open_native_positions(relocated, project='p', generation='g', receipt=receipt)
+    replacement = tmp_path / 'replacement.sqlite'
+    shutil.copyfile(relocated, replacement)
+    os.replace(replacement, relocated)
+    assert owner.search_native_positions('ESG')['total'] == 1
+    owner.close_native_positions()
+
+    # Warm the process-local digest cache, then change same-size bytes and restore mtime.
+    before = relocated.stat()
+    raw = relocated.read_bytes()
+    assert b'evidence' in raw
+    relocated.write_bytes(raw.replace(b'evidence', b'tampered'))
+    os.utime(relocated, ns=(before.st_atime_ns, before.st_mtime_ns))
+    with pytest.raises(ValueError, match='digest'):
+        GraphSearchIndex.open_native_positions(relocated, project='p', generation='g', receipt=receipt)
+    fresh = subprocess.run([sys.executable, '-c', code, str(relocated), json.dumps(receipt)],
+        capture_output=True, text=True, timeout=30)
+    assert fresh.returncode != 0 and 'digest' in fresh.stderr
+
+
 def test_native_keyword_phrase_unicode_and_identity_admission(tmp_path):
     path, receipt, reader = publish(tmp_path, 'a İ ESG report ESG reportz')
     owner = GraphSearchIndex.open_native_positions(path, project='p', generation='g',
-        receipt=receipt, installation_identity=_file_identity(path))
+        receipt=receipt)
     page = owner.search_native_positions('esg report', source_ids=[reader.source_id])
     assert page['total'] == 2  # literal substring contract, not whole-word semantics
     unicode = owner.search_native_positions('i', source_ids=[reader.source_id])
@@ -109,7 +193,7 @@ def test_native_keyword_phrase_unicode_and_identity_admission(tmp_path):
     owner.close_native_positions()
     with pytest.raises(ValueError, match='identity'):
         GraphSearchIndex.open_native_positions(path, project='other', generation='g',
-            receipt=receipt, installation_identity=_file_identity(path))
+            receipt=receipt)
 
 
 def test_native_keyword_rejects_a_receipt_for_an_old_position_recipe(tmp_path):
@@ -117,7 +201,7 @@ def test_native_keyword_rejects_a_receipt_for_an_old_position_recipe(tmp_path):
     stale = {**receipt, 'recipe_digest': sha256(b'GraphSearchIndex:native-scalar-literal-positions').hexdigest()}
     with pytest.raises(ValueError, match='recipe is stale'):
         GraphSearchIndex.open_native_positions(path, project='p', generation='g',
-            receipt=stale, installation_identity=_file_identity(path))
+            receipt=stale)
 
 
 def test_native_keyword_rejects_schema_missing_page_geometry(tmp_path):
@@ -130,7 +214,7 @@ def test_native_keyword_rejects_schema_missing_page_geometry(tmp_path):
         receipt = {**receipt, 'store_id': 'sha256:' + file_digest(stream, 'sha256').hexdigest()}
     with pytest.raises(ValueError, match='schema is stale'):
         GraphSearchIndex.open_native_positions(path, project='p', generation='g',
-            receipt=receipt, installation_identity=_file_identity(path))
+            receipt=receipt)
 
 
 def test_native_keyword_large_page_oracle_bidirectional_navigation_and_restart(tmp_path):
@@ -160,7 +244,7 @@ def test_native_keyword_large_page_oracle_bidirectional_navigation_and_restart(t
         return result
     for restart in range(2):
         owner = GraphSearchIndex.open_native_positions(index, project='p', generation='g',
-            receipt=receipt, installation_identity=_file_identity(index))
+            receipt=receipt)
         page = search(owner)
         if restart == 0:
             while True:
@@ -206,7 +290,13 @@ reader = DocumentReaderRequest.model_validate(data['reader'])
 imports_ms = (time.perf_counter() - boot) * 1000
 started = time.perf_counter()
 owner = GraphSearchIndex.open_native_positions(Path(data['index']), project='p', generation='g',
-    receipt=data['receipt'], installation_identity=_file_identity(Path(data['index'])))
+    receipt=data['receipt'])
+# Cold process admission hashes immutable carriers once, separately from query IO.
+from semantica.semantic_document_reader import admit_content
+admission_started = time.perf_counter()
+for ref in (reader.artifact, reader.reader_index):
+    admit_content(Path(ref.path), ref.digest)
+admission_ms = (time.perf_counter() - admission_started) * 1000
 open_ms = (time.perf_counter() - started) * 1000
 # Instrument only this reader's native-content fd; SQLite C reads are outside this probe.
 original_open = Path.open
@@ -250,7 +340,7 @@ for position in (None, data['deep']):
         input_blocks=after.ru_inblock-before.ru_inblock))
 owner.close_native_positions()
 print(json.dumps(dict(pid=os.getpid(), owner_file=sys.modules['semantica.explorer.search_index'].__file__,
-    imports_ms=imports_ms, open_ms=open_ms, results=results,
+    imports_ms=imports_ms, open_ms=open_ms, admission_ms=admission_ms, results=results,
     rss_unit='bytes' if sys.platform == 'darwin' else 'KiB')))
 '''
     restarted = []
@@ -288,9 +378,9 @@ def test_native_keyword_two_publication_changes_withdrawals_and_stale_admission(
             old_path, old_receipt, old_cursor, withdrawn = previous
             with pytest.raises(ValueError, match='publication identity differs'):
                 GraphSearchIndex.open_native_positions(old_path, project='p', generation=generation,
-                    receipt=old_receipt, installation_identity=_file_identity(old_path))
+                    receipt=old_receipt)
         owner = GraphSearchIndex.open_native_positions(index, project='p', generation=generation,
-            receipt=receipt, installation_identity=_file_identity(index))
+            receipt=receipt)
         result = owner.search_native_positions('ESG', limit=2)
         assert result['total'] == 4
         assert [item['sourceId'] for item in result['items']] == ['a', 'a']
@@ -320,7 +410,7 @@ def test_native_keyword_interrupted_candidate_fill_cleans_scratch_and_connection
 
     path, receipt, reader = publish(tmp_path, 'ESG evidence ESG')
     owner = GraphSearchIndex.open_native_positions(path, project='p', generation='g',
-        receipt=receipt, installation_identity=_file_identity(path))
+        receipt=receipt)
     event = Event()
     token = query_cancellation.set(event)
     try:
@@ -357,7 +447,7 @@ def test_native_keyword_cleanup_failure_preserves_original_cancellation(tmp_path
 
     path, receipt, reader = publish(tmp_path, 'ESG evidence')
     owner = GraphSearchIndex.open_native_positions(path, project='p', generation='g',
-        receipt=receipt, installation_identity=_file_identity(path))
+        receipt=receipt)
     connection = owner._native_db
     canceled = ProcessingError('injected cancellation during candidate fill')
     def cancel():
@@ -406,7 +496,7 @@ def test_identical_docling_regions_are_not_proof_of_duplicate_glyphs(tmp_path):
     index = tmp_path / 'duplicates.sqlite'
     receipt = GraphSearchIndex.publish_native_positions(index, project='p', generation='g', readers=[reader])
     owner = GraphSearchIndex.open_native_positions(index, project='p', generation='g',
-        receipt=receipt, installation_identity=_file_identity(index))
+        receipt=receipt)
     result = owner.search_native_positions('ESG')
     assert result['total'] == 6
     assert [item['start'] for item in result['items']] == [0, 4, 0, 4, 0, 4]

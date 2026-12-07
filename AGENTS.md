@@ -94,3 +94,9 @@ or fabricate a successful result.
 - Preserve previous decisions and results. Append dated corrections and merge
   assessments instead of replacing history; unresolved evidence stays explicit.
 - A missing or stale change record is a review blocker, not optional release notes.
+
+## Durable identity must survive filesystem relocation
+
+Device numbers (`st_dev`), inodes and file timestamps must never be serialized as business identity, publication validity, installation trust or conditions for reading saved results. Paths locate authorized data; they do not determine content validity. Use explicit source/material/representation/generation identities and content digests. Repair existing native owners and all host/worker consumers together, with one current contract; no permissive old/new reader fallback.
+
+Preserve bounded digest admission and operation-local file-handle race protection. A disposable process cache may use stat to trigger revalidation; it must not turn changed machine state into business invalidity. Do not hash complete artifacts on each query. Existing owner regressions must prove unchanged content after device/inode/timestamp/path changes and real restart remains reusable with no paid calls, and changed content is rejected even with unchanged size/timestamps. Distinguish migration postconditions, content integrity and actual operation availability. Persisted-contract revisions and customer-data writes need separate explicit approval from the host's release/data governance; documentation changes authorize neither.

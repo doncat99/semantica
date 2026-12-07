@@ -104,10 +104,7 @@ def test_adapter_parser_publication_build_reader_and_zero_copy_rebind(tmp_path, 
     assert loaded.text[:] == '\n\n'.join(texts)
     def installed(path, digest, kind):
         path = Path(path)
-        stat = path.stat()
-        return {'path':str(path),'digest':digest,'kind':kind,'mediaType':'application/json',
-            'installation':{'digest':digest,'identity':':'.join(map(str, (stat.st_dev,stat.st_ino,
-                stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns)))}}
+        return {'path':str(path),'digest':digest,'kind':kind,'mediaType':'application/json'}
     request = DocumentReaderRequest.model_validate({'id':'reader:adapter','sourceId':'source:one',
         'materialRevision':params['source']['materialRevision'],'representationRevision':parsed['representationRevision'],
         'artifact':installed(parsed['artifactPath'],parsed['artifactDigest'],'document-representation'),

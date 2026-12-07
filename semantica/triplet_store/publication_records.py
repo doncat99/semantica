@@ -359,6 +359,62 @@ class PublicationRecords:
         for kind, descriptor in addresses.items():
             if not isinstance(descriptor, dict) or descriptor.get('receipt') != receipts[kind]:
                 raise ProcessingError('Completed publication index receipt differs')
+            if kind == 'keyword' and (set(descriptor) != {'path', 'receipt'}
+                    or not isinstance(descriptor['path'], str) or not Path(descriptor['path']).is_absolute()):
+                raise ProcessingError('Completed keyword address requires current content-only contract')
+
+    @_locked
+    def remove_filesystem_identity(self, generation, *, execute=False):
+        """Offline, lossless metadata cleanup after native content verification.
+
+        Only maintenance calls this owner. Ordinary readers do not accept an
+        obsolete address shape or mutate saved publications.
+        """
+        self.generation = self.scalar(generation)
+        current = self.status()
+        if current is None:
+            raise ProcessingError('Publication is missing')
+        status = self.fence(generation, current['state'])
+        values = self.values(self.head, 'completedIndexes')
+        if not values:
+            return False
+        encoded = self.one(self.head, 'completedIndexes')
+        if len(encoded.encode()) > MAX_BYTES:
+            raise ProcessingError('Completed publication addresses exceed budget')
+        old_digest = self.one(self.head, 'completedIndexesDigest')
+        if hashlib.sha256(encoded.encode()).hexdigest() != old_digest:
+            raise ProcessingError('Completed publication addresses are corrupt')
+        try:
+            addresses = json.loads(encoded)
+        except ValueError as exc:
+            raise ProcessingError('Completed publication addresses are corrupt') from exc
+        keyword = addresses.get('keyword') if isinstance(addresses, dict) else None
+        if not isinstance(keyword, dict):
+            raise ProcessingError('Completed keyword address is missing')
+        has_obsolete = 'installation' in keyword
+        obsolete = keyword.pop('installation', None)
+        self._check_index_addresses(addresses, status['indexes'])
+        if not has_obsolete:
+            return False
+        if (not isinstance(obsolete, dict) or set(obsolete) != {'digest', 'identity'}
+                or obsolete['digest'] != keyword['receipt']['store_id']):
+            raise ProcessingError('Obsolete keyword credential differs from the content receipt')
+        if not execute:
+            return True
+        next_encoded = json.dumps(addresses, ensure_ascii=False, separators=(',', ':'))
+        next_digest = hashlib.sha256(next_encoded.encode()).hexdigest()
+        delete = (f'{self.head} <{P}completedIndexes> {self.ox.Literal(encoded)} ; '
+            f'<{P}completedIndexesDigest> {self.ox.Literal(old_digest)} .')
+        insert = ' '.join((self.triple(self.head, 'completedIndexes', self.ox.Literal(next_encoded)),
+            self.triple(self.head, 'completedIndexesDigest', self.ox.Literal(next_digest))))
+        self.owner._update_derived_graph(self.graph, delete=delete, insert=insert,
+            where=f'GRAPH {self.graph} {{ {delete} }}')
+        self.owner.flush()
+        if (self.one(self.head, 'completedIndexes') != next_encoded
+                or self.one(self.head, 'completedIndexesDigest') != next_digest
+                or self.fence(generation, status['state']) != status):
+            raise ProcessingError('Filesystem identity cleanup did not preserve the publication')
+        return True
 
     def _check_generation(self, generation, state):
         self.fence(generation, state)
@@ -1259,12 +1315,9 @@ class PublicationRecords:
         if (not isinstance(receipt, dict) or set(receipt) != {'kind', 'store_id', 'recipe_digest'}
                 or any(not isinstance(value, str) or not value for value in receipt.values())):
             raise ProcessingError('Keyword index receipt is incomplete')
-        installation = address.get('installation') if isinstance(address, dict) else None
-        if (not isinstance(address, dict) or set(address) != {'path', 'receipt', 'installation'}
+        if (not isinstance(address, dict) or set(address) != {'path', 'receipt'}
                 or address['receipt'] != receipt or not isinstance(address['path'], str)
-                or not Path(address['path']).is_absolute() or not isinstance(installation, dict)
-                or set(installation) != {'digest', 'identity'} or installation['digest'] != receipt['store_id']
-                or not isinstance(installation['identity'], str)):
+                or not Path(address['path']).is_absolute()):
             raise ProcessingError('Keyword index address is invalid')
 
         current = status['indexes']['keyword']

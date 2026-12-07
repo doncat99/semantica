@@ -217,9 +217,13 @@ class GraphSearchIndex:
                             if width != 1:
                                 expansion.append((n, folded, width))
                             folded += width
+                        page, y, x = location(active_ref, start)
+                        token_locator = dict(locator)
+                        if page != 2147483647:
+                            token_locator['page'] = page
                         db.execute('INSERT INTO positions VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
                             (source, active_ref, ordinal, scalar, intern(token.lower()), start, start+len(token),
-                             json.dumps(expansion), json.dumps(locator, ensure_ascii=False), *location(active_ref, start)))
+                             json.dumps(expansion), json.dumps(token_locator, ensure_ascii=False), page, y, x))
                         ordinal += 1
                     while True:
                         selection = reader.selection.model_copy(update={'field':'chunks', 'after':after,
@@ -269,17 +273,17 @@ class GraphSearchIndex:
             raise
 
     @classmethod
-    def open_native_positions(cls, index_path, *, project, generation, receipt, installation_identity):
-        """Admit a trusted installation using small metadata, without rehashing it."""
+    def open_native_positions(cls, index_path, *, project, generation, receipt):
+        """Admit published bytes; no persisted machine-state credentials."""
         path = Path(index_path)
-        if tuple(installation_identity) != _file_identity(path):
-            raise ValueError('native position installation identity changed')
         if (set(receipt) != {'kind','store_id','recipe_digest'}
                 or receipt['kind'] != 'native-scalar-positions'
                 or not re.fullmatch(r'sha256:[0-9a-f]{64}', receipt['store_id'])):
             raise ValueError('native position receipt identity is invalid')
         if receipt['recipe_digest'] != cls.native_positions_recipe_digest():
             raise ValueError('native position recipe is stale; rebuild the derived index')
+        from ..semantic_document_reader import admit_content
+        admit_content(path, receipt['store_id'])
         db = sqlite3.connect(path.resolve().as_uri() + '?mode=ro&immutable=1', uri=True)
         try:
             db.execute('PRAGMA cache_size=-2048')
@@ -290,7 +294,8 @@ class GraphSearchIndex:
             if not {'page', 'y', 'x'} <= columns:
                 raise ValueError('native position schema is stale; rebuild the derived index')
             owner = cls()
-            owner._native_db, owner._native_path, owner._native_identity = db, path, tuple(installation_identity)
+            owner._native_db, owner._native_path = db, path
+            owner._native_store_id = receipt['store_id']
             db.create_function('original_position', 3, _original_position)
             return owner
         except BaseException:
@@ -313,9 +318,14 @@ class GraphSearchIndex:
             raise ValueError('native keyword continuation is invalid')
         if navigation not in {'next','previous','next_source','previous_source','next_page','previous_page'}:
             raise ValueError('native keyword navigation is invalid')
-        if _file_identity(self._native_path) != self._native_identity:
-            raise ValueError('native position installation identity changed')
+        from ..semantic_document_reader import admit_content
+        verified_identity = admit_content(self._native_path, self._native_store_id)
+        operation_identity = _file_identity(self._native_path)
+        if ':'.join(map(str, operation_identity)) != verified_identity:
+            raise ValueError('native position index changed while opening query')
         if source_ids == []:
+            if _file_identity(self._native_path) != operation_identity:
+                raise ValueError('native position index changed during query')
             return {'items':[], 'total':0, 'nextCursor':None, 'previousCursor':None, 'startOffset':0}
         deadline = time.monotonic() + 3
         def check():
@@ -359,7 +369,7 @@ class GraphSearchIndex:
                     row = db.execute('SELECT page FROM positions WHERE source=? AND ref=? AND ordinal=?', after[:3]).fetchone()
                     if row is None or row[0] == 2147483647:
                         raise ValueError('native keyword position has no page navigation address')
-                    cursor_sql, cursor_params = (' AND p.source=? AND p.page'+comparison+'?', [after[0],row[0]])
+                    cursor_sql, cursor_params = (' AND p.source=? AND p.page<>2147483647 AND p.page'+comparison+'?', [after[0],row[0]])
                 else:
                     scalar_row = db.execute('SELECT page,scalar FROM positions WHERE source=? AND ref=? AND ordinal=?',after[:3]).fetchone()
                     if scalar_row is None:
@@ -405,6 +415,8 @@ class GraphSearchIndex:
                 if error is None:
                     raise
                 logging.getLogger(__name__).warning('Native keyword scratch cleanup failed', exc_info=True)
+            if error is None and _file_identity(self._native_path) != operation_identity:
+                raise ValueError('native position index changed during query')
 
     def __init__(
         self,

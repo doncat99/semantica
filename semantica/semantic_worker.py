@@ -366,12 +366,9 @@ def _activate_publication(request):
     keyword = indexes["keyword"]
     semantic = indexes["semantic"]
     try:
-        keyword_identity = tuple(map(int, keyword["installation"]["identity"].split(":")))
-        if len(keyword_identity) != 5:
-            raise ValueError("invalid keyword installation identity")
         lexical = GraphSearchIndex.open_native_positions(keyword["path"],
             project=request.project_id, generation=request.generation,
-            receipt=keyword["receipt"], installation_identity=keyword_identity)
+            receipt=keyword["receipt"])
         lexical.close_native_positions()
         space = semantic["space"]
         vectors = SQLiteVecStore.open_embedding_space(semantic["path"],

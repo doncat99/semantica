@@ -13,11 +13,6 @@ from .semantic_artifact_schema import DigestModel, StrictModel, DocumentLocator,
 QUERY_PROTOCOL = "semantica.semantic-query.v1"
 
 
-class QueryInstallation(DigestModel):
-    digest: str
-    identity: str = Field(pattern=r'^\d+:\d+:\d+:\d+:\d+$', max_length=256)
-
-
 class NativeStoreLocation(StrictModel):
     """Worker-only location and exact native publication fence."""
     path: str = Field(min_length=1, max_length=4096)
@@ -40,7 +35,6 @@ class QueryArtifactRef(DigestModel):
     digest: str
     kind: Literal["document-representation", "document-reader-index"]
     media_type: str = Field(alias="mediaType")
-    installation: Optional[QueryInstallation] = None
 
     @field_validator("path", mode="after")
     @classmethod
@@ -78,12 +72,11 @@ class NativeIndexReceipt(StrictModel):
 class NativeKeywordIndex(StrictModel):
     path: str = Field(min_length=1, max_length=4096)
     receipt: NativeIndexReceipt
-    installation: QueryInstallation
 
     @model_validator(mode='after')
     def validate_index(self):
         if (not isabs(self.path) or self.receipt.kind != 'native-scalar-positions'
-                or self.receipt.space_id is not None or self.installation.digest != self.receipt.store_id):
+                or self.receipt.space_id is not None):
             raise ValueError('native keyword installation differs from its receipt')
         return self
 
@@ -558,11 +551,9 @@ class DocumentReaderRequest(StrictModel):
     selection: DocumentReaderSelection
 
     @model_validator(mode='after')
-    def validate_installations(self):
+    def validate_artifact_kinds(self):
         if self.artifact.kind != 'document-representation' or self.reader_index.kind != 'document-reader-index':
             raise ValueError('document reader requires canonical source and reader index')
-        if any(ref.installation is None or ref.installation.digest != ref.digest for ref in (self.artifact, self.reader_index)):
-            raise ValueError('document reader requires verified installations')
         return self
 
 
