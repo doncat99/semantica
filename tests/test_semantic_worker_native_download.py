@@ -63,6 +63,37 @@ def test_headless_macos_python_enables_loadable_sqlite_extensions(tmp_path):
     assert "--enable-loadable-sqlite-extensions" in configure
 
 
+def test_cached_macos_python_requires_matching_source_receipt_and_sqlite_features(tmp_path, monkeypatch):
+    import json
+
+    output = tmp_path / "native-inputs"
+    python = output / "python/bin/python3"
+    python.parent.mkdir(parents=True)
+    python.touch()
+    lock = {
+        "pythonSourceUrl": "https://example.invalid/cpython.tar.gz",
+        "pythonSourceSha256": "a" * 64,
+        "pythonSourceRevision": "b" * 40,
+        "sqliteSourceUrl": "https://example.invalid/sqlite.tar.gz",
+        "sqliteSourceSha256": "c" * 64,
+        "sqliteSourceRevision": "sqlite-autoconf-3540100",
+    }
+    receipt = {
+        "kind": "cpython-source-headless", "version": "3.12.11",
+        "sourceUrl": lock["pythonSourceUrl"], "sourceSha256": lock["pythonSourceSha256"],
+        "sourceRevision": lock["pythonSourceRevision"], "sqliteSourceUrl": lock["sqliteSourceUrl"],
+        "sqliteSourceSha256": lock["sqliteSourceSha256"],
+        "sqliteSourceRevision": lock["sqliteSourceRevision"],
+    }
+    (output / "python-release.json").write_text(json.dumps(receipt))
+    monkeypatch.setattr(MODULE.subprocess, "run", lambda *_args, **_kwargs: type("Result", (), {"returncode": 0})())
+
+    assert MODULE.cached_headless_macos_python_is_valid(lock, output)
+    receipt["sourceSha256"] = "d" * 64
+    (output / "python-release.json").write_text(json.dumps(receipt))
+    assert not MODULE.cached_headless_macos_python_is_valid(lock, output)
+
+
 def test_loadable_sqlite_build_is_digest_locked_and_exports_extension_api(tmp_path, monkeypatch):
     commands = []
     environments = []

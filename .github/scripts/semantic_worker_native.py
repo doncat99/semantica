@@ -151,12 +151,54 @@ def build_headless_macos_python(platform_lock, output):
     }, indent=2) + "\n")
 
 
+def cached_headless_macos_python_is_valid(platform_lock, output):
+    receipt_path = output / "python-release.json"
+    python = output / "python/bin/python3"
+    if not receipt_path.is_file() or not python.is_file():
+        return False
+    try:
+        receipt = json.loads(receipt_path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return False
+    expected = {
+        "kind": "cpython-source-headless",
+        "version": "3.12.11",
+        "sourceUrl": platform_lock["pythonSourceUrl"],
+        "sourceSha256": platform_lock["pythonSourceSha256"],
+        "sourceRevision": platform_lock["pythonSourceRevision"],
+        "sqliteSourceUrl": platform_lock["sqliteSourceUrl"],
+        "sqliteSourceSha256": platform_lock["sqliteSourceSha256"],
+        "sqliteSourceRevision": platform_lock["sqliteSourceRevision"],
+    }
+    if not isinstance(receipt, dict) or any(receipt.get(key) != value for key, value in expected.items()):
+        return False
+    if any((output / "python" / relative).exists() for relative in (
+            "lib/python3.12/tkinter", "lib/tk8.6", "lib/tcl8.6")):
+        return False
+    try:
+        probe = subprocess.run(
+            [str(python), "-I", "-B", "-c", "import sqlite3; c=sqlite3.connect(':memory:'); "
+             "c.enable_load_extension(True); "
+             "c.execute('CREATE VIRTUAL TABLE t USING rtree_i32(id,min,max)')"],
+            capture_output=True, text=True)
+    except OSError:
+        return False
+    return probe.returncode == 0
+
+
 def prepare(target, output, *, include_office=False):
     lock = json.loads(Path(".github/requirements/semantic-worker-native.json").read_text())
     platform = lock["platforms"][target]
     output.mkdir(parents=True, exist_ok=True)
     if target == "darwin-arm64":
-        build_headless_macos_python(platform, output)
+        if cached_headless_macos_python_is_valid(platform, output):
+            print("Reusing qualified macOS Python runtime", flush=True)
+        else:
+            python_root = output / "python"
+            if python_root.exists():
+                shutil.rmtree(python_root)
+            (output / "python-release.json").unlink(missing_ok=True)
+            build_headless_macos_python(platform, output)
     else:
         download(platform["pythonUrl"], output / "python.tar.gz", platform["pythonSha256"])
         with tarfile.open(output / "python.tar.gz") as archive:
