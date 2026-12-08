@@ -19,13 +19,13 @@ import time
 from .utils.exceptions import ProcessingError
 
 
-def verify_native_installation(request, *, cancelled=lambda: False, progress=lambda counts: None):
+def verify_native_installation(request, *, cancelled=lambda: False, progress=lambda counts: None, enforce_deadline=True):
     """Traverse native receipts incrementally; never build an aggregate graph.
 
-    Input and output are <=64KiB. SQLite page cache is 2MiB, hash reads 256KiB,
+    Request and final result are <=64KiB. SQLite page cache is 2MiB, hash reads 256KiB,
     RDF pages <=128 rows and existing typed receipt budgets remain enforced.
-    The caller must also impose a subprocess deadline: Oxigraph's native query
-    engine does not offer a cooperative interrupt inside one query call.
+    Oxigraph queries can be interrupted by terminating the subprocess. Offline
+    profile migration disables elapsed-time limits and retains cancellation.
     """
     from .triplet_store.oxigraph_store import OxigraphStore
     from .triplet_store.publication_records import PublicationRecords, P, F, RDF_TYPE
@@ -37,14 +37,16 @@ def verify_native_installation(request, *, cancelled=lambda: False, progress=lam
             or len(json.dumps(request).encode()) > 65536):
         raise ProcessingError('Invalid native maintenance request')
     seconds = request.get('deadlineSeconds', 600)
-    if type(seconds) is not int or not 1 <= seconds <= 600:
+    if enforce_deadline and (type(seconds) is not int or not 1 <= seconds <= 600):
         raise ProcessingError('Native maintenance deadline must be 1..600 seconds')
-    deadline = time.monotonic() + seconds
+    if not enforce_deadline and 'deadlineSeconds' in request:
+        raise ProcessingError('Unbounded verification must not declare a deadline')
+    deadline = time.monotonic() + seconds if enforce_deadline else None
     counts = dict(sources=0, operations=0, acceptedOperations=0, nativeFields=0,
         canonicalRecords=0, records=0, vectors=0, embeddingOperations=0, associations=0)
 
     def check():
-        if cancelled() or time.monotonic() >= deadline:
+        if cancelled() or (deadline is not None and time.monotonic() >= deadline):
             raise ProcessingError('Native maintenance cancelled or deadline exceeded')
 
     def path(value, directory=False):
@@ -78,12 +80,15 @@ def verify_native_installation(request, *, cancelled=lambda: False, progress=lam
         generation = reference['generation']
         # Pending builds can contain accepted paid work not yet referenced by
         # publication membership. Verify those canonical owner operations too.
+        progress(dict(phase='native-fields', completed=0, total=None, counts=dict(counts)))
         for graph in (publication.facts, publication.graph):
             for quad in owner.store.quads_for_pattern(None,None,None,graph):
                 check()
                 if len(str(quad).encode()) > 262144:
                     raise ProcessingError('Native stored field exceeds verification budget')
                 counts['nativeFields'] += 1
+                if counts['nativeFields'] % 4096 == 0:
+                    progress(dict(phase='native-fields', completed=counts['nativeFields'], total=None, counts=dict(counts)))
         operation_after = ''
         while True:
             check()
@@ -110,7 +115,7 @@ def verify_native_installation(request, *, cancelled=lambda: False, progress=lam
                 publication.verify_operation(operation.value,source).audit()
                 counts['acceptedOperations'] += 1
             operation_after = operations[-1]['operation'].value
-            progress(dict(counts))
+            progress(dict(phase='accepted-operations', completed=counts['acceptedOperations'], total=None, counts=dict(counts)))
         # Stream each source and its operation references. Operation receipts
         # validate typed facts, native grounding and paid-result digests.
         after = ''
@@ -143,7 +148,7 @@ def verify_native_installation(request, *, cancelled=lambda: False, progress=lam
                     raise ProcessingError('Native publication source operation count differs')
                 counts['sources'] += 1
             after = batch[-1]['source'].value
-            progress(dict(counts))
+            progress(dict(phase='published-sources', completed=counts['sources'], total=reference['source_count'], counts=dict(counts)))
         if reference['state'] == 'ready':
             if counts['sources'] != reference['source_count']:
                 raise ProcessingError('Native publication source count differs')
@@ -154,7 +159,9 @@ def verify_native_installation(request, *, cancelled=lambda: False, progress=lam
                     page = publication.page(generation, after=cursor, canonical=canonical)
                     counts['canonicalRecords' if canonical else 'records'] += len(page['records'])
                     cursor = page['next_cursor']
-                    progress(dict(counts))
+                    progress(dict(phase='canonical-records' if canonical else 'published-records',
+                        completed=counts['canonicalRecords' if canonical else 'records'],
+                        total=reference['canonical_count'] if canonical else None, counts=dict(counts)))
                     if cursor is None:
                         break
             if counts['canonicalRecords'] != reference['canonical_count']:
@@ -168,14 +175,20 @@ def verify_native_installation(request, *, cancelled=lambda: False, progress=lam
             keyword_path = path(keyword['path'])
             before = _file_identity(keyword_path)
             digest = hashlib.sha256()
+            keyword_size = keyword_path.stat().st_size
+            keyword_bytes = 0
+            progress(dict(phase='keyword-index-digest', completed=0, total=keyword_size, counts=dict(counts)))
             with keyword_path.open('rb') as stream:
                 while block := stream.read(262144):
                     check()
                     digest.update(block)
+                    keyword_bytes += len(block)
+                    progress(dict(phase='keyword-index-digest', completed=keyword_bytes, total=keyword_size, counts=dict(counts)))
             if keyword['receipt']['store_id'] != 'sha256:' + digest.hexdigest() or _file_identity(keyword_path) != before:
                 raise ProcessingError('Native keyword carrier digest differs or changed during verification')
             keyword_owner = GraphSearchIndex.open_native_positions(keyword_path, project=reference['project'], generation=generation,
                 receipt=keyword['receipt'])
+            progress(dict(phase='keyword-index-integrity', completed=0, total=None, counts=dict(counts)))
             sqlite_integrity(keyword_owner._native_db)
             keyword_sources = 0
             for source, material, representation in keyword_owner._native_db.execute('SELECT source,material,representation FROM sources'):
@@ -186,7 +199,9 @@ def verify_native_installation(request, *, cancelled=lambda: False, progress=lam
                 keyword_sources += 1
             if keyword_sources != counts['sources'] or _file_identity(keyword_path) != before:
                 raise ProcessingError('Native keyword source coverage or installation changed')
-            vector_owner = _verify_vectors(path(semantic['path']), semantic, reference, publication, counts, check, sqlite_integrity)
+            progress(dict(phase='keyword-index-sources', completed=keyword_sources, total=reference['source_count'], counts=dict(counts)))
+            progress(dict(phase='semantic-index-integrity', completed=0, total=None, counts=dict(counts)))
+            vector_owner = _verify_vectors(path(semantic['path']), semantic, reference, publication, counts, check, sqlite_integrity, progress)
         else:
             if request.get('keyword') is not None or request.get('semantic') is not None or reference['indexes']:
                 raise ProcessingError('Non-ready publication cannot admit query indexes')
@@ -338,12 +353,12 @@ def rebuild_keyword_index(request, *, cancelled=lambda: False, progress=lambda c
             or not isinstance(request['readers'], list) or len(request['readers']) > 512):
         raise ProcessingError('Invalid keyword index rebuild request')
     seconds = request['deadlineSeconds']
-    if type(seconds) is not int or not 1 <= seconds <= 600:
-        raise ProcessingError('Keyword index rebuild deadline must be 1..600 seconds')
-    deadline = time.monotonic() + seconds
+    if seconds is not None and (type(seconds) is not int or not 1 <= seconds <= 600):
+        raise ProcessingError('Keyword index rebuild deadline must be null or 1..600 seconds')
+    deadline = None if seconds is None else time.monotonic() + seconds
 
     def check():
-        if cancelled() or time.monotonic() >= deadline:
+        if cancelled() or (deadline is not None and time.monotonic() >= deadline):
             raise ProcessingError('Keyword index rebuild cancelled or deadline exceeded')
 
     store_path = Path(request['semanticStorePath'])
@@ -456,7 +471,7 @@ def rebuild_keyword_index(request, *, cancelled=lambda: False, progress=lambda c
         owner.close()
 
 
-def _verify_vectors(path, semantic, reference, publication, counts, check, sqlite_integrity):
+def _verify_vectors(path, semantic, reference, publication, counts, check, sqlite_integrity, progress):
     from .vector_store.sqlite_vec_store import SQLiteVecStore
     from .vector_store import sqlite_vec_store as module
     dimensions, space = semantic['dimensions'], semantic['space']
@@ -477,6 +492,8 @@ def _verify_vectors(path, semantic, reference, publication, counts, check, sqlit
         digest, count = owner.native_publication_digest(conn,project,generation,check=check)
         if digest != receipt['store_id'] or count != row[1]:
             raise ProcessingError('Native vector publication reference digest differs')
+        operation_total = conn.execute('SELECT count(*) FROM embeddings_embedding_operations').fetchone()[0]
+        progress(dict(phase='embedding-operation-receipts', completed=0, total=operation_total, counts=dict(counts)))
         # Revalidate accepted vectors one vector (<=32KiB) at a time; no matrix.
         for identity, count, digest, encoded, receipt_digest, accepted in conn.execute(
                 'SELECT id,count,digest,receipt,receipt_digest,accepted_digest FROM embeddings_embedding_operations'):
@@ -494,6 +511,9 @@ def _verify_vectors(path, semantic, reference, publication, counts, check, sqlit
             if hasher.hexdigest() != digest:
                 raise ProcessingError('Native accepted embedding operation digest differs')
             counts['embeddingOperations'] += 1
+            progress(dict(phase='embedding-operation-receipts', completed=counts['embeddingOperations'], total=operation_total, counts=dict(counts)))
+        vector_total = row[1]
+        progress(dict(phase='embedding-ranges', completed=0, total=vector_total, counts=dict(counts)))
         for identity, source, material, representation, ranges in conn.execute(
                 'SELECT vector_id,source,material,representation,ranges FROM embeddings_native_ranges WHERE project=? AND generation=?', (project,generation)):
             check()
@@ -507,8 +527,11 @@ def _verify_vectors(path, semantic, reference, publication, counts, check, sqlit
             if not separator or not offset.isdecimal() or adopted is None or not 0 <= int(offset) < adopted[0]:
                 raise ProcessingError('Native vector reference lacks accepted operation')
             counts['vectors'] += 1
+            progress(dict(phase='embedding-ranges', completed=counts['vectors'], total=vector_total, counts=dict(counts)))
         if counts['vectors'] != row[1]:
             raise ProcessingError('Native vector publication count differs')
+        association_total = conn.execute('SELECT count(*) FROM embeddings_native_ranges_records WHERE project=? AND generation=?', (project,generation)).fetchone()[0]
+        progress(dict(phase='embedding-evidence-links', completed=0, total=association_total, counts=dict(counts)))
         for vector, record, evidence, source in conn.execute(
                 'SELECT vector_id,record_id,evidence_id,source FROM embeddings_native_ranges_records WHERE project=? AND generation=?', (project,generation)):
             check()
@@ -518,6 +541,7 @@ def _verify_vectors(path, semantic, reference, publication, counts, check, sqlit
             if len(records) != 2:
                 raise ProcessingError('Native vector association has missing native records')
             counts['associations'] += 1
+            progress(dict(phase='embedding-evidence-links', completed=counts['associations'], total=association_total, counts=dict(counts)))
         conn.set_progress_handler(None,0)
         return owner
     except BaseException:
@@ -559,7 +583,7 @@ def remove_filesystem_identity(request, *, execute=False, cancelled=lambda: Fals
     """Approved host revision maintenance, never an implicit query-time repair."""
     from .triplet_store.oxigraph_store import OxigraphStore
     from .triplet_store.publication_records import PublicationRecords
-    verified = verify_native_installation(request, cancelled=cancelled, progress=progress)
+    verified = verify_native_installation(request, cancelled=cancelled, progress=progress, enforce_deadline=False)
     if cancelled():
         raise ProcessingError('Native maintenance cancelled')
     owner = OxigraphStore(request['semanticStorePath'])
@@ -603,7 +627,23 @@ def main():
         raise ProcessingError('Native maintenance request exceeds 64KiB')
     request=json.loads(raw)
     if args.remove_filesystem_identity:
-        result = remove_filesystem_identity(request, execute=args.execute)
+        last_phase = None
+        last_percentage = None
+        last_emitted = 0.0
+
+        def emit_progress(value):
+            nonlocal last_phase, last_percentage, last_emitted
+            total = value['total']
+            percentage = value['completed'] * 100 // total if total else None
+            now = time.monotonic()
+            if (value['phase'] == last_phase and percentage == last_percentage
+                    and now - last_emitted < 1):
+                return
+            last_phase, last_percentage, last_emitted = value['phase'], percentage, now
+            print(json.dumps({'type': 'progress', **value}, separators=(',', ':')), flush=True)
+        result = remove_filesystem_identity(request, execute=args.execute, progress=emit_progress)
+        print(json.dumps({'type': 'result', **result}, separators=(',', ':')), flush=True)
+        return
     elif args.upgrade_saved_source:
         result = upgrade_saved_source(request)
     elif args.rebuild_reader_index:

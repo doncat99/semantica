@@ -163,13 +163,19 @@ def test_filesystem_identity_cleanup_is_explicit_lossless_and_idempotent(ready, 
 
 
 def test_ready_restart_relocation_cli_and_corrupt_keyword_rejection(ready, tmp_path):
-    original = verify_native_installation(ready)
+    events = []
+    original = verify_native_installation(ready, progress=events.append)
     assert original['counts']['sources'] == 1
     assert original['counts']['operations'] == 4
     assert original['counts']['canonicalRecords'] == 2
     assert original['counts']['vectors'] > 0
     assert original['counts']['associations'] > 0
     assert 'keywordInstallation' not in original
+    source_progress = [event for event in events if event['phase'] == 'published-sources']
+    assert source_progress[-1]['completed'] == 1
+    assert source_progress[-1]['total'] == 1
+    assert any(event['phase'] == 'native-fields' and event['total'] is None for event in events)
+    assert any(event['phase'] == 'keyword-index-integrity' and event['total'] is None for event in events)
     restored = copy.deepcopy(ready)
     for key in ('keyword','semantic'):
         destination = tmp_path/('restored-'+key+'.sqlite')
@@ -187,6 +193,37 @@ def test_ready_restart_relocation_cli_and_corrupt_keyword_rejection(ready, tmp_p
         db.execute("UPDATE metadata SET value='wrong' WHERE key='project'")
     with pytest.raises(ProcessingError,match='digest'):
         verify_native_installation(restored)
+
+
+def test_filesystem_identity_upgrade_does_not_accept_a_deadline(ready):
+    from semantica.native_maintenance import remove_filesystem_identity
+    with pytest.raises(ProcessingError, match='must not declare a deadline'):
+        remove_filesystem_identity({**ready, 'deadlineSeconds': 600})
+
+
+def test_filesystem_identity_upgrade_can_exceed_hours_and_still_cancel(ready, monkeypatch):
+    import semantica.native_maintenance as maintenance
+    elapsed = 0
+
+    def clock():
+        nonlocal elapsed
+        elapsed += 3600
+        return elapsed
+
+    monkeypatch.setattr(maintenance.time, 'monotonic', clock)
+    checks = 0
+
+    def cancelled():
+        nonlocal checks
+        checks += 1
+        clock()
+        return False
+
+    assert maintenance.remove_filesystem_identity(ready, cancelled=cancelled)['state'] == 'verified'
+    assert checks > 1
+    assert elapsed > 600
+    with pytest.raises(ProcessingError, match='cancelled'):
+        maintenance.remove_filesystem_identity(ready, cancelled=lambda: True)
 
 
 def test_rebuild_keyword_index_uses_saved_reader_and_recovers_native_receipt(tmp_path, monkeypatch):
@@ -269,6 +306,7 @@ def test_rebuild_keyword_index_uses_saved_reader_and_recovers_native_receipt(tmp
     assert state['addresses']['receipt'] == first['keyword']['receipt']
 
     request['publicationReference'] = first['publicationReference']
+    request['deadlineSeconds'] = None
     second = maintenance.rebuild_keyword_index(request)
     assert second == first
 
