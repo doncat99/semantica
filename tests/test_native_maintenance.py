@@ -174,7 +174,9 @@ def test_ready_restart_relocation_cli_and_corrupt_keyword_rejection(ready, tmp_p
     source_progress = [event for event in events if event['phase'] == 'published-sources']
     assert source_progress[-1]['completed'] == 1
     assert source_progress[-1]['total'] == 1
-    assert any(event['phase'] == 'native-fields' and event['total'] is None for event in events)
+    for phase, key in [('native-fields', 'nativeFields'), ('accepted-operations', 'acceptedOperations'), ('published-records', 'records')]:
+        measured = [event for event in events if event['phase'] == phase]
+        assert measured[-1]['completed'] == measured[-1]['total'] == original['counts'][key]
     assert any(event['phase'] == 'keyword-index-integrity' and event['total'] is None for event in events)
     restored = copy.deepcopy(ready)
     for key in ('keyword','semantic'):
@@ -569,5 +571,26 @@ def test_validation_page_preserves_record_byte_and_source_bounds(ready):
         with pytest.raises(ProcessingError, match='outside current publication'):
             publication.validate_records(ready['generation'],
                 [page['records'][0]['id']], source_ids=['different-source'])
+    finally:
+        owner.close()
+
+
+def test_canonical_validation_streams_members_beyond_response_budget(ready):
+    from semantica.triplet_store.publication_records import PublicationRecords, P
+    owner = OxigraphStore(ready['semanticStorePath'])
+    try:
+        publication = PublicationRecords(owner, ready['project'])
+        record = publication.page(ready['generation'], canonical=True, limit=1)['records'][0]
+        node = publication.iri(record['id'])
+        graph = publication.record_graph(node)
+        for index in range(3000):
+            member = publication.ox.Literal(f'member-{index}-' + 'x' * 100)
+            owner.store.add(publication.ox.Quad(node, publication.ox.NamedNode(P + 'member'), member, graph))
+        owner.flush()
+        with pytest.raises(ProcessingError, match='byte budget'):
+            publication.page(ready['generation'], canonical=True, limit=1)
+        page = publication.page(ready['generation'], canonical=True, limit=1, validate_only=True)
+        assert page['count'] == 1
+        assert 'records' not in page
     finally:
         owner.close()

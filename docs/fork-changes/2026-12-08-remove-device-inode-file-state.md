@@ -51,3 +51,25 @@ No-case rationale applies to the internal state representation change. Existing
 reader restart/reuse, tampering rejection, native keyword navigation, graph
 refresh and native maintenance owners supply regression evidence. Windows
 relocated native acceptance remains the release gate for the observed failure.
+
+## Follow-up from packaged profile acceptance
+
+The published 9990e43e artifact passed three-platform relocated worker acceptance,
+but the existing profile failed during canonical publication validation with
+`Canonical read exceeds byte budget`. Native maintenance called the display
+projection that accumulates a page of complete canonical memberships. Large
+valid memberships therefore exceeded a response budget during offline validation.
+
+The existing PublicationRecords.page validate_only path now covers canonical
+records too. It traverses members and selectors without retaining their aggregate
+response, preserves per-field byte limits, required fields, cancellation and the
+publication fence. Normal response projection keeps its existing byte limit.
+Maintenance uses that path and reports exact native-field, accepted-operation
+and published-record totals from scoped aggregate queries. Counting has an
+explicit progress phase. Existing source and canonical totals remain receipt-bound.
+These queries add counting work, whose large-profile cost needs measurement.
+No persisted data format or revision changes are introduced.
+
+A red regression reproduces a canonical membership exceeding 256 KiB and proves
+streamed validation succeeds while normal reads retain their response budget.
+Maintenance, publication and canonical regression suites passed 115 tests.

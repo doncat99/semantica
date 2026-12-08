@@ -1847,7 +1847,7 @@ class PublicationRecords:
         return {key: rows[0][key].value for key in ('source', 'material', 'representation')}
 
     @_stage('identity')
-    def _canonical_references(self, node, max_bytes=MAX_BYTES):
+    def _canonical_references(self, node, max_bytes=MAX_BYTES, *, validate_only=False):
         """Collect this complete canonical item under its response byte budget.
 
         Membership may span many staging pages. Indexed reads stop before
@@ -1858,14 +1858,17 @@ class PublicationRecords:
         graph = self.record_graph(node)
         for quad in self.owner.store.quads_for_pattern(node, self.ox.NamedNode(P+'member'), None, graph):
             check_query_cancellation()
-            size += len(json.dumps(quad.object.value).encode()) + 2
+            item_size = len(json.dumps(quad.object.value).encode()) + 2
+            size = item_size if validate_only else size + item_size
             if size > max_bytes:
                 raise ProcessingError('Canonical read exceeds byte budget')
-            members.append(quad.object.value)
-        return sorted(members), self._canonical_selectors(node, max_bytes-size)
+            if not validate_only:
+                members.append(quad.object.value)
+        return sorted(members), self._canonical_selectors(node,
+            max_bytes if validate_only else max_bytes-size, validate_only=validate_only)
 
     @_stage('identity')
-    def _canonical_selectors(self, node, max_bytes=MAX_BYTES):
+    def _canonical_selectors(self, node, max_bytes=MAX_BYTES, *, validate_only=False):
         """Read field decisions only; support membership has its own paged API."""
         from ..semantic_worker_context import check_query_cancellation
         size, selectors = 0, []
@@ -1873,10 +1876,13 @@ class PublicationRecords:
         for quad in self.owner.store.quads_for_pattern(node, self.ox.NamedNode(P+'selector'), None, graph):
             check_query_cancellation()
             item = dict(field=self.one(quad.object,'field'), record=self.one(quad.object,'record'))
-            size += len(json.dumps(item).encode()) + 2
+            item_size = len(json.dumps(item).encode()) + 2
+            size = item_size if validate_only else size + item_size
             if size > max_bytes:
                 raise ProcessingError('Canonical read exceeds byte budget')
-            selectors.append((int(self.one(quad.object,'position')), item))
+            position = int(self.one(quad.object,'position'))
+            if not validate_only:
+                selectors.append((position, item))
         return [item for _,item in sorted(selectors,key=lambda value:value[0])]
 
     def _selected_scene_fields(self, generation, representative, selectors, source_ids):
@@ -2725,7 +2731,13 @@ class PublicationRecords:
         rows, stream = self.query_window(generation, scope, after, query, limit, streaming=streaming)
         ids = [row['record'].value for row in rows]
         selected = ids[:limit]
-        if canonical:
+        if canonical and validate_only:
+            for identity in selected:
+                node = self.iri(identity)
+                self.one(node, "representative")
+                self._canonical_references(node, max_bytes, validate_only=True)
+            count = len(selected)
+        elif canonical:
             records = []
             for identity in selected:
                 node = self.iri(identity)
@@ -2743,6 +2755,6 @@ class PublicationRecords:
         self.fence(generation)
         next_cursor = selected[-1] if len(ids) > limit else None
         self.retain_window(generation, scope, next_cursor, rows, len(selected), stream, streaming=streaming)
-        if validate_only and not canonical:
+        if validate_only:
             return dict(count=count, next_cursor=next_cursor)
         return dict(records=records, next_cursor=next_cursor)

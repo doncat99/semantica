@@ -83,7 +83,12 @@ def verify_native_installation(request, *, cancelled=lambda: False, progress=lam
         generation = reference['generation']
         # Pending builds can contain accepted paid work not yet referenced by
         # publication membership. Verify those canonical owner operations too.
-        progress(dict(phase='native-fields', completed=0, total=None, counts=dict(counts)))
+        progress(dict(phase='counting-native-fields', completed=0, total=None, counts=dict(counts)))
+        native_total = sum(int(next(iter(owner.store.query(
+            f'SELECT (COUNT(*) AS ?count) WHERE {{ GRAPH {graph} {{ ?s ?p ?o }} }}')))['count'].value)
+            for graph in (publication.facts, publication.graph))
+        check()
+        progress(dict(phase='native-fields', completed=0, total=native_total, counts=dict(counts)))
         for graph in (publication.facts, publication.graph):
             for quad in owner.store.quads_for_pattern(None,None,None,graph):
                 check()
@@ -91,7 +96,14 @@ def verify_native_installation(request, *, cancelled=lambda: False, progress=lam
                     raise ProcessingError('Native stored field exceeds verification budget')
                 counts['nativeFields'] += 1
                 if counts['nativeFields'] % 4096 == 0:
-                    progress(dict(phase='native-fields', completed=counts['nativeFields'], total=None, counts=dict(counts)))
+                    progress(dict(phase='native-fields', completed=counts['nativeFields'], total=native_total, counts=dict(counts)))
+        progress(dict(phase='native-fields', completed=counts['nativeFields'], total=native_total, counts=dict(counts)))
+        progress(dict(phase='counting-accepted-operations', completed=0, total=None, counts=dict(counts)))
+        operation_total = int(next(iter(owner.store.query(f'''SELECT (COUNT(DISTINCT ?operation) AS ?count) WHERE {{ GRAPH {publication.facts} {{
+            {{ ?operation <{F}operationIdentity> ?identity }} UNION
+            {{ ?operation <{RDF_TYPE}> <{F}ExtractionOperation> }} }} }}''')))['count'].value)
+        check()
+        progress(dict(phase='accepted-operations', completed=0, total=operation_total, counts=dict(counts)))
         operation_after = ''
         while True:
             check()
@@ -121,7 +133,7 @@ def verify_native_installation(request, *, cancelled=lambda: False, progress=lam
             publication.verify_operations([row['operation'].value for row in operations], bindings, audit=True)
             check()
             operation_after = operations[-1]['operation'].value
-            progress(dict(phase='accepted-operations', completed=counts['acceptedOperations'], total=None, counts=dict(counts)))
+            progress(dict(phase='accepted-operations', completed=counts['acceptedOperations'], total=operation_total, counts=dict(counts)))
         # Stream each source and its operation references. Operation receipts
         # validate typed facts, native grounding and paid-result digests.
         after = ''
@@ -166,6 +178,11 @@ def verify_native_installation(request, *, cancelled=lambda: False, progress=lam
             after = batch[-1]['source'].value
             progress(dict(phase='published-sources', completed=counts['sources'], total=reference['source_count'], counts=dict(counts)))
         if reference['state'] == 'ready':
+            progress(dict(phase='counting-published-records', completed=0, total=None, counts=dict(counts)))
+            record_total = int(next(iter(owner.store.query(f'''SELECT (COUNT(DISTINCT ?record) AS ?count) WHERE {{
+                GRAPH {publication.graph} {{ {publication.head} <{P}source> ?source . ?source <{P}operation> ?operation }}
+                GRAPH {publication.facts} {{ ?operation <{F}ownedRecord> ?record }} }}''')))['count'].value)
+            check()
             if counts['sources'] != reference['source_count']:
                 raise ProcessingError('Native publication source count differs')
             for canonical in (False, True):
@@ -173,12 +190,12 @@ def verify_native_installation(request, *, cancelled=lambda: False, progress=lam
                 while True:
                     check()
                     page = publication.page(generation, after=cursor, canonical=canonical,
-                        streaming=True, validate_only=not canonical)
-                    counts['canonicalRecords' if canonical else 'records'] += len(page['records']) if canonical else page['count']
+                        streaming=True, validate_only=True)
+                    counts['canonicalRecords' if canonical else 'records'] += page['count']
                     cursor = page['next_cursor']
                     progress(dict(phase='canonical-records' if canonical else 'published-records',
                         completed=counts['canonicalRecords' if canonical else 'records'],
-                        total=reference['canonical_count'] if canonical else None, counts=dict(counts)))
+                        total=reference['canonical_count'] if canonical else record_total, counts=dict(counts)))
                     if cursor is None:
                         break
             if counts['canonicalRecords'] != reference['canonical_count']:
