@@ -43,7 +43,7 @@ _CURATED_ALIAS_KEYS = (
 
 def _file_identity(path: Path):
     stat = path.stat()
-    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+    return (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
 def _original_position(start, expansions, position, end=False):
     delta = 0
     for char_index, folded_start, width in json.loads(expansions):

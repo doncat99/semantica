@@ -280,7 +280,7 @@ def test_rebuild_keyword_index_uses_saved_reader_and_recovers_native_receipt(tmp
     monkeypatch.setattr('semantica.triplet_store.publication_records.PublicationRecords', Publication)
     monkeypatch.setattr('semantica.explorer.search_index.GraphSearchIndex', SearchIndex)
     monkeypatch.setattr('semantica.explorer.search_index._file_identity',
-        lambda path: (Path(path).stat().st_dev, Path(path).stat().st_ino, Path(path).stat().st_size,
+        lambda path: (Path(path).stat().st_size,
             Path(path).stat().st_mtime_ns, Path(path).stat().st_ctime_ns))
 
     class Reader:

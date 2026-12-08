@@ -9,8 +9,6 @@ from typing import Any, NamedTuple, Optional
 
 
 class _FileRevision(NamedTuple):
-    device: int
-    inode: int
     size: int
     modified_ns: int
     changed_ns: int
@@ -35,8 +33,6 @@ class _PersistedGraphCache:
         if not stat.S_ISREG(source.st_mode):
             raise OSError("The configured graph source is not a regular file.")
         return _FileRevision(
-            source.st_dev,
-            source.st_ino,
             source.st_size,
             source.st_mtime_ns,
             source.st_ctime_ns,

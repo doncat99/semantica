@@ -426,3 +426,73 @@ def test_native_pdf_pages_keep_text_without_fabricating_layout_and_have_exact_su
     with sqlite3.connect(path.with_suffix('.reader.sqlite')) as db:
         plan=' '.join(str(row) for row in db.execute("EXPLAIN QUERY PLAN SELECT descriptor FROM items WHERE field='pages' AND page=1 AND json_extract(descriptor,'$.pagePart')>0 ORDER BY json_extract(descriptor,'$.pagePart') LIMIT 1"))
     assert 'items_page_part' in plan and 'SCAN' not in plan
+
+
+def test_windows_handle_change_time_can_differ_from_path_creation_time(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from semantica import semantic_document_reader as reader
+    path = tmp_path / 'windows-reader.json'
+    digests = write_reader_artifact(path, payload({'format': 'text', 'text': 'saved evidence'}))
+    original = os.fstat
+
+    def windows_handle_stat(fd):
+        value = original(fd)
+        return SimpleNamespace(st_size=value.st_size, st_mtime_ns=value.st_mtime_ns,
+            st_ctime_ns=value.st_ctime_ns + 1000000000)
+
+    monkeypatch.setattr(reader.os, 'fstat', windows_handle_stat)
+    assert reader.read_source_header(request(path, digests))['header']['materialRevision'] == 'material:m'
+    reader._verified_content.clear()
+    reader.admit_content(path, digests[0])
+
+
+def test_content_admission_rejects_handle_changes_during_read(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from semantica import semantic_document_reader as reader
+    path = tmp_path / 'changing-reader.json'
+    digests = write_reader_artifact(path, payload({'format': 'text', 'text': 'saved evidence'}))
+    original = os.fstat
+    calls = 0
+
+    def changing_handle_stat(fd):
+        nonlocal calls
+        calls += 1
+        value = original(fd)
+        return SimpleNamespace(st_size=value.st_size, st_mtime_ns=value.st_mtime_ns,
+            st_ctime_ns=value.st_ctime_ns + calls)
+
+    monkeypatch.setattr(reader.os, 'fstat', changing_handle_stat)
+    reader._verified_content.clear()
+    with pytest.raises(ValueError, match='changed during verification'):
+        reader.admit_content(path, digests[0])
+
+
+def test_reader_rejects_handle_changes_during_read(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from semantica import semantic_document_reader as reader
+    path = tmp_path / 'changing-header.json'
+    digests = write_reader_artifact(path, payload({'format': 'text', 'text': 'saved evidence'}))
+    original = os.fstat
+    calls = 0
+
+    def changing_handle_stat(fd):
+        nonlocal calls
+        calls += 1
+        value = original(fd)
+        return SimpleNamespace(st_size=value.st_size, st_mtime_ns=value.st_mtime_ns,
+            st_ctime_ns=value.st_ctime_ns + calls)
+
+    monkeypatch.setattr(reader.os, 'fstat', changing_handle_stat)
+    with pytest.raises(ValueError, match='changed during reading'):
+        reader.read_source_header(request(path, digests))
+
+
+def test_file_state_owners_only_require_size_and_times(monkeypatch):
+    import stat
+    from types import SimpleNamespace
+    from semantica.context import _graph_cache
+    from semantica.explorer.search_index import _file_identity
+    value = SimpleNamespace(st_mode=stat.S_IFREG, st_size=512, st_mtime_ns=10, st_ctime_ns=20)
+    assert _file_identity(SimpleNamespace(stat=lambda: value)) == (512, 10, 20)
+    monkeypatch.setattr(_graph_cache, 'os', SimpleNamespace(stat=lambda path: value))
+    assert tuple(_graph_cache._PersistedGraphCache._revision('graph.json')) == (512, 10, 20)

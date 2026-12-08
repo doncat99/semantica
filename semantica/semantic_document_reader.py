@@ -34,7 +34,7 @@ def _identity(path):
 
 
 def _stat_identity(stat):
-    return ':'.join(map(str, (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)))
+    return ':'.join(map(str, (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)))
 
 
 _verified_content = OrderedDict()
@@ -43,7 +43,8 @@ _verified_content = OrderedDict()
 def admit_content(path, digest, *, deadline_seconds=30, check=check_query_cancellation, progress=None):
     """Stream digest admission; stat only invalidates a bounded process cache."""
     path = Path(path)
-    identity = _identity(path)
+    path_stat = path.stat()
+    identity = _stat_identity(path_stat)
     key = (str(path.resolve()), digest)
     if _verified_content.get(key) == identity:
         _verified_content.move_to_end(key)
@@ -56,7 +57,9 @@ def admit_content(path, digest, *, deadline_seconds=30, check=check_query_cancel
         opened_stat = os.fstat(stream.fileno())
         opened_identity_size = opened_stat.st_size
         opened_identity = _stat_identity(opened_stat)
-        if opened_identity != identity:
+        # Windows stat ctime is creation time, while fstat ctime is change time.
+        if ((opened_stat.st_size, opened_stat.st_mtime_ns)
+                != (path_stat.st_size, path_stat.st_mtime_ns) or _identity(path) != identity):
             raise ValueError('content changed while opening')
         while block := stream.read(262144):
             check()
@@ -67,7 +70,7 @@ def admit_content(path, digest, *, deadline_seconds=30, check=check_query_cancel
             if progress is not None:
                 progress(completed, opened_identity_size)
         after_identity = _stat_identity(os.fstat(stream.fileno()))
-        if after_identity != identity or _identity(path) != identity:
+        if after_identity != opened_identity or _identity(path) != identity:
             raise ValueError('content changed during verification')
     if actual.hexdigest() != digest.removeprefix('sha256:'):
         raise ValueError('content digest differs from the published receipt')
@@ -789,13 +792,16 @@ def _read_installed_document_reader(request, *, source_range=None, header_only=F
     # Header and bounded range reads must remain demand-driven, including in a
     # cold worker process.  The snapshot is only an operation-local replacement
     # guard and never a durable validity credential.
-    admitted = {path: _identity(path)
-        for path in (source, index)}
+    source_stat = source.stat()
+    admitted = {source: _stat_identity(source_stat), index: _identity(index)}
     selection = request.selection
     physical_limit = min(selection.max_bytes, PHYSICAL_READ_LIMIT)
     read_bytes, transport_bytes, items, last = 0, 0, [], selection.after
     with closing(sqlite3.connect(index.resolve().as_uri() + '?mode=ro&immutable=1', uri=True)) as db, source.open('rb') as stream:
-        if _stat_identity(os.fstat(stream.fileno())) != admitted[source]:
+        opened_stat = os.fstat(stream.fileno())
+        opened_identity = _stat_identity(opened_stat)
+        if ((opened_stat.st_size, opened_stat.st_mtime_ns)
+                != (source_stat.st_size, source_stat.st_mtime_ns)):
             raise ValueError('document reader source changed while opening')
         if any(_identity(path) != identity for path, identity in admitted.items()):
             raise ValueError('document reader installation changed while opening')
@@ -827,31 +833,36 @@ def _read_installed_document_reader(request, *, source_range=None, header_only=F
         if window_map_query is not None:
             result = _read_source_window_ranges(db, selection, *window_map_query, check)
             for path, ref in ((source, request.artifact), (index, request.reader_index)):
-                if admitted[path] != _identity(path):
+                if (admitted[path] != _identity(path)
+                    or _stat_identity(os.fstat(stream.fileno())) != opened_identity):
                     raise ValueError('document reader installation changed during reading')
             return {'header': header, **result}
         if source_map_query is not None:
             result = _read_source_native_ranges(db, selection, *source_map_query, check)
             for path, ref in ((source, request.artifact), (index, request.reader_index)):
-                if admitted[path] != _identity(path):
+                if (admitted[path] != _identity(path)
+                    or _stat_identity(os.fstat(stream.fileno())) != opened_identity):
                     raise ValueError('document reader installation changed during reading')
             return {'header': header, **result}
         if location_query is not None:
             result = _read_source_locations(db, stream, selection, location_query, check)
             for path, ref in ((source, request.artifact), (index, request.reader_index)):
-                if admitted[path] != _identity(path):
+                if (admitted[path] != _identity(path)
+                    or _stat_identity(os.fstat(stream.fileno())) != opened_identity):
                     raise ValueError('document reader installation changed during reading')
             return {'header': header, **result}
         if header_only:
             check()
             for path, ref in ((source, request.artifact), (index, request.reader_index)):
-                if admitted[path] != _identity(path):
+                if (admitted[path] != _identity(path)
+                    or _stat_identity(os.fstat(stream.fileno())) != opened_identity):
                     raise ValueError('document reader installation changed during reading')
             return {'header': header, 'readBytes': 0}
         if selection.field == 'source_windows':
             result = _read_source_windows(db, stream, selection, check, source_range)
             for path, ref in ((source, request.artifact), (index, request.reader_index)):
-                if admitted[path] != _identity(path):
+                if (admitted[path] != _identity(path)
+                    or _stat_identity(os.fstat(stream.fileno())) != opened_identity):
                     raise ValueError('document reader installation changed during reading')
             return {'header':header, **result}
         if selection.field == 'structure':
@@ -859,7 +870,8 @@ def _read_installed_document_reader(request, *, source_range=None, header_only=F
                 raise ValueError('native structure requires a Docling representation')
             structure, read_bytes, object_count = _read_structure(db, stream, selection, check)
             for path, ref in ((source, request.artifact), (index, request.reader_index)):
-                if admitted[path] != _identity(path):
+                if (admitted[path] != _identity(path)
+                    or _stat_identity(os.fstat(stream.fileno())) != opened_identity):
                     raise ValueError('document reader installation changed during reading')
             return {'header':header, 'structure':structure, 'readBytes':read_bytes,
                 'objectsRead':object_count, 'nextCursor':None}
@@ -993,7 +1005,8 @@ def _read_installed_document_reader(request, *, source_range=None, header_only=F
             transport_bytes += item_bytes
             last = ordinal
         for path, ref in ((source, request.artifact), (index, request.reader_index)):
-            if admitted[path] != _identity(path):
+            if (admitted[path] != _identity(path)
+                    or _stat_identity(os.fstat(stream.fileno())) != opened_identity):
                 raise ValueError('document reader installation changed during reading')
     return {'header': header, 'items': items, 'total': total, 'readBytes': read_bytes,
         'nextCursor': last if last + 1 < total else None}
