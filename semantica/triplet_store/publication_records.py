@@ -319,6 +319,11 @@ class PublicationRecords:
     def fence(self, generation, state="ready"):
         self.scalar(generation)
         self.generation = self.scalar(generation)
+        verified = getattr(self, '_verification_reference', None)
+        if verified is not None:
+            if verified['generation'] != generation or verified['state'] != state:
+                raise ProcessingError('Publication generation stale or not ' + state)
+            return verified
         status = self.status()
         if status is None or status["generation"] != generation or status["state"] != state:
             raise ProcessingError("Publication generation stale or not " + state)
@@ -326,6 +331,23 @@ class PublicationRecords:
         if pointer != self.scalar(generation):
             raise ProcessingError('Publication generation stale or not ' + state)
         return status
+
+    @contextmanager
+    def verification_scope(self, reference):
+        """Reuse a fence only while an offline verifier owns this store and lock."""
+        with self.owner._publication_lock:
+            if getattr(self, '_verification_reference', None) is not None:
+                raise ProcessingError('Nested publication verification scope')
+            if self.fence(reference['generation'], reference['state']) != reference:
+                raise ProcessingError('Native publication reference differs from installed owner')
+            self._verification_reference = reference
+            try:
+                yield
+            finally:
+                self._verification_reference = None
+                self.owner._publication_cursor = None
+                if self.fence(reference['generation'], reference['state']) != reference:
+                    raise ProcessingError('Native publication changed during verification')
 
     @_locked
     def completed_publication(self, input_key):
@@ -828,19 +850,24 @@ class PublicationRecords:
     def verify_operation(self, identity, source):
         return self.verify_operations([identity], source)[0]
 
-    def verify_operations(self, identities, source):
+    def verify_operations(self, identities, source, *, audit=False):
         """Verify native completion and exact bindings in bounded address pages."""
         from .classification_records import ClassificationRecords
         self.batch(identities)
         for identity in identities:
             self.iri(identity)
+        sources = source if isinstance(source, list) else [source] * len(identities)
+        if len(sources) != len(identities):
+            raise ProcessingError('Operation binding count differs from address count')
+        bindings = dict(zip(identities, sources))
         admitted = {}
         for cls in (ExtractionRecords, ClassificationRecords):
             selected = [identity for identity in identities
                 if identity.startswith('urn:semantica:classification:') == (cls is ClassificationRecords)]
             if not selected:
                 continue
-            for records in cls.from_operations(self.owner, selected, self.project):
+            for records in cls.from_operations(self.owner, selected, self.project, audit=audit):
+                source = bindings[records.operation.value]
                 if any(records.binding[field] != expected for field, expected in
                         dict(project=self.project, **{key: source[key] for key in
                             ('source', 'material', 'representation')}).items()):
@@ -1502,15 +1529,25 @@ class PublicationRecords:
         return result
 
     def _read(self, record_ids, *, max_bytes=MAX_BYTES, source_ids=None, fields=None):
+        result, size = [], 0
+        for record, record_size in self._read_records(record_ids, max_bytes=max_bytes,
+                source_ids=source_ids, fields=fields):
+            size += record_size
+            if size > max_bytes:
+                raise ProcessingError('Native read exceeds byte budget')
+            result.append(record)
+        if len(json.dumps(result, ensure_ascii=False).encode()) > max_bytes:
+            raise ProcessingError('Native read exceeds byte budget')
+        return result
+
+    def _read_records(self, record_ids, *, max_bytes, source_ids=None, fields=None):
         ExtractionRecords._read_options(fields, max_bytes)
         self.batch(record_ids)
-        if type(max_bytes) is not int or not 1 <= max_bytes <= MAX_BYTES:
-            raise ProcessingError("Native read byte budget must be 1..262144")
-        result, size = [], 0
+        self.members([self.iri(identity) for identity in record_ids], source_ids)
         for identity in record_ids:
             node = self.iri(identity)
-            self.member(node, source_ids)
             record = dict(id=identity, fields={})
+            size = 0
             rows = 0
             predicates = [self.iri(field) for field in fields] if fields is not None else [None]
             for quad in (quad for predicate in predicates
@@ -1529,10 +1566,20 @@ class PublicationRecords:
                 record["fields"].setdefault(quad.predicate.value, []).append(value)
             if not rows and fields is None:
                 raise ProcessingError("Native publication record is missing")
-            result.append(record)
-        if len(json.dumps(result, ensure_ascii=False).encode()) > max_bytes:
-            raise ProcessingError("Native read exceeds byte budget")
-        return result
+            yield record, size
+
+    @_stage(None)
+    def validate_records(self, generation, record_ids, *, source_ids, max_bytes=MAX_BYTES):
+        """Audit a bounded address batch without retaining record bodies."""
+        self.fence(generation)
+        count = 0
+        for record, _size in self._read_records(record_ids, max_bytes=max_bytes, source_ids=source_ids):
+            check_query_cancellation()
+            if len(json.dumps([record], ensure_ascii=False).encode()) > max_bytes:
+                raise ProcessingError('Native read exceeds byte budget')
+            count += 1
+        self.fence(generation)
+        return count
 
     @_stage(None)
     def source_binding(self, generation, source):
@@ -2657,7 +2704,7 @@ class PublicationRecords:
         return response
 
     @_stage(None)
-    def page(self, generation, *, source=None, after=None, limit=MAX_ROWS, max_bytes=MAX_BYTES, canonical=False):
+    def page(self, generation, *, source=None, after=None, limit=MAX_ROWS, max_bytes=MAX_BYTES, canonical=False, streaming=False, validate_only=False):
         self.fence(generation)
         if type(max_bytes) is not int or not 1 <= max_bytes <= MAX_BYTES:
             raise ProcessingError("Native read byte budget must be 1..262144")
@@ -2673,7 +2720,10 @@ class PublicationRecords:
         if canonical:
             pattern = f"GRAPH {self.stage_graph('identity')} {{ {pattern} }}"
         cursor = f"FILTER(STR(?record) > {self.scalar(after)})" if after else ""
-        ids = [row["record"].value for row in self.owner.store.query(f"SELECT DISTINCT ?record WHERE {{ {pattern} {cursor} }} ORDER BY ?record LIMIT {limit + 1}")]
+        query = f"SELECT DISTINCT ?record WHERE {{ {pattern} {cursor} }} ORDER BY ?record"
+        scope = ('page', generation, source, canonical)
+        rows, stream = self.query_window(generation, scope, after, query, limit, streaming=streaming)
+        ids = [row['record'].value for row in rows]
         selected = ids[:limit]
         if canonical:
             records = []
@@ -2685,7 +2735,14 @@ class PublicationRecords:
                     members=members, selectors=selectors))
             if type(max_bytes) is not int or not 1 <= max_bytes <= MAX_BYTES or len(json.dumps(records).encode()) > max_bytes:
                 raise ProcessingError("Canonical read exceeds byte budget")
+        elif validate_only:
+            count = self.validate_records(generation, selected, max_bytes=max_bytes,
+                source_ids=[source] if source is not None else None) if selected else 0
         else:
             records = self.read(generation, selected, max_bytes=max_bytes) if selected else []
         self.fence(generation)
-        return dict(records=records, next_cursor=selected[-1] if len(ids) > limit else None)
+        next_cursor = selected[-1] if len(ids) > limit else None
+        self.retain_window(generation, scope, next_cursor, rows, len(selected), stream, streaming=streaming)
+        if validate_only and not canonical:
+            return dict(count=count, next_cursor=next_cursor)
+        return dict(records=records, next_cursor=next_cursor)

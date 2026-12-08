@@ -358,3 +358,216 @@ def test_deleted_native_association_rejected_by_reproducible_digest(ready):
         db.execute('DELETE FROM embeddings_native_ranges_records WHERE vector_id=? AND record_id=? AND evidence_id=?',identity)
     with pytest.raises(ProcessingError,match='reference digest differs'):
         verify_native_installation(ready)
+
+
+def test_migration_admits_keyword_once_without_a_nested_deadline(ready, monkeypatch):
+    import semantica.semantic_document_reader as reader
+    calls = []
+    original = reader.admit_content
+
+    def admit(path, digest, **options):
+        calls.append(options)
+        return original(path, digest, **options)
+
+    reader._verified_content.clear()
+    monkeypatch.setattr(reader, 'admit_content', admit)
+    ticks = iter(range(0, 100000, 3600))
+    monkeypatch.setattr(reader, 'monotonic', lambda: next(ticks))
+    result = verify_native_installation(ready, enforce_deadline=False)
+    assert result['state'] == 'verified'
+    assert len(calls) == 1
+    assert calls[0]['deadline_seconds'] is None
+
+
+def test_cleanup_opens_native_store_once(ready, monkeypatch):
+    import semantica.triplet_store.oxigraph_store as storage
+    from semantica.native_maintenance import remove_filesystem_identity
+    original = storage.OxigraphStore
+    opened = []
+
+    def open_store(path):
+        opened.append(path)
+        return original(path)
+
+    monkeypatch.setattr(storage, 'OxigraphStore', open_store)
+    assert remove_filesystem_identity(ready, execute=True)['state'] == 'verified'
+    assert len(opened) == 1
+
+
+def test_streaming_publication_pages_match_keyset_pages(ready):
+    from semantica.triplet_store.publication_records import PublicationRecords
+    owner = OxigraphStore(ready['semanticStorePath'])
+    try:
+        publication = PublicationRecords(owner, ready['project'])
+        for canonical in (False, True):
+            results = []
+            for streaming in (False, True):
+                records, cursor = [], None
+                while True:
+                    page = publication.page(ready['generation'], after=cursor,
+                        limit=1, canonical=canonical, streaming=streaming)
+                    records.extend(page['records'])
+                    cursor = page['next_cursor']
+                    if cursor is None:
+                        break
+                results.append(records)
+            assert results[0] == results[1]
+            assert len(results[0]) > 1
+            assert owner._publication_cursor is None
+    finally:
+        owner.close()
+
+
+def test_mixed_source_operation_page_uses_one_batch(ready, monkeypatch):
+    from semantica.triplet_store.publication_records import PublicationRecords
+    from semantica.triplet_store.extraction_records import ExtractionRecords
+    from semantica.triplet_store.classification_records import ClassificationRecords
+    owner = OxigraphStore(ready['semanticStorePath'])
+    try:
+        publication = PublicationRecords(owner, ready['publicationReference']['project'])
+        bindings = []
+        identities = []
+        for cls in (ExtractionRecords, ClassificationRecords):
+            # The published fixture has both kinds of operation.
+            predicate = owner._oxigraph.NamedNode('urn:semantica:field:operationIdentity')
+            for quad in owner.store.quads_for_pattern(None, predicate, None, publication.facts):
+                identity = quad.subject.value
+                if identity.startswith('urn:semantica:classification:') != (cls is ClassificationRecords):
+                    continue
+                identities.append(identity)
+                bindings.append({key: next(owner.store.quads_for_pattern(quad.subject,
+                    owner._oxigraph.NamedNode('urn:semantica:field:binding' + key.title()),
+                    None, publication.facts)).object.value
+                    for key in ('source', 'material', 'representation')})
+        assert identities
+        admitted = publication.verify_operations(identities, bindings, audit=True)
+        assert [record.operation.value for record in admitted] == identities
+        wrong = [dict(binding) for binding in bindings]
+        wrong[0]['source'] = 'different-source'
+        with pytest.raises(ProcessingError, match='another source'):
+            publication.verify_operations(identities, wrong, audit=True)
+    finally:
+        owner.close()
+
+
+def test_verification_scope_releases_cached_fence_after_failure(ready, monkeypatch):
+    from semantica.triplet_store.publication_records import PublicationRecords
+    owner = OxigraphStore(ready['semanticStorePath'])
+    try:
+        publication = PublicationRecords(owner, ready['project'])
+        reference = ready['publicationReference']
+        with pytest.raises(RuntimeError, match='interrupted'):
+            with publication.verification_scope(reference):
+                assert publication.fence(ready['generation']) == reference
+                with pytest.raises(ProcessingError, match='Nested'):
+                    with publication.verification_scope(reference):
+                        pass
+                raise RuntimeError('interrupted')
+        assert publication._verification_reference is None
+        assert owner._publication_cursor is None
+        monkeypatch.setattr(publication, 'status', lambda: None)
+        with pytest.raises(ProcessingError, match='stale'):
+            publication.fence(ready['generation'])
+    finally:
+        owner.close()
+
+
+def test_verification_scope_rejects_changed_publication_at_exit(ready, monkeypatch):
+    from semantica.triplet_store.publication_records import PublicationRecords
+    owner = OxigraphStore(ready['semanticStorePath'])
+    try:
+        publication = PublicationRecords(owner, ready['project'])
+        with pytest.raises(ProcessingError, match='stale'):
+            with publication.verification_scope(ready['publicationReference']):
+                monkeypatch.setattr(publication, 'status', lambda: None)
+        assert publication._verification_reference is None
+        assert owner._publication_cursor is None
+    finally:
+        owner.close()
+
+
+def test_each_accepted_operation_is_admitted_once(ready, monkeypatch):
+    from semantica.triplet_store.publication_records import PublicationRecords
+    original = PublicationRecords.verify_operations
+    seen = []
+
+    def verify(self, identities, source, **options):
+        seen.extend(identities)
+        assert options.get('audit') is True
+        return original(self, identities, source, **options)
+
+    monkeypatch.setattr(PublicationRecords, 'verify_operations', verify)
+    result = verify_native_installation(ready, enforce_deadline=False)
+    assert len(seen) == len(set(seen)) == result['counts']['acceptedOperations']
+    assert result['counts']['operations'] == len(seen)
+
+
+def test_validation_pages_match_full_records_without_aggregate_bodies(ready, monkeypatch):
+    from semantica.triplet_store.publication_records import PublicationRecords
+    owner = OxigraphStore(ready['semanticStorePath'])
+    try:
+        publication = PublicationRecords(owner, ready['project'])
+        expected, cursor = 0, None
+        while True:
+            page = publication.page(ready['generation'], after=cursor, limit=3)
+            expected += len(page['records'])
+            cursor = page['next_cursor']
+            if cursor is None:
+                break
+        def no_aggregate(*args, **kwargs):
+            raise AssertionError('validation must consume individual records')
+        monkeypatch.setattr(publication, '_read', no_aggregate)
+        actual, cursor = 0, None
+        while True:
+            page = publication.page(ready['generation'], after=cursor, limit=3,
+                streaming=True, validate_only=True)
+            actual += page['count']
+            cursor = page['next_cursor']
+            if cursor is None:
+                break
+        assert actual == expected > 0
+        assert owner._publication_cursor is None
+    finally:
+        owner.close()
+
+
+@pytest.mark.parametrize('corruption', ['missing-operation', 'wrong-source'])
+def test_published_binding_checks_remain_after_single_receipt_audit(ready, corruption):
+    from semantica.triplet_store.publication_records import PublicationRecords, P, F, RDF_TYPE
+    owner = OxigraphStore(ready['semanticStorePath'])
+    try:
+        publication = PublicationRecords(owner, ready['project'])
+        ox = owner._oxigraph
+        link = next(owner.store.quads_for_pattern(None, ox.NamedNode(P + 'operation'),
+            None, publication.graph))
+        if corruption == 'missing-operation':
+            for predicate in (F + 'operationIdentity', RDF_TYPE):
+                for quad in list(owner.store.quads_for_pattern(link.object,
+                        ox.NamedNode(predicate), None, publication.facts)):
+                    owner.store.remove(quad)
+        else:
+            quad = next(owner.store.quads_for_pattern(link.subject,
+                ox.NamedNode(P + 'material'), None, publication.graph))
+            owner.store.remove(quad)
+            owner.store.add(ox.Quad(quad.subject, quad.predicate,
+                ox.Literal('different-material'), quad.graph_name))
+        owner.flush()
+    finally:
+        owner.close()
+    with pytest.raises(ProcessingError, match='another source or binding'):
+        verify_native_installation(ready, enforce_deadline=False)
+
+
+def test_validation_page_preserves_record_byte_and_source_bounds(ready):
+    from semantica.triplet_store.publication_records import PublicationRecords
+    owner = OxigraphStore(ready['semanticStorePath'])
+    try:
+        publication = PublicationRecords(owner, ready['project'])
+        page = publication.page(ready['generation'], limit=1)
+        with pytest.raises(ProcessingError, match='byte budget'):
+            publication.page(ready['generation'], max_bytes=1, validate_only=True)
+        with pytest.raises(ProcessingError, match='outside current publication'):
+            publication.validate_records(ready['generation'],
+                [page['records'][0]['id']], source_ids=['different-source'])
+    finally:
+        owner.close()

@@ -346,7 +346,7 @@ assert entry.metadata['revision'] == 'rev:1'
 
 
 @pytest.mark.skipif(importlib.util.find_spec('sqlite_vec') is None, reason='native sqlite-vec extra missing')
-def test_native_vector_restart_and_existing_filter_limitation(tmp_path):
+def test_native_vector_restart_and_project_filter_isolation(tmp_path):
     imports = """
 import sys
 from pathlib import Path
@@ -360,9 +360,14 @@ store.close()
     run_process(imports + """
 assert store.get(['v1'])[0]['id'] == 'v1'
 assert store.search([1., 0.], top_k=1)[0]['id'] == 'v1'
-# Capability audit: the generic API applies auxiliary metadata after global KNN.
-# This is a documented defect, not the desired project-filter contract.
-assert store.search([1., 0.], top_k=1, filter={'project': 'p2'}) == []
+# Filtering must find the scoped neighbor even when another project is closer.
+p2 = store.search([1., 0.], top_k=1, filter={'project': 'p2'})
+assert [row['id'] for row in p2] == ['v2']
+assert all(row['metadata']['project'] == 'p2' for row in p2)
+p1 = store.search([0., 1.], top_k=1, filter={'project': 'p1'})
+assert [row['id'] for row in p1] == ['v1']
+assert all(row['metadata']['project'] == 'p1' for row in p1)
+assert store.search([1., 0.], top_k=2, filter={'project': 'missing'}) == []
 store.close()
 """, tmp_path)
 

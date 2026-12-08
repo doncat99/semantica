@@ -40,7 +40,7 @@ def _stat_identity(stat):
 _verified_content = OrderedDict()
 
 
-def admit_content(path, digest):
+def admit_content(path, digest, *, deadline_seconds=30, check=check_query_cancellation, progress=None):
     """Stream digest admission; stat only invalidates a bounded process cache."""
     path = Path(path)
     identity = _identity(path)
@@ -48,16 +48,24 @@ def admit_content(path, digest):
     if _verified_content.get(key) == identity:
         _verified_content.move_to_end(key)
         return identity
-    deadline, actual = monotonic() + 30, sha256()
+    deadline = None if deadline_seconds is None else monotonic() + deadline_seconds
+    actual, completed = sha256(), 0
+    if progress is not None:
+        progress(0, path.stat().st_size)
     with path.open('rb') as stream:
-        opened_identity = _stat_identity(os.fstat(stream.fileno()))
+        opened_stat = os.fstat(stream.fileno())
+        opened_identity_size = opened_stat.st_size
+        opened_identity = _stat_identity(opened_stat)
         if opened_identity != identity:
             raise ValueError('content changed while opening')
         while block := stream.read(262144):
-            check_query_cancellation()
-            if monotonic() > deadline:
+            check()
+            if deadline is not None and monotonic() > deadline:
                 raise TimeoutError('content admission exceeded its execution budget')
             actual.update(block)
+            completed += len(block)
+            if progress is not None:
+                progress(completed, opened_identity_size)
         after_identity = _stat_identity(os.fstat(stream.fileno()))
         if after_identity != identity or _identity(path) != identity:
             raise ValueError('content changed during verification')

@@ -273,7 +273,8 @@ class GraphSearchIndex:
             raise
 
     @classmethod
-    def open_native_positions(cls, index_path, *, project, generation, receipt):
+    def open_native_positions(cls, index_path, *, project, generation, receipt,
+                              deadline_seconds=30, check=None, progress=None):
         """Admit published bytes; no persisted machine-state credentials."""
         path = Path(index_path)
         if (set(receipt) != {'kind','store_id','recipe_digest'}
@@ -283,7 +284,10 @@ class GraphSearchIndex:
         if receipt['recipe_digest'] != cls.native_positions_recipe_digest():
             raise ValueError('native position recipe is stale; rebuild the derived index')
         from ..semantic_document_reader import admit_content
-        admit_content(path, receipt['store_id'])
+        admission = dict(deadline_seconds=deadline_seconds, progress=progress)
+        if check is not None:
+            admission['check'] = check
+        admit_content(path, receipt['store_id'], **admission)
         db = sqlite3.connect(path.resolve().as_uri() + '?mode=ro&immutable=1', uri=True)
         try:
             db.execute('PRAGMA cache_size=-2048')

@@ -575,3 +575,26 @@ def test_source_projection_point_reads_and_offline_index_preserve_addresses(tmp_
     assert set(store.store.quads_for_pattern(None,ox.NamedNode(F+'address'),None,None))==original
     assert list(ExtractionRecords.source_projection(store,'p',key,evidence_ids=['e:3']))==[addresses[4]]
     store.close()
+
+
+def test_batch_admission_streams_receipts_within_per_record_byte_budget(tmp_path, monkeypatch):
+    import semantica.triplet_store.extraction_records as module
+    store = OxigraphStore(tmp_path / 'facts')
+    try:
+        identities = []
+        for index in range(2):
+            bound = dict(binding(), source=str(index) + 's' * 3000)
+            records = ExtractionRecords(store, bound, 'entities')
+            records.grounding(RANGES, TEXT)
+            records.commit(0, 'paid')
+            identities.append(records.operation.value)
+        monkeypatch.setattr(module, 'MAX_PAGE_BYTES', 6000)
+        for identity in identities:
+            assert ExtractionRecords.from_operations(store, [identity], 'p', audit=True)
+        admitted = ExtractionRecords.from_operations(store, identities, 'p', audit=True)
+        assert [record.operation.value for record in admitted] == identities
+        monkeypatch.setattr(module, 'MAX_PAGE_BYTES', 1000)
+        with pytest.raises(ProcessingError, match='projection exceeds budget'):
+            ExtractionRecords.from_operations(store, identities, 'p', audit=True)
+    finally:
+        store.close()

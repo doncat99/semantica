@@ -401,7 +401,7 @@ class ExtractionRecords:
         return cls.from_operations(owner, [identity], project)[0]
 
     @classmethod
-    def from_operations(cls, owner, identities, project):
+    def from_operations(cls, owner, identities, project, *, audit=False):
         """Admit one bounded address page without reopening each receipt field."""
         if (not isinstance(identities, list) or not 1 <= len(identities) <= MAX_PAGE_ROWS
                 or len(set(identities)) != len(identities)):
@@ -414,7 +414,7 @@ class ExtractionRecords:
         if cls is not ExtractionRecords:
             names.remove('extractionStage')
         columns = [(RDF_TYPE, 'type'), *((F+name, name) for name in sorted(names))]
-        metadata, size = {}, 0
+        admitted, seen = {}, set()
         query = ('SELECT ?operation ' + ' '.join('?'+name for _,name in columns)
             + ' WHERE { VALUES ?operation { '
             + ' '.join(str(ox.NamedNode(value)) for value in identities)
@@ -423,19 +423,14 @@ class ExtractionRecords:
                 for predicate,name in columns) + ' } } LIMIT '+str(len(identities)+1))
         for row in owner.store.query(query):
             identity = row['operation'].value
-            if identity in metadata:
+            if identity in seen:
                 raise ProcessingError('Native operation completion projection is duplicated')
             fields = {predicate if predicate == RDF_TYPE else name: [row[name]]
                 for predicate,name in columns}
-            size += sum(len(str(values[0]).encode()) for values in fields.values())
+            size = sum(len(str(values[0]).encode()) for values in fields.values())
             if size > MAX_PAGE_BYTES:
                 raise ProcessingError('Native operation completion projection exceeds budget')
-            metadata[identity] = fields
-        if set(metadata) != set(identities):
-            raise ProcessingError('Native operation completion field missing')
-        admitted = []
-        for identity in identities:
-            fields = metadata[identity]
+            seen.add(identity)
             def text(key):
                 values = fields.get(key, [])
                 if len(values) != 1:
@@ -449,10 +444,15 @@ class ExtractionRecords:
                 raise ProcessingError('Native operation completion binding is invalid') from exc
             records = (cls(owner, binding, text('extractionStage')) if cls is ExtractionRecords
                 else cls(owner, binding))
-            if records.operation.value != identity or not records.indexed or records._completion_receipt(fields) is None:
+            if records.operation.value != identity or not records.indexed:
                 raise ProcessingError('Publication operation has no valid native receipt')
-            admitted.append(records)
-        return admitted
+            receipt = records.audit(_metadata=fields) if audit else records._completion_receipt(fields)
+            if receipt is None:
+                raise ProcessingError('Publication operation has no valid native receipt')
+            admitted[identity] = records
+        if seen != set(identities):
+            raise ProcessingError('Native operation completion field missing')
+        return [admitted[identity] for identity in identities]
 
     def node(self, suffix):
         return self.ox.NamedNode(self.operation.value + ":" + suffix)
@@ -1238,7 +1238,7 @@ class ExtractionRecords:
                 raise ProcessingError("Model receipt usage requires finite nonnegative numeric fields")
             self.metadata(node, usage, {"prompt_tokens": "promptTokens", "completion_tokens": "completionTokens", "total_tokens": "totalTokens", "input_tokens": "inputTokens", "output_tokens": "outputTokens"})
 
-    def receipt(self):
+    def receipt(self, *, _metadata=None):
         if not self.indexed:
             return None
         # The atomic, persisted operation is authoritative; payload audit is explicit.
@@ -1247,14 +1247,15 @@ class ExtractionRecords:
                 self.ox.NamedNode(F + "physicalOperation"), None, self.index_graph), 2))
             if len(links) != 1 or links[0].object != self.operation:
                 raise ExtractionIdentityStaleError("Native extraction identity binding is stale or corrupt")
-            return self._completion_receipt()
+            return self._completion_receipt(_metadata)
 
-    def audit(self):
+    def audit(self, *, _metadata=None):
         """Explicit integrity maintenance, including every owned fact and digest."""
         with self.owner._publication_lock:
-            if self.receipt() is None:
+            receipt = self.receipt(_metadata=_metadata)
+            if receipt is None:
                 return None
-            return self._verify_receipt()
+            return self._verify_receipt(_receipt=receipt, _metadata=_metadata)
 
     def _completion_receipt(self, metadata=None):
         def one(field):
@@ -1292,10 +1293,15 @@ class ExtractionRecords:
             raise ProcessingError("Native extraction accepted digest is corrupt")
         return {"operation_id": self.operation.value, "accepted_digest": accepted, "count": one("resultCount")}
 
-    def _verify_receipt(self):
-        receipt = self._completion_receipt()
+    def _verify_receipt(self, *, _receipt=None, _metadata=None):
+        receipt = _receipt if _receipt is not None else self._completion_receipt(_metadata)
         if receipt is None:
             return None
+        def completion(field):
+            if _metadata is None:
+                return self.one(self.operation, field)
+            return self._scalar_value(_metadata[field][0])
+
         operation_facts = []
         operation_digest_predicate = self.ox.NamedNode(F + "operationDigest")
         for quad in self.owner.store.quads_for_pattern(self.operation, None, None, self.graph):
@@ -1303,12 +1309,12 @@ class ExtractionRecords:
                 operation_facts.append(quad)
             if len(operation_facts) > MAX_OWNED + MAX_RECORDS + 128:
                 raise ProcessingError("Native extraction operation receipt exceeds budget")
-        if _hash(operation_facts) != self.one(self.operation, "operationDigest"):
+        if _hash(operation_facts) != completion("operationDigest"):
             raise ProcessingError("Native extraction operation receipt missing or corrupt")
         facts = []
         byte_count = 0
         subjects = self.values(self.operation, "ownedRecord")
-        if len(subjects) != self.one(self.operation, "ownedCount"):
+        if len(subjects) != completion("ownedCount"):
             raise ProcessingError("Native extraction records missing")
         for subject in subjects:
             for quad in self.owner.store.quads_for_pattern(subject, None, None, self.graph):
@@ -1316,7 +1322,7 @@ class ExtractionRecords:
                 byte_count += len(_triple(quad).encode()) + 3
                 if len(facts) > MAX_QUADS or byte_count > MAX_BYTES:
                     raise ProcessingError("Native extraction fact read exceeds budget")
-        if _hash(facts) != self.one(self.operation, "factsDigest") or len(facts) != self.one(self.operation, "quadCount"):
+        if _hash(facts) != completion("factsDigest") or len(facts) != completion("quadCount"):
             raise ProcessingError("Native extraction facts missing or corrupt")
         return receipt
 
