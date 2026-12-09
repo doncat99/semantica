@@ -207,6 +207,13 @@ def test_parser_recipe_ignores_installation_location_and_time_metadata(relative)
     assert document_parser_digest(files) == document_parser_digest(changed)
 
 
+def test_parser_recipe_ignores_size_reduction_report():
+    files = [{"path": "python/bin/python3", "size": 4, "sha256": "runtime"},
+             {"path": "size-reduction.json", "size": 10, "sha256": "report-a"}]
+    changed = [files[0], {**files[1], "size": 20, "sha256": "report-b"}]
+    assert document_parser_digest(files) == document_parser_digest(changed)
+
+
 @pytest.mark.parametrize("script", ["python/bin/docling", "python/Scripts/docling.exe"])
 def test_parser_recipe_ignores_only_declared_unused_console_wrappers(script):
     files = [{"path": "python/bin/python3", "size": 4, "sha256": "interpreter"},
@@ -409,3 +416,48 @@ def test_macos_audit_accepts_public_blas_from_bundled_openblas(tmp_path, monkeyp
         return SimpleNamespace(returncode=0, stdout=stdout, stderr='')
     monkeypatch.setattr(bundle.subprocess, 'run', inspect)
     validate_macos_headless_runtime(tmp_path)
+
+
+def test_worker_runtime_pruning_preserves_inference_and_metadata(tmp_path):
+    from semantica.bundle import prune_worker_runtime
+    files = {
+        "python/include/Python.h": b"build header",
+        "python/lib/python3.12/config-3.12-darwin/libpython3.12.a": b"static library",
+        "python/lib/python3.12/site-packages/torch/include/ATen/ops.h": b"build header",
+        "python/lib/python3.12/site-packages/torch/share/cmake/TorchConfig.cmake": b"build configuration",
+        "python/lib/python3.12/site-packages/scipy/stats/tests/test_stats.py": b"test",
+        "python/lib/python3.12/site-packages/pandas/tests/test_frame.py": b"test",
+        "python/lib/python3.12/site-packages/torch/lib/libtorch_cpu.dylib": b"runtime",
+        "python/lib/python3.12/site-packages/scipy/_lib/_testutils.py": b"runtime import",
+        "python/lib/python3.12/site-packages/torch/testing/_comparison.py": b"runtime import",
+        "python/lib/python3.12/site-packages/pandas-1.dist-info/METADATA": b"metadata",
+        "models/model.safetensors": b"weights",
+    }
+    for name, data in files.items():
+        target = tmp_path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+    report = prune_worker_runtime(tmp_path)
+    assert report["bytesRemoved"] == sum(len(files[name]) for name in list(files)[:6])
+    assert len(report["removedPaths"]) == 6
+    assert prune_worker_runtime(tmp_path)["bytesRemoved"] == 0
+    for name, data in list(files.items())[6:]:
+        assert (tmp_path / name).read_bytes() == data
+
+
+def test_macos_symbol_strip_keeps_exports_and_resigns_before_inventory(tmp_path, monkeypatch):
+    import semantica.bundle as bundle
+    monkeypatch.setattr(bundle.platform, "system", lambda: "Darwin")
+    image = tmp_path / "python/lib/runtime.dylib"
+    image.parent.mkdir(parents=True)
+    image.write_bytes(bytes.fromhex("cffaedfe") + b"local debug symbols")
+    calls = []
+    def run(command, **kwargs):
+        calls.append(command)
+        if command[0] == "strip":
+            image.write_bytes(bytes.fromhex("cffaedfe"))
+    monkeypatch.setattr(bundle.subprocess, "run", run)
+    result = bundle.strip_macos_runtime_symbols(tmp_path)
+    assert result["bytesRemoved"] == len(b"local debug symbols")
+    assert calls == [["strip", "-S", "-x", str(image)],
+                     ["codesign", "--force", "--sign", "-", str(image)]]

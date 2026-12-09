@@ -50,7 +50,7 @@ def test_wheel_audit_finishes_inventory_after_a_failure(tmp_path):
 
 def test_native_builds_use_maintained_forks_with_exact_revisions():
     import re
-    assert set(module.SOURCES) == {'torch'}
+    assert set(module.SOURCES) == {'torch', 'opencv_python_headless'}
     for url, branch, revision in module.SOURCES.values():
         assert url.startswith('https://github.com/doncat99/')
         assert branch == 'codex/semantica-macos-runtime'
@@ -84,8 +84,17 @@ def test_macos_torch_retains_mps_and_public_accelerate():
 
 
 def test_official_wheels_are_pinned_and_scipy_uses_the_openblas_distribution():
-    assert set(module.OFFICIAL_WHEELS) == {'numpy', 'scipy', 'torchvision', 'opencv_python_headless'}
+    assert set(module.OFFICIAL_WHEELS) == {'numpy', 'scipy', 'torchvision'}
     assert 'macosx_12_0' in module.OFFICIAL_WHEELS['scipy'][0]
     for url, digest in module.OFFICIAL_WHEELS.values():
         assert url.startswith('https://files.pythonhosted.org/')
         assert len(digest) == 64
+
+
+def test_image_runtime_excludes_video_dependencies():
+    env = module.opencv_build_env({})
+    assert env['ENABLE_HEADLESS'] == '1'
+    assert env['MACOSX_DEPLOYMENT_TARGET'] == '14.0'
+    assert '-DWITH_FFMPEG=OFF' in env['CMAKE_ARGS']
+    assert '-DBUILD_opencv_videoio=OFF' in env['CMAKE_ARGS']
+    assert '-DBUILD_LIST=core,imgproc,imgcodecs,features2d,calib3d,python3' in env['CMAKE_ARGS']

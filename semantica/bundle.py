@@ -173,7 +173,7 @@ def document_parser_digest(files: list[dict], dependency_files: set[str] | None 
         }:
             continue
         marker = "/site-packages/semantica/"
-        if path == "release.json" or ("/site-packages/semantica-" in path and ".dist-info/" in path):
+        if path in {"release.json", "size-reduction.json"} or ("/site-packages/semantica-" in path and ".dist-info/" in path):
             continue
         if marker in path:
             relative = path.split(marker, 1)[1]
@@ -263,6 +263,49 @@ def remove_generated_bytecode(root: Path) -> None:
     for path in root.rglob("*.pyc"):
         if "__pycache__" in path.relative_to(root).parts:
             path.unlink()
+
+
+def prune_worker_runtime(root: Path) -> dict:
+    """Remove build inputs and scientific-package test suites from worker artifacts."""
+    python = root / "python"
+    candidates = [python / "include", *python.glob("lib/python*/config-*")]
+    sites = [*python.glob("lib/python*/site-packages"), python / "Lib/site-packages"]
+    for site in sites:
+        candidates.extend((site / "torch/include", site / "torch/share/cmake"))
+        # Keep runtime test helpers such as torch.testing and scipy._lib._testutils.
+        for name in ("numpy", "scipy", "pandas", "sklearn", "sympy"):
+            candidates.extend(sorted((site / name).rglob("tests"), key=lambda p: len(p.parts)))
+    removed, total = [], 0
+    for directory in candidates:
+        if not directory.is_dir():
+            continue
+        size = sum(p.stat().st_size for p in directory.rglob("*") if p.is_file())
+        shutil.rmtree(directory)
+        removed.append({"path": directory.relative_to(root).as_posix(), "bytes": size})
+        total += size
+    return {"bytesRemoved": total, "removedPaths": removed}
+
+
+def strip_macos_runtime_symbols(root: Path) -> dict:
+    """Strip local/debug symbols while preserving exports and re-signing each image."""
+    if platform.system() != "Darwin":
+        return {"bytesRemoved": 0, "images": []}
+    images, total = [], 0
+    magic = {bytes.fromhex(value) for value in (
+        "feedface", "cefaedfe", "feedfacf", "cffaedfe", "cafebabe", "bebafeca", "cafebabf", "bfbafeca")}
+    for image in sorted((root / "python").rglob("*")):
+        if not image.is_file() or image.is_symlink():
+            continue
+        with image.open("rb") as stream:
+            if stream.read(4) not in magic:
+                continue
+        before = image.stat().st_size
+        subprocess.run(["strip", "-S", "-x", str(image)], capture_output=True, text=True, check=True)
+        subprocess.run(["codesign", "--force", "--sign", "-", str(image)], capture_output=True, text=True, check=True)
+        saved = before - image.stat().st_size
+        total += saved
+        images.append({"path": image.relative_to(root).as_posix(), "bytesRemoved": saved})
+    return {"bytesRemoved": total, "images": images}
 
 
 def prune_worker_models(root: Path) -> None:
@@ -459,6 +502,12 @@ def build_bundle(*, python_root: Path, wheel: Path, models_root: Path, output: P
         shutil.copytree(models_root / name, output / "models" / name, symlinks=False,
                         ignore=shutil.ignore_patterns(".cache", ".git"))
     prune_worker_models(output)
+    if platform.system() == "Darwin":
+        size_reduction = {
+            "runtimePrune": prune_worker_runtime(output),
+            "nativeSymbols": strip_macos_runtime_symbols(output),
+        }
+        (output / "size-reduction.json").write_text(json.dumps(size_reduction, indent=2) + "\n")
     validate_macos_headless_runtime(output)
     # CPython -I removes ambient Python paths; -B keeps the immutable tree clean.
     probe = subprocess.run([str(python), "-I", "-B", "-c",

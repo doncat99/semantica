@@ -9,11 +9,13 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import shutil
 import tomllib
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCES = {
+    'opencv_python_headless': ('https://github.com/doncat99/opencv-python.git', 'codex/semantica-macos-runtime', '9641b7af9b13210592779f0bb8286b28bf90d75b'),
     'torch': ('https://github.com/doncat99/pytorch.git', 'codex/semantica-macos-runtime', 'fab8e64639923dadc6766412679ae6136ff2b097'),
 }
 # Keep official distributions unless their actual Apple API imports require a patch.
@@ -23,7 +25,6 @@ OFFICIAL_WHEELS = {
     'numpy': ('https://files.pythonhosted.org/packages/9c/59/a312e95696e5f601914dd8b6dd844692ba61670807417e24b68e337b5c70/numpy-2.5.3-cp312-cp312-macosx_14_0_arm64.whl', 'a72f874bc9e10e4b8f80426fb49716d5141f64442a0c8418065093ec8017fbb0'),
     'scipy': ('https://files.pythonhosted.org/packages/05/4a/78c6285577c375e7cf27277ea8ee6961224327f1e1a0c44af5f17f23635c/scipy-1.18.1-cp312-cp312-macosx_12_0_arm64.whl', 'e708533e8b2ae2497d65346538a7dcc92814410b25b81432eac66de0f2af8265'),
     'torchvision': ('https://files.pythonhosted.org/packages/ae/e7/56b47cc3b132aea90ccce22bcb8975dec688b002150012acc842846039d0/torchvision-0.26.0-cp312-cp312-macosx_11_0_arm64.whl', 'c409e1c3fdebec7a3834465086dbda8bf7680eff79abf7fd2f10c6b59520a7a4'),
-    'opencv_python_headless': ('https://files.pythonhosted.org/packages/79/42/2310883be3b8826ac58c3f2787b9358a2d46923d61f88fedf930bc59c60c/opencv_python_headless-4.13.0.92-cp37-abi3-macosx_13_0_arm64.whl', '1a7d040ac656c11b8c38677cc8cccdc149f98535089dbe5b081e80a4e5903209'),
 }
 
 
@@ -45,6 +46,24 @@ def torch_build_env(env: dict[str, str]) -> dict[str, str]:
         'MACOSX_DEPLOYMENT_TARGET': '14.0',
         'PYTORCH_BUILD_VERSION': '2.11.0', 'PYTORCH_BUILD_NUMBER': '0',
     }
+
+
+def opencv_build_env(env: dict[str, str]) -> dict[str, str]:
+    # TableFormer and RapidOCR use image operations, never GUI/video or BLAS.
+    return env | {
+        'ENABLE_HEADLESS': '1', 'ENABLE_CONTRIB': '0',
+        'CMAKE_BUILD_PARALLEL_LEVEL': '3',
+        'MACOSX_DEPLOYMENT_TARGET': '14.0',
+        'CMAKE_ARGS': ' '.join((
+            # The upstream stub generator also requires Feature2D and camera APIs.
+            '-DBUILD_LIST=core,imgproc,imgcodecs,features2d,calib3d,python3',
+            '-DWITH_LAPACK=OFF', '-DWITH_ACCELERATE=OFF', '-DWITH_OPENCL=OFF',
+            '-DWITH_FFMPEG=OFF', '-DWITH_AVFOUNDATION=OFF', '-DWITH_QT=OFF',
+            '-DWITH_COCOA=OFF', '-DBUILD_opencv_highgui=OFF', '-DBUILD_opencv_videoio=OFF',
+            '-DCMAKE_POLICY_VERSION_MINIMUM=3.5',
+        )),
+    }
+
 
 
 def audit_wheels(directory: Path) -> list[dict]:
@@ -85,7 +104,13 @@ def clone_source(package: str, scratch: Path) -> Path:
     actual = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=source, text=True).strip()
     if actual != revision:
         raise ValueError(f'{package} source revision mismatch: {actual}')
-    run(['git', 'submodule', 'update', '--init', '--recursive', '--depth', '1'], cwd=source)
+    if package == 'opencv_python_headless':
+        run(['git', 'submodule', 'update', '--init', '--depth', '1', 'opencv'], cwd=source)
+        actual = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=source / 'opencv', text=True).strip()
+        if actual != 'be2e4b82aa26447715129bc65508bd96e6db5754':
+            raise ValueError(f'OpenCV source revision mismatch: {actual}')
+    else:
+        run(['git', 'submodule', 'update', '--init', '--recursive', '--depth', '1'], cwd=source)
     return source
 
 
@@ -117,6 +142,23 @@ def main() -> None:
         audit_wheels(output)
         run([str(python), '-m', 'pip', 'install', '--no-deps',
              str(next(output.glob('numpy-*.whl')))], env=env)
+        opencv_source = clone_source('opencv_python_headless', scratch)
+        opencv_env = opencv_build_env(env)
+        # Build a source snapshot with the exact installed distribution version.
+        # The fork commit has no release tag, so its generated local version
+        # would fail the worker's existing immutable 4.13.0.92 constraint.
+        opencv_snapshot = scratch / 'opencv-package'
+        shutil.copytree(opencv_source, opencv_snapshot, ignore=shutil.ignore_patterns('.git'))
+        (opencv_snapshot / 'cv2/version.py').write_text(
+            'opencv_version = "4.13.0.92"\ncontrib = False\nheadless = True\nrolling = False\nci_build = False\n')
+        install_build_requirements(python, opencv_snapshot, opencv_env)
+        run([str(python), '-m', 'pip', 'install', 'scikit-build==0.18.1'], env=env)
+        opencv_wheels = scratch / 'opencv-wheels'
+        opencv_wheels.mkdir()
+        run([str(python), '-m', 'build', '--wheel', '--no-isolation', '--outdir', str(opencv_wheels)],
+            cwd=opencv_snapshot, env=opencv_env)
+        run([str(python.parent / 'delocate-wheel'), '-w', str(output),
+             str(next(opencv_wheels.glob('opencv_python_headless-*.whl')))], env=env)
         source = clone_source('torch', scratch)
         package_env = torch_build_env(env)
         install_build_requirements(python, source, package_env)
@@ -142,7 +184,8 @@ def main() -> None:
         'officialWheels': {name: {'url': url, 'sha256': digest}
                            for name, (url, digest) in OFFICIAL_WHEELS.items()},
         'submodules': {'torch': submodules},
-        'sourcePatches': {'torch': 'public macOS 13.3+ LP64 Accelerate entrypoints; MPS enabled'},
+        'sourcePatches': {'torch': 'public macOS 13.3+ LP64 Accelerate entrypoints; MPS enabled',
+                          'opencv': 'headless image operations; GUI/video/BLAS disabled'},
         'toolchain': toolchain.splitlines(),
         'audit': report,
         'files': [{'path': p.name, 'sha256': wheel_digest(p)}
