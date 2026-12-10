@@ -60,3 +60,28 @@ retain their existing CUDA build profiles and wheel selection.
 Pending. Retain only while native bundle assembly ships the same build residues.
 Re-run bundle tests, native symbol auditing, inventory verification and complete
 relocated OCR/document/worker acceptance after upstream changes.
+
+## 2026-12-10 macOS 14 OpenCV follow-up
+
+Status: local candidate; release build and App integration pending. At fork revision `07b45096`, the native wheel owner is
+`.github/scripts/build_macos_native_deps.py::opencv_build_env`, called by its
+`main` and the native worker release build. The macOS 14 local build discovered
+Homebrew libavif built for macOS 15 and delocate produced a macOS 15 wheel.
+The document worker contract admits PDF, PNG and JPEG; the general image
+parser uses Pillow and defaults to PNG, JPEG, WebP and BMP. Disable OpenCV's
+optional host-discovered AVIF dependency, retain these image formats, and
+verify the deployment target and relocated worker acceptance. No other platform
+or persistent contract is changed. Upstream merge assessment remains pending.
+
+The rebuilt local wheel targets macOS 14 and its OpenCV image links only macOS
+system libraries. PNG, JPEG, WebP and BMP encode/decode passed. In copies of the
+same pruned runtime, disk usage fell from 1,351,880 KiB to 1,267,924 KiB, a
+reduction of 83,956 KiB (82.0 MiB). This is not an App size measurement.
+The experimental wheel used NumPy 2.5.3 despite the source build requirement
+of 2.0.2; the release recipe installs the source requirements and still needs
+its own build and acceptance. The installed candidate was tested with the
+runtime's NumPy. The candidate passed native binary audit and relocated offline
+acceptance, including PDF/PNG OCR, DOCX, XLSX, PPTX, model queries, MPS inference
+and the post-run inventory check. These were run in two steps after refreshing
+the experimental manifest to include the audit report. The optional legacy
+Office component was absent. Final release qualification remains pending.

@@ -58,7 +58,7 @@ def opencv_build_env(env: dict[str, str]) -> dict[str, str]:
             # The upstream stub generator also requires Feature2D and camera APIs.
             '-DBUILD_LIST=core,imgproc,imgcodecs,features2d,calib3d,python3',
             '-DWITH_LAPACK=OFF', '-DWITH_ACCELERATE=OFF', '-DWITH_OPENCL=OFF',
-            '-DWITH_FFMPEG=OFF', '-DWITH_AVFOUNDATION=OFF', '-DWITH_QT=OFF',
+            '-DWITH_FFMPEG=OFF', '-DWITH_AVFOUNDATION=OFF', '-DWITH_AVIF=OFF', '-DWITH_QT=OFF',
             '-DWITH_COCOA=OFF', '-DBUILD_opencv_highgui=OFF', '-DBUILD_opencv_videoio=OFF',
             '-DCMAKE_POLICY_VERSION_MINIMUM=3.5',
         )),

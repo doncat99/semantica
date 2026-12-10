@@ -96,5 +96,6 @@ def test_image_runtime_excludes_video_dependencies():
     assert env['ENABLE_HEADLESS'] == '1'
     assert env['MACOSX_DEPLOYMENT_TARGET'] == '14.0'
     assert '-DWITH_FFMPEG=OFF' in env['CMAKE_ARGS']
+    assert '-DWITH_AVIF=OFF' in env['CMAKE_ARGS']
     assert '-DBUILD_opencv_videoio=OFF' in env['CMAKE_ARGS']
     assert '-DBUILD_LIST=core,imgproc,imgcodecs,features2d,calib3d,python3' in env['CMAKE_ARGS']
