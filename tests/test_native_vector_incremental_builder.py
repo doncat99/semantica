@@ -40,6 +40,8 @@ def test_current_builder_two_changes_withdrawals_preserve_unchanged_vector_body(
             if key not in parsed_refs:
                 parsed_refs[key] = fixtures._parsed_ref(params, item)
             params['parsedSources'].append(parsed_refs[key])
+        params['sources'] = [{key: value for key, value in item.items() if key != 'filePath'}
+            for item in params['sources']]
         params['inputRevision'] = 'sha256:' + sha256(json.dumps(params['sources'], sort_keys=True).encode()).hexdigest()
         requests.append(params)
         return raw

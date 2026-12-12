@@ -51,10 +51,11 @@ def source_bindings(store, project, source, recipe, *, classification=False):
 
 
 def parser_identity(request, source):
-    from semantica.source import source_processing_revision
-    return source_processing_revision(Path(source.file_path), name=source.name, mime_type=source.mime_type,
-        force_ocr=source.source_id in request.recipe.force_ocr_source_ids,
-        document_processing=request.document_processing.model_dump(mode='json', by_alias=True))
+    from semantica.semantic_source_artifact import _load_parsed_source
+    ref = next(ref for ref in request.parsed_sources if ref.source_id == source.source_id)
+    parsed = _load_parsed_source(source, ref, source.source_id in request.recipe.force_ocr_source_ids,
+        request.document_processing.model_dump(mode='json', by_alias=True))
+    return parsed.processing_revision
 
 
 def embedding_bindings(request, old_recipe, old_space, target_space, owner):
@@ -62,8 +63,8 @@ def embedding_bindings(request, old_recipe, old_space, target_space, owner):
     from semantica.semantic_artifact_schema import stable_digest
     from semantica.semantic_publication_builder import _source_windows
     from semantica.semantic_source_artifact import _load_parsed_source
-    from semantica.source import source_processing_revision
     refs = {ref.source_id: ref for ref in request.parsed_sources}
+    parser_identities = {}
     with sqlite3.connect(Path(owner.db_path).as_uri() + '?mode=ro', uri=True) as db:
         # Indexed migrated operations include withdrawn sources and need no body hydration.
         has_index = db.execute("SELECT 1 FROM sqlite_master WHERE name='embeddings_embedding_bindings'").fetchone()
@@ -79,7 +80,9 @@ def embedding_bindings(request, old_recipe, old_space, target_space, owner):
                     raise ValueError('Explicit source admission is required for every vector binding')
                 if previous['material'] != source.material_revision or previous['representation'] != refs[source.source_id].representation_revision:
                     raise ValueError('Vector binding differs from admitted immutable source')
-                yield dict(previous=previous, current={**previous, 'recipe': target_space['recipe'], 'space': target_space['binding'], 'parser': parser_identity(request, source)})
+                if source.source_id not in parser_identities:
+                    parser_identities[source.source_id] = parser_identity(request, source)
+                yield dict(previous=previous, current={**previous, 'recipe': target_space['recipe'], 'space': target_space['binding'], 'parser': parser_identities[source.source_id]})
             return
         for source in request.sources:
             ref = refs[source.source_id]
@@ -94,7 +97,7 @@ def embedding_bindings(request, old_recipe, old_space, target_space, owner):
                     ranges=[[start, end]], input_digest=stable_digest([text]))
                 physical = owner.embedding_operation_id(previous)
                 if db.execute('SELECT 1 FROM embeddings_embedding_operations WHERE id=?', (physical,)).fetchone():
-                    yield dict(previous=previous, current={**previous, 'recipe': target_space['recipe'], 'space': target_space['binding'], 'parser': parser_identity(request, source)})
+                    yield dict(previous=previous, current={**previous, 'recipe': target_space['recipe'], 'space': target_space['binding'], 'parser': parsed.processing_revision})
 
 
 def migrate(request, old_recipe, *, apply=False, old_classification_recipe=None, old_embedding_recipe=None):
@@ -144,7 +147,7 @@ def migrate(request, old_recipe, *, apply=False, old_classification_recipe=None,
                                 text = _read_source_projection_text(parsed.reader, previous['window_start'], previous['window_end'])
                                 verify(stage, physical, receipt['accepted_digest'], text)
                                 if apply:
-                                    store.rebind_extraction(previous, {**previous, 'recipe': current, 'parser': parser_identity(request, source)}, stage)
+                                    store.rebind_extraction(previous, {**previous, 'recipe': current, 'parser': parsed.processing_revision}, stage)
                                 report['extractions'] += 1
             if old_classification_recipe is not None:
                 from semantica.triplet_store.classification_records import ClassificationRecords
@@ -213,7 +216,7 @@ def migrate(request, old_recipe, *, apply=False, old_classification_recipe=None,
                         parsed = _load_parsed_source(source, refs[source.source_id], source.source_id in request.recipe.force_ocr_source_ids,
                             request.document_processing.model_dump(mode='json', by_alias=True))
                         previous_parser = read_source_header(parsed.reader)['header']['processingRevision']
-                        parser_rebindings.add((previous_parser, parser_identity(request, source)))
+                        parser_rebindings.add((previous_parser, parsed.processing_revision))
                     owner.migrate_embedding_identity(spaces[1], bindings(), parser_rebindings=parser_rebindings)
                     # Only the main DB file is moved; force WAL contents durable there.
                     with owner._get_connection() as db:

@@ -146,8 +146,8 @@ def test_source_add_change_withdraw_only_resolves_affected_components(tmp_path, 
         if include_extra:
             source = dict(filePath=str(extra), materialRevision=source_content_revision(extra),
                 mimeType='text/plain', name=extra.name, sourceId='source-2')
-            params['sources'].append(source)
             params['parsedSources'].append(_parsed_ref(params, source))
+            params['sources'].append({key: value for key, value in source.items() if key != 'filePath'})
         return params
 
     def build(params):

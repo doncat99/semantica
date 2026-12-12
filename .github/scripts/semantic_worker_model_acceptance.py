@@ -214,7 +214,8 @@ def verify_model_paths(root, destination):
                     "id": "profile:acceptance", "version": "1", "label": "Purpose", "description": "Source purpose",
                     "dimensions": [{"id": "purpose", "label": "Purpose", "cardinality": "single",
                                     "vocabulary": [{"id": "history", "label": "History"}]}]}},
-                "sources": [source_ref, second_ref], "parsedSources": [{key: item[key] for key in
+                "sources": [{key: value for key, value in item.items() if key != "filePath"} for item in (source_ref, second_ref)],
+                "parsedSources": [{key: item[key] for key in
                     ("sourceId", "artifactPath", "artifactDigest", "representationRevision", "readerIndexPath", "readerIndexDigest")} for item in (parsed, second_parsed)],
                 "documentProcessing": {"mode": "local"}, "relays": relays,
                 "release": {key: manifest[key] for key in ("artifactDigest", "schemaDigest", "mediaTypes")}}})

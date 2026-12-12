@@ -635,6 +635,8 @@ def _request(source: Path, output_dir: Path, *, recipe: str = "deterministic", p
         },
     }
     request["params"]["parsedSources"] = [_parsed_ref(request["params"], request["params"]["sources"][0])] if prepare else []
+    if prepare:
+        request["params"]["sources"][0].pop("filePath")
     return request
 
 

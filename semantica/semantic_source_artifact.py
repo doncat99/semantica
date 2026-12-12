@@ -12,7 +12,7 @@ from typing import Any, Callable
 
 from .semantic_artifact_errors import DocumentQualityError, SemanticArtifactError
 from .semantic_artifact_schema import (BindParsedSourceRequest, ParseSourceRequest,
-    ParsedSourceRef, SourceBuildInput, stable_digest)
+    ParsedSourceRef, stable_digest)
 from .source import (SourceQualityError, UnsupportedSourceFormatError, parse_source,
     source_content_revision, source_processing_revision, normalized_processing_profile)
 
@@ -443,6 +443,7 @@ class NativeParsedSource:
     content_hash: str
     parser: str
     parser_version: str
+    processing_revision: str
     locations: _NativeSourceLocations
     native_ranges: _NativeSourceRanges
     windows: _NativeSourceWindows
@@ -455,8 +456,6 @@ def _load_parsed_source(source: Any, ref: ParsedSourceRef, force_ocr: bool, prof
     path = Path(ref.artifact_path).resolve()
     if not path.is_file() or (not completed and _digest_file(path) != ref.artifact_digest):
         raise SemanticArtifactError(f"parsed source artifact digest is invalid: {source.source_id}")
-    if not completed and source_content_revision(Path(source.file_path).resolve()) != source.material_revision:
-        raise SemanticArtifactError(f"source material revision does not match immutable bytes: {source.source_id}")
     from .semantic_document_reader import read_source_header
     # Completed results admit the installed immutable reader; selected ranges
     # retain their digest checks without rehashing either complete file.
@@ -490,6 +489,6 @@ def _load_parsed_source(source: Any, ref: ParsedSourceRef, force_ocr: bool, prof
     _admit_document_quality(document, force_ocr)
     text = _NativeSourceText(reader, payload['sourceCharCount'])
     windows = _NativeWindowRanges(reader, payload['sourceWindowCount'])
-    return NativeParsedSource(text, document, origin, source.material_revision, parser, version,
+    return NativeParsedSource(text, document, origin, source.material_revision, parser, version, payload['processingRevision'],
         _NativeSourceLocations(reader), _NativeSourceRanges(reader),
         _NativeSourceWindows(text, windows), reader, payload.get('documentPageCount'))

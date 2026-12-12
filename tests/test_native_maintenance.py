@@ -34,7 +34,8 @@ def test_source_projection_semantic_rebind_is_offline_exact_and_idempotent(tmp_p
     owner = OxigraphStore(result['semantic_store']['path'])
     try:
         addresses = list(ExtractionRecords.source_projection(owner, request.project_id, identity))
-        previous = dict(source=source.model_dump(mode='json',by_alias=True), representation=revision,
+        historical_source = {**source.model_dump(mode='json', by_alias=True), 'filePath': str(tmp_path / 'source.txt')}
+        previous = dict(source=historical_source, representation=revision,
             mode='model', force_ocr=False, operations=sorted(set(addresses[0]['operations'])))
         old_key = stable_digest(previous)
         ExtractionRecords.source_projection(owner, request.project_id, old_key, iter(addresses))

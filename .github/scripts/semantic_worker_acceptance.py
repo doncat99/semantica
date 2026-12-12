@@ -198,12 +198,16 @@ with tempfile.TemporaryDirectory(prefix="semantica-native-acceptance-") as direc
         result = invoke("semantica.semantic_worker", {"protocol": "semantica.semantic-worker.v1", "id": "native-parse", "method": "parse_source", "params": {
             "source": item, "outputDir": str(scratch / "parsed"), "forceOcr": False, "documentProcessing": {"mode": "local"}}})
         parsed_sources.append({key: result[key] for key in ("sourceId", "artifactPath", "artifactDigest", "representationRevision", "readerIndexPath", "readerIndexDigest")})
+    source.unlink()
+    epub.unlink()
     built = invoke("semantica.semantic_worker", {"protocol": "semantica.semantic-worker.v1", "id": "native-build", "method": "build_semantic_artifacts", "params": {
         "projectId": "native", "inputRevision": "sha256:" + "1" * 64, "outputDir": str(scratch / "output"),
         "nativeCacheDir": str(scratch / "native-cache"), "nativeStoreDir": str(scratch / "native-store"),
         "organizationReports": {"baseUrl": "http://127.0.0.1:9021/v1/products/semantic-organization",
             "authorizationEnv": "OPENAI_API_KEY", "recipeDigest": "sha256:" + "1" * 64},
-        "recipe": {"id": "deterministic", "version": "1", "forceOcrSourceIds": []}, "sources": sources, "parsedSources": parsed_sources, "documentProcessing": {"mode": "local"},
+        "recipe": {"id": "deterministic", "version": "1", "forceOcrSourceIds": []},
+        "sources": [{key: value for key, value in item.items() if key != "filePath"} for item in sources],
+        "parsedSources": parsed_sources, "documentProcessing": {"mode": "local"},
         "release": {key: manifest[key] for key in ("artifactDigest", "schemaDigest", "mediaTypes")},
         "relays": {key: {"authorizationEnv": "OPENAI_API_KEY", "baseUrl": "http://127.0.0.1:9021/v1/" + endpoint, "modelId": "nvidia/llama-nemotron-embed-vl-1b-v2:free", "capability": capability, "receipts": "required",
             **({"contextWindowTokens": 500000, "maxOutputTokens": 393216} if key == "model" else {})}

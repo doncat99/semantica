@@ -33,7 +33,6 @@ from pydantic_core import PydanticCustomError
 from .semantic_extraction_recipe import (
     extraction_recipe as _extraction_recipe, classification_recipe as _classification_recipe,
 )
-from .source import source_processing_revision
 from .semantic_artifact_errors import DocumentQualityError, SemanticArtifactError, ModelOutputError
 from .semantic_source_artifact import (
     _digest_bytes, _digest_file, _safe_id, _write_json, parse_source_artifact,
@@ -58,7 +57,6 @@ from .semantic_artifact_schema import (
     KnowledgeTopic,
     ModelReceipt,
     SemanticArtifactBuildRequest,
-    SourceBuildInput,
     ParseSourceRequest,
     BindParsedSourceRequest,
     ParsedSourceRef,
@@ -832,13 +830,12 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
     lock = threading.Lock()
     recipe = _extraction_recipe(request)
     bindings = []
-    for source, force_ocr, _ in parsed_sources:
+    for source, force_ocr, parsed in parsed_sources:
         ref = next(ref for ref in request.parsed_sources if ref.source_id == source.source_id)
         bindings.append(dict(project=request.project_id, source=source.source_id,
             material=source.material_revision, representation=ref.representation_revision,
             recipe=recipe, specification=request.recipe.extraction_spec.digest if request.recipe.extraction_spec else 'none',
-            parser=source_processing_revision(Path(source.file_path), name=source.name, mime_type=source.mime_type,
-                force_ocr=force_ocr, document_processing=request.document_processing.model_dump(mode='json', by_alias=True))))
+            parser=parsed.processing_revision))
 
     def phase(stage, jobs, handler, destination, base, span):
         completed = restored = 0

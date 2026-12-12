@@ -57,7 +57,7 @@ def _build_request_payload():
         "organizationReports": {"baseUrl": "http://127.0.0.1:9021/v1/products/semantic-organization",
             "authorizationEnv": "OPENAI_API_KEY", "recipeDigest": H1},
         "parsedSources": [{"artifactDigest": H2, "artifactPath": "/tmp/parsed.json", "readerIndexPath": "/tmp/reader.sqlite", "readerIndexDigest": H1, "sourceId": "source-1", "representationRevision": H3}],
-        "sources": [{"filePath": "/tmp/source.pdf", "materialRevision": "b3-" + "7" * 64, "mimeType": "application/pdf", "name": "source.pdf", "sourceId": "source-1"}],
+        "sources": [{"materialRevision": "b3-" + "7" * 64, "mimeType": "application/pdf", "name": "source.pdf", "sourceId": "source-1"}],
         "recipe": {"forceOcrSourceIds": [], "id": "deterministic", "version": "1"},
         "relays": {
             "embedding": {"authorizationEnv": "OPENAI_API_KEY", "baseUrl": "http://127.0.0.1:9021/v1/embeddings", "capability": "knowledge.publication.embed", "modelId": "embedding-1", "receipts": "required"},
@@ -192,7 +192,7 @@ def test_build_request_preserves_extraction_specification():
 def test_build_request_rejects_unsafe_release_and_source_boundaries():
     bad = _build_request_payload()
     bad["sources"][0]["filePath"] = "relative/source.pdf"
-    with pytest.raises(ValidationError, match="absolute"):
+    with pytest.raises(ValidationError, match="Extra inputs"):
         SemanticArtifactBuildRequest.model_validate(bad)
 
     bad = _build_request_payload()

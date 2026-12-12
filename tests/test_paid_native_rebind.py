@@ -16,6 +16,19 @@ OLD = 'sha256:' + '1' * 64
 NEW = 'sha256:' + '2' * 64
 
 
+def test_parser_identity_uses_the_admitted_representation_without_original(tmp_path):
+    from semantica.semantic_artifact_schema import SemanticArtifactBuildRequest
+    from semantica.source import source_processing_revision
+    from tests.test_semantic_artifact import _request
+    source = tmp_path / 'source.txt'
+    source.write_text('Ada designed the Engine.', encoding='utf-8')
+    expected = source_processing_revision(source, name=source.name, mime_type='text/plain', force_ocr=False,
+                                          document_processing={'mode': 'local'})
+    request = SemanticArtifactBuildRequest.model_validate(_request(source, tmp_path / 'output')['params'])
+    source.unlink()
+    assert maintenance.parser_identity(request, request.sources[0]) == expected
+
+
 def fixture(tmp_path, monkeypatch):
     import semantica.semantic_publication_builder as builder
     import semantica.semantic_source_artifact as sources
@@ -33,7 +46,8 @@ def fixture(tmp_path, monkeypatch):
     monkeypatch.setattr(maintenance, 'parser_identity', lambda *a: 'parser')
     import semantica.semantic_document_reader as reader
     monkeypatch.setattr(reader, 'read_source_header', lambda *a: {'header': {'processingRevision': 'parser'}})
-    monkeypatch.setattr(sources, '_load_parsed_source', lambda *a: SimpleNamespace(reader='reader'))
+    monkeypatch.setattr(sources, '_load_parsed_source', lambda source, *_: SimpleNamespace(
+        reader='reader', processing_revision=maintenance.parser_identity(request, source)))
     monkeypatch.setattr(builder, '_read_source_projection_text', lambda reader, start, end: helper['TEXT'][start:end])
     return request
 

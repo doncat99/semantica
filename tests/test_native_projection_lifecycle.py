@@ -42,7 +42,7 @@ def test_path_and_display_name_do_not_rebuild_completed_projection(tmp_path, mon
         from copy import deepcopy
         result = deepcopy(admitted_request)
         if change in {'path', 'both'}:
-            result['params']['sources'][0]['filePath'] = str(moved)
+            (tmp_path / 'source.txt').replace(moved)
         if change in {'name', 'both'}:
             result['params']['sources'][0]['name'] = 'Display name changed.txt'
         return result

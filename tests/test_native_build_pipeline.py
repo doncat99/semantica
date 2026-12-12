@@ -253,8 +253,8 @@ def test_native_identity_components_match_project_oracle_across_sources_and_rest
     from semantica.source import source_content_revision
     other={**raw['sources'][0],'sourceId':'source-2','filePath':str(second),
            'name':second.name,'materialRevision':source_content_revision(second)}
-    raw['sources'].append(other)
     raw['parsedSources'].append(_parsed_ref(raw,other))
+    raw['sources'].append({key: value for key, value in other.items() if key != 'filePath'})
     monkeypatch.setattr(builder,'_extract_project_sources',lambda *a,**kw:[(None,[],[])])
     monkeypatch.setattr(builder,'_explanation_reports',lambda *a,**kw:([],[]))
     monkeypatch.setattr(builder,'_grounded_topics',lambda *a,**kw:[])

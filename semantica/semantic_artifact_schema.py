@@ -336,18 +336,24 @@ class ModelReceipt(KernelModel, DigestModel):
 
 
 
-class SourceBuildInput(KernelModel):
-    """Immutable absolute-path source granted by the host for one build.
+class SourceManifest(KernelModel):
+    """Immutable source identity used with an admitted parsed representation."""
 
-    The host resolves authorization, symlinks, and file existence before launch;
-    this contract intentionally carries no bearer token or remote URL.
-    """
-
-    file_path: str = Field(alias="filePath")
     material_revision: str = Field(alias="materialRevision", pattern=MATERIAL_REVISION_PATTERN)
     mime_type: str = Field(alias="mimeType")
     name: str
     source_id: str = Field(alias="sourceId")
+
+    @field_validator("mime_type", mode="after")
+    @classmethod
+    def validate_mime_type(cls, value: str) -> str:
+        return _validate_media_type(value, "source mimeType")
+
+
+class SourceBuildInput(SourceManifest):
+    """An authorized original file granted to a parser for one operation."""
+
+    file_path: str = Field(alias="filePath")
 
     @field_validator("file_path", mode="after")
     @classmethod
@@ -355,12 +361,6 @@ class SourceBuildInput(KernelModel):
         if not isabs(value):
             raise ValueError("source filePath must be absolute")
         return value
-
-    @field_validator("mime_type", mode="after")
-    @classmethod
-    def validate_mime_type(cls, value: str) -> str:
-        return _validate_media_type(value, "source mimeType")
-
 
 
 
@@ -540,7 +540,7 @@ class SemanticArtifactBuildRequest(DigestModel):
     recipe: RecipeRef
     relays: Dict[str, RelayRef]
     release: ReleaseRef
-    sources: List[SourceBuildInput]
+    sources: List[SourceManifest]
     parsed_sources: List[ParsedSourceRef] = Field(alias="parsedSources")
     document_processing: DocumentProcessingProfile = Field(default_factory=DocumentProcessingProfile, alias="documentProcessing")
     # Caller-verified identity properties supply vetoes, not mandatory merge keys.

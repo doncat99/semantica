@@ -298,7 +298,6 @@ def pending_candidates(request, scope):
     from semantica.semantic_publication_builder import (_source_windows, _window_grounding_context,
         _extraction_context_batches, _input_token_budget, stable_digest)
     from semantica.semantic_source_artifact import _load_parsed_source, _window_native_ranges
-    from semantica.source import source_processing_revision
     from semantica.triplet_store.extraction_records import operation_identity
     from semantica.vector_store.sqlite_vec_store import SQLiteVecStore
     from semantica.semantic_extract.cache import ExtractionCache
@@ -307,9 +306,7 @@ def pending_candidates(request, scope):
     force = source.source_id in request.recipe.force_ocr_source_ids
     parsed = _load_parsed_source(source, ref, force, request.document_processing.model_dump(mode='json', by_alias=True))
     base = dict(project=request.project_id, source=source.source_id, material=source.material_revision,
-        representation=ref.representation_revision, recipe=scope['recipe'], parser=source_processing_revision(
-            Path(source.file_path), name=source.name, mime_type=source.mime_type, force_ocr=force,
-            document_processing=request.document_processing.model_dump(mode='json', by_alias=True)))
+        representation=ref.representation_revision, recipe=scope['recipe'], parser=parsed.processing_revision)
     keys = ExtractionCache()
     for start, end, text in _source_windows(parsed):
         if scope.get('window') is not None and [start, end] != scope['window']:

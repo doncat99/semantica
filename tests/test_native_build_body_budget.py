@@ -26,8 +26,8 @@ def project_request(root, *, recipe="deterministic", count=4, repeats=8):
         path.write_text(f"Source {index}.\n" + body)
         source = dict(template, filePath=str(path), name=path.name,
                       sourceId=f"source-{index}", materialRevision=source_content_revision(path))
-        raw["sources"].append(source)
         raw["parsedSources"].append(_parsed_ref(raw, source))
+        raw["sources"].append({key: value for key, value in source.items() if key != "filePath"})
     return SemanticArtifactBuildRequest.model_validate(raw)
 
 
@@ -140,7 +140,7 @@ def test_single_source_still_uses_the_requested_parallel_window_budget(tmp_path,
         return ({"entities": [], "relations": []}, [], False)
 
     monkeypatch.setattr(builder, "_extract_window", extract)
-    monkeypatch.setattr(builder, "_embed_texts", lambda texts, relay: ([[1.] for _ in texts], SimpleNamespace()))
+    monkeypatch.setattr(builder, "_embed_texts", lambda texts, relay, *, read_texts: ([[1.] for _ in read_texts()], SimpleNamespace()))
     sources, request = scheduling_request(tmp_path, [("one", "abcd")], 2)
     results = builder._extract_project_sources(sources, request, None)
     assert sorted(calls) == [0, 1, 2, 3]
@@ -175,15 +175,17 @@ def test_scheduler_retains_addresses_and_only_active_window_bodies(tmp_path, mon
         assert all(not isinstance(value, str) for job in jobs for value in job[2])
         return parallel_map(jobs, *args, **kwargs)
 
-    def extract(*args):
+    def extract(text, relay, spec, locations, item, formula_semantics):
+        body = text[item[0]:item[1]]
         with lock:
             samples.append(sum(ref() is not None for ref in references))
+        assert body
         return {'entities': [], 'relations': []}, [], False
 
     monkeypatch.setattr(builder, '_native_parallel_map', inspect)
     monkeypatch.setattr(reader, 'read_source_text_range', observe_read)
     monkeypatch.setattr(builder, '_extract_window', extract)
-    monkeypatch.setattr(builder, '_embed_texts', lambda values, relay: ([[1.] for _ in values], SimpleNamespace()))
+    monkeypatch.setattr(builder, '_embed_texts', lambda values, relay, *, read_texts: ([[1.] for _ in read_texts()], SimpleNamespace()))
     sources, request = scheduling_request(tmp_path, [('one', text)], 3, window_chars=100)
     result = builder._extract_project_sources(sources, request, None)
     assert len(result[0][1]) == 80
