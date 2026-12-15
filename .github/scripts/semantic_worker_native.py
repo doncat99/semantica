@@ -189,6 +189,8 @@ def cached_headless_macos_python_is_valid(platform_lock, output):
 def prepare(target, output, *, include_office=False):
     lock = json.loads(Path(".github/requirements/semantic-worker-native.json").read_text())
     platform = lock["platforms"][target]
+    if include_office and "officeUrl" not in platform:
+        raise ValueError(f"Office runtime is not available for {target}")
     output.mkdir(parents=True, exist_ok=True)
     if target == "darwin-arm64":
         if cached_headless_macos_python_is_valid(platform, output):
@@ -235,7 +237,7 @@ def prepare(target, output, *, include_office=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("target", choices=["darwin-arm64", "linux-x64", "win-x64"])
+    parser.add_argument("target", choices=["darwin-arm64", "linux-x64", "linux-arm64", "win-x64"])
     parser.add_argument("output", type=Path)
     parser.add_argument("--office", action="store_true", help="also prepare the independently released Office capability")
     args = parser.parse_args()

@@ -40,14 +40,17 @@ def release_matrix(include_gpu: bool, target: str = "all") -> dict:
     if target != "all" and target not in config["targets"]:
         raise ValueError(f"unsupported qualification target: {target}")
     target_filter = target
-    runners = {"darwin-arm64": "macos-15", "linux-x64": "ubuntu-24.04", "win-x64": "windows-2022"}
-    return {"include": [
+    runners = {"darwin-arm64": "macos-15", "linux-x64": "ubuntu-24.04", "linux-arm64": "ubuntu-24.04-arm", "win-x64": "windows-2022"}
+    variants = [
         {"runner": runners[target], "target": target,
          "python": config["targets"][target]["python"], "acceleration": profile}
         for profile, settings in config["accelerationProfiles"].items()
-        if profile == "cpu" or include_gpu
         for target in settings["targets"] if target_filter == "all" or target == target_filter
-    ]}
+        if include_gpu or profile == config["targets"][target]["defaultAcceleration"]
+    ]
+    if not variants:
+        raise ValueError(f"no release variants configured for {target}")
+    return {"include": variants}
 
 
 def build_bundle(args: argparse.Namespace) -> None:
@@ -99,7 +102,7 @@ def main() -> None:
 
     matrix = subparsers.add_parser("matrix")
     matrix.add_argument("--include-gpu", action="store_true")
-    matrix.add_argument("--target", default="all", choices=["all", "darwin-arm64", "linux-x64", "win-x64"])
+    matrix.add_argument("--target", default="all", choices=["all", "darwin-arm64", "linux-x64", "linux-arm64", "win-x64"])
 
     bundle = subparsers.add_parser("bundle")
     bundle.add_argument("--target", required=True)

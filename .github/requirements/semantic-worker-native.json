@@ -25,6 +25,10 @@
       "officeSha256": "fd0e8f8f2408dd2e5b90286e60f3f97cf566ba441cd48cfc5bcc68067303e0bc",
       "officeExecutable": "program/soffice"
     },
+    "linux-arm64": {
+      "pythonUrl": "https://github.com/astral-sh/python-build-standalone/releases/download/20250612/cpython-3.12.11%2B20250612-aarch64-unknown-linux-gnu-install_only.tar.gz",
+      "pythonSha256": "19e8d91b8c5cdb41c485e0d7daa726db6dd64c9a459029f738d5e55ad8da7c6f"
+    },
     "win-x64": {
       "pythonUrl": "https://github.com/astral-sh/python-build-standalone/releases/download/20250612/cpython-3.12.11%2B20250612-x86_64-pc-windows-msvc-install_only.tar.gz",
       "pythonSha256": "7b93afa91931dbc37b307a81b8680b30193736b5ef29a44ef6452f702c306e7a",

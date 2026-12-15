@@ -19,7 +19,7 @@ def test_all_worker_profiles_include_the_native_typed_schema_dependency():
 def test_all_worker_locks_pin_the_native_store_dependency():
     import re
     locks = sorted((Path(__file__).parents[1] / ".github/requirements").glob("semantic-worker-*.lock"))
-    assert len(locks) == 6
+    assert len(locks) == 7
     for lock in locks:
         assert re.search(r"^pyoxigraph==\S+$", lock.read_text(), re.M), lock.name
 
@@ -34,12 +34,22 @@ def test_worker_locks_include_headless_opencv_used_by_tableformer_and_ocr():
 
 def test_worker_locks_use_pymupdf_without_pdfium():
     locks = sorted((Path(__file__).parents[1] / ".github/requirements").glob("semantic-worker-*.lock"))
-    assert len(locks) == 6
+    assert len(locks) == 7
     for lock in locks:
         contents = lock.read_text().lower()
         assert "pdfium" not in contents, lock.name
         assert "pymupdf==1.28.2" in contents, lock.name
         assert "rapidocr==3.10.0" in contents, lock.name
+
+
+def test_linux_arm64_cuda_lock_is_independently_resolved_for_native_wheels():
+    lock = Path(__file__).parents[1] / ".github/requirements/semantic-worker-linux-arm64-cuda.lock"
+    command = lock.read_text().splitlines()[1]
+    assert "--python-platform aarch64-manylinux_2_34" in command
+    assert "--torch-backend cu130" in command
+    assert "--only-binary :all:" in command
+    assert "--constraint" not in command
+    assert "linux-x64" not in lock.read_text()
 
 
 def test_darwin_native_lock_pins_headless_source_runtime():
@@ -272,11 +282,12 @@ def test_model_acceptance_queries_the_worker_artifact(tmp_path, monkeypatch):
 
 def test_release_config_declares_all_supported_targets():
     config = json.loads((Path(__file__).parents[1] / ".github/semantic-worker-release.json").read_text())
-    assert set(config["targets"]) == {"darwin-arm64", "linux-x64", "win-x64"}
+    assert set(config["targets"]) == {"darwin-arm64", "linux-x64", "linux-arm64", "win-x64"}
 
 
 @pytest.mark.parametrize(("target", "profile", "extra"), [
     ("linux-x64", "cuda", "semantic-worker-cuda"),
+    ("linux-arm64", "cuda", "semantic-worker-cuda"),
     ("win-x64", "directml", "semantic-worker-directml"),
     ("darwin-arm64", "cpu", "semantic-worker"),
 ])
@@ -302,6 +313,7 @@ def test_bundle_command_forwards_supported_profile(tmp_path, monkeypatch, target
 
 @pytest.mark.parametrize(("target", "profile", "ort", "torch"), [
     ("linux-x64", "cuda", "onnxruntime-gpu", "cu130"),
+    ("linux-arm64", "cuda", "onnxruntime-gpu", "cu130"),
     ("win-x64", "cuda", "onnxruntime-gpu", "cu130"),
     ("win-x64", "directml", "onnxruntime-directml", "cpu"),
 ])
@@ -318,10 +330,15 @@ def test_unsupported_profile_rejected_before_build(tmp_path, monkeypatch):
         module.build_bundle(Namespace(target="linux-x64", acceleration="directml"))
 
 
-def test_release_matrix_keeps_cpu_default_and_gpu_variants_separate():
-    assert len(module.release_matrix(False)["include"]) == 3
+def test_release_matrix_includes_arm_cuda_by_default_and_optional_gpu_variants():
+    defaults = module.release_matrix(False)["include"]
+    assert [(item["target"], item["acceleration"]) for item in defaults] == [
+        ("darwin-arm64", "cpu"), ("linux-x64", "cpu"),
+        ("win-x64", "cpu"), ("linux-arm64", "cuda"),
+    ]
     variants = module.release_matrix(True)["include"]
-    assert len(variants) == 6
+    assert len(variants) == 7
+    assert {("linux-arm64", "cuda")} <= {(v["target"], v["acceleration"]) for v in variants}
     assert {(v["target"], v["acceleration"]) for v in variants if v["acceleration"] == "directml"} == {("win-x64", "directml")}
 
 
@@ -330,6 +347,14 @@ def test_single_platform_qualification_keeps_exact_target_and_rejects_unknown():
             module.release_matrix(False, "win-x64")["include"]] == [("win-x64", "cpu")]
     with pytest.raises(ValueError, match="unsupported qualification target"):
         module.release_matrix(False, "typo")
+
+
+@pytest.mark.parametrize("include_gpu", [False, True])
+def test_linux_arm64_qualification_uses_cuda_and_arm_runner(include_gpu):
+    assert module.release_matrix(include_gpu, "linux-arm64")["include"] == [{
+        "runner": "ubuntu-24.04-arm", "target": "linux-arm64",
+        "python": "python/bin/python3", "acceleration": "cuda",
+    }]
 
 
 def test_single_platform_qualification_cannot_publish():

@@ -8,12 +8,12 @@ on:
       qualification_target:
         type: choice
         default: all
-        options: [all, darwin-arm64, linux-x64, win-x64]
+        options: [all, darwin-arm64, linux-x64, linux-arm64, win-x64]
         description: 'Qualify one platform without publishing; all is required for release'
       gpu_profiles:
         type: boolean
         default: false
-        description: 'Also build CUDA and DirectML variants (requires corrected pinned OCR dependencies)'
+        description: 'Also build optional x64 CUDA and DirectML variants; ARM64 CUDA is always included'
 
 permissions:
   contents: read

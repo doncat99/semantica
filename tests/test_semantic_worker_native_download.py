@@ -4,6 +4,8 @@ import io
 from pathlib import Path
 import urllib.error
 
+import pytest
+
 
 SCRIPT = Path(__file__).parents[1] / ".github" / "scripts" / "semantic_worker_native.py"
 SPEC = importlib.util.spec_from_file_location("semantic_worker_native", SCRIPT)
@@ -54,6 +56,34 @@ def test_core_prepare_does_not_fetch_office_inputs(tmp_path, monkeypatch):
 
     assert len(downloads) == 1
     assert "python-build-standalone" in downloads[0]
+
+
+def test_linux_arm64_prepare_uses_pinned_aarch64_python(tmp_path, monkeypatch):
+    downloads = []
+
+    class Archive:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def extractall(self, *_args, **_kwargs):
+            return None
+
+    monkeypatch.setattr(MODULE, "download", lambda url, *_args: downloads.append(url))
+    monkeypatch.setattr(MODULE.tarfile, "open", lambda *_args: Archive())
+
+    MODULE.prepare("linux-arm64", tmp_path)
+
+    assert len(downloads) == 1
+    assert "aarch64-unknown-linux-gnu" in downloads[0]
+
+
+def test_linux_arm64_optional_office_rejected_before_download(tmp_path, monkeypatch):
+    monkeypatch.setattr(MODULE, "download", lambda *_args: pytest.fail("unexpected download"))
+    with pytest.raises(ValueError, match="Office runtime is not available for linux-arm64"):
+        MODULE.prepare("linux-arm64", tmp_path, include_office=True)
 
 
 def test_headless_macos_python_enables_loadable_sqlite_extensions(tmp_path):
