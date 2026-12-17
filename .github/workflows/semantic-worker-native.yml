@@ -92,7 +92,7 @@ jobs:
           path: |
             native-inputs/python
             native-inputs/python-release.json
-          key: macos-arm64-python-${{ hashFiles('.github/scripts/semantic_worker_native.py', '.github/requirements/semantic-worker-native.json', '.github/workflows/semantic-worker-native.yml') }}
+          key: macos-arm64-python-${{ hashFiles('.github/scripts/semantic_worker_native.py', '.github/requirements/semantic-worker-native.json') }}
       - name: Fetch immutable native inputs
         run: uv run --no-project --python 3.12 .github/scripts/semantic_worker_native.py '${{ matrix.target }}' native-inputs
       - name: Save qualified macOS Python runtime
@@ -116,9 +116,26 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: native-inputs/macos-native-deps
-          key: macos-arm64-cp312-native-${{ hashFiles('.github/scripts/build_macos_native_deps.py', '.github/requirements/semantic-worker-darwin-arm64.lock', 'semantica/bundle.py', '.github/workflows/semantic-worker-native.yml') }}
-      - name: Qualify official macOS wheels and build Torch with public Accelerate and MPS
+          key: macos-arm64-cp312-native-${{ hashFiles('.github/scripts/build_macos_native_deps.py', '.github/requirements/semantic-worker-darwin-arm64.lock', 'semantica/bundle.py') }}
+          restore-keys: |
+            macos-arm64-cp312-native-b8347a8ed73946ddca75abe65e82e654bd774ca5139cbf6fe778375cd9d9c08c
+      - name: Validate restored legacy macOS scientific cache
         if: matrix.target == 'darwin-arm64' && steps.macos-wheels.outputs.cache-hit != 'true'
+        id: legacy-macos-wheels
+        run: |
+          valid=false
+          if [[ -f native-inputs/macos-native-deps/native-deps-release.json ]] \
+            && [[ "$(git hash-object .github/scripts/build_macos_native_deps.py)" == c4ec209e18fbd95c7e52dfc92ddcde4f60b2dcf4 ]] \
+            && [[ "$(git hash-object .github/requirements/semantic-worker-darwin-arm64.lock)" == 7ee4c91ee0752895ae7e88f79d2c6a6e7cf9f8f9 ]] \
+            && [[ "$(git hash-object semantica/bundle.py)" == d39f56915cdccf48c2d29abeccf0540b1454c278 ]]; then
+            valid=true
+          fi
+          echo "valid=$valid" >> "$GITHUB_OUTPUT"
+      - name: Clear non-matching macOS scientific cache
+        if: matrix.target == 'darwin-arm64' && steps.macos-wheels.outputs.cache-hit != 'true' && steps.legacy-macos-wheels.outputs.valid != 'true'
+        run: rm -rf native-inputs/macos-native-deps
+      - name: Qualify official macOS wheels and build Torch with public Accelerate and MPS
+        if: matrix.target == 'darwin-arm64' && steps.macos-wheels.outputs.cache-hit != 'true' && steps.legacy-macos-wheels.outputs.valid != 'true'
         run: |
           native-inputs/${{ matrix.python }} -I -B .github/scripts/build_macos_native_deps.py \
             --python native-inputs/${{ matrix.python }} \

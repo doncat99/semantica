@@ -363,6 +363,28 @@ def test_single_platform_qualification_cannot_publish():
     assert workflow["jobs"]["publish"]["if"] == "${{ !inputs.qualification_target || inputs.qualification_target == 'all' }}"
 
 
+def test_macos_cache_keys_track_artifact_inputs_not_workflow_layout():
+    import yaml
+    workflow = yaml.safe_load((SCRIPT.parent.parent / "workflows/semantic-worker-native.yml").read_text())
+    steps = workflow["jobs"]["native"]["steps"]
+    caches = {step["name"]: step["with"] for step in steps if step.get("uses", "").startswith("actions/cache")}
+    assert caches["Restore qualified macOS Python runtime"]["key"] == (
+        "macos-arm64-python-${{ hashFiles('.github/scripts/semantic_worker_native.py', "
+        "'.github/requirements/semantic-worker-native.json') }}"
+    )
+    assert caches["Restore qualified macOS scientific wheel inputs"]["key"] == (
+        "macos-arm64-cp312-native-${{ hashFiles('.github/scripts/build_macos_native_deps.py', "
+        "'.github/requirements/semantic-worker-darwin-arm64.lock', 'semantica/bundle.py') }}"
+    )
+    assert caches["Restore qualified macOS scientific wheel inputs"]["restore-keys"].strip() == (
+        "macos-arm64-cp312-native-b8347a8ed73946ddca75abe65e82e654bd774ca5139cbf6fe778375cd9d9c08c"
+    )
+    legacy_validation = next(step for step in steps if step.get("name") == "Validate restored legacy macOS scientific cache")
+    assert "git hash-object .github/scripts/build_macos_native_deps.py" in legacy_validation["run"]
+    assert "git hash-object .github/requirements/semantic-worker-darwin-arm64.lock" in legacy_validation["run"]
+    assert "git hash-object semantica/bundle.py" in legacy_validation["run"]
+
+
 def test_query_acceptance_preserves_primary_exception_and_closes_diagnostics(monkeypatch):
     from io import StringIO
     script = SCRIPT.with_name("semantic_worker_model_acceptance.py")

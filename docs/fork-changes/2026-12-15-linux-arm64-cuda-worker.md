@@ -77,3 +77,8 @@ release artifact.
 - Added the default-four and ARM64-without-opt-in regressions first. They reproduced the missing default artifact. After the owner fix, the existing release/native-download/bundle suite passes 85 tests. Matrix CLI checks cover the default four, ARM64-only selection and all seven variants.
 - OntoScience App packaging continues to select its existing desktop platform artifact. The new worker artifact is published alongside those platform artifacts for execution-node use. No host runtime pin, product/package version, persisted contract or customer data was changed. This build-tooling change remains `no-case`, with the native regression suite as its primary verification owner and no baseline adjustment.
 - Changes remain local and uncommitted. GitHub Actions execution, remote publication and physical Spark GPU inference remain pending.
+
+### 2026-12-17 macOS cache-key follow-up
+
+- Added [macOS worker cache key record](2026-12-17-macos-worker-cache-keys.md). The existing workflow hashed its complete YAML file into both macOS cache keys, so the unrelated ARM64 CUDA workflow edit invalidated the scientific-wheel cache. The cache keys now follow their content-producing files and include guarded exact legacy restores.
+- Focused regression evidence: `tests/test_semantic_worker_release.py` cache-key tests pass. Hosted validation of the updated workflow remains pending because the active App release run was dispatched before this correction.
