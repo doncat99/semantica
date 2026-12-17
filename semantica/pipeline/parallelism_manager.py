@@ -62,6 +62,7 @@ class Task:
     priority: int = 0
     max_attempts: int = 1
     on_retry: Optional[Callable] = None
+    stop_event: Any = None
 
 
 @dataclass
@@ -93,9 +94,14 @@ def _execute_task(task: Task) -> ParallelExecutionResult:
                                                execution_time=time.perf_counter() - started, attempts=attempt)
             delay_ms = max([1000 * attempt] + [delay for cause in chain
                            if type(delay := getattr(cause, 'retry_after_ms', None)) is int and delay >= 0])
+            if task.stop_event is not None:
+                if task.stop_event.wait(delay_ms / 1000):
+                    return ParallelExecutionResult(task_id=task.task_id, success=False, error=error,
+                        execution_time=time.perf_counter() - started, attempts=attempt)
+            else:
+                time.sleep(delay_ms / 1000)
             if task.on_retry:
                 task.on_retry(attempt + 1, delay_ms, error)
-            time.sleep(delay_ms / 1000)
 
 
 class _TransportFailure(Exception):
@@ -445,7 +451,8 @@ class ParallelismManager:
         stop_dispatch = False
 
         def submit_next():
-            if not stop_dispatch:
+            stop_event = options.get('stop_event')
+            if not stop_dispatch and not (stop_event is not None and stop_event.is_set()):
                 task = next(remaining, None)
                 if task is not None:
                     pending.add(executor.submit(_execute_task, task))

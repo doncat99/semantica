@@ -733,10 +733,11 @@ class BaseProvider:
                 retry_after_ms = getattr(error, "retry_after_ms", None)
                 if not isinstance(retry_after_ms, int) or isinstance(retry_after_ms, bool) or retry_after_ms < 0:
                     retry_after_ms = 1_000
-                time.sleep(retry_after_ms / 1_000)
+                self._wait_for_typed_retry(retry_after_ms / 1_000)
                 continue
             self._reject_last_typed_attempt()
             if attempt + 1 < attempts:
+                self._wait_for_typed_retry(0)
                 feedback = json.dumps(validation_feedback or last_error.diagnostic or {"code": last_error.code},
                                       ensure_ascii=False, separators=(",", ":"))
                 current_prompt = (
@@ -755,6 +756,10 @@ class BaseProvider:
         while isinstance(cause, ProcessingError) and cause.__cause__ is not None:
             cause = cause.__cause__
         raise failure from cause
+
+    def _wait_for_typed_retry(self, delay_seconds: float) -> None:
+        """Wait at the native retry boundary; providers may compose cancellation."""
+        time.sleep(delay_seconds)
 
     def _reject_last_typed_attempt(self) -> None:
         """Discard a durable relay response that failed typed validation.

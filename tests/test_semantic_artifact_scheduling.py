@@ -69,6 +69,137 @@ def test_healthy_relay_is_parallel_and_recovery_is_single_probe():
     assert len(entries) == 4
 
 
+def test_draining_wakes_cooldown_without_sending_another_request():
+    drain = builder._BuildDrain()
+    gate = builder._RelayCooldown()
+    with pytest.raises(builder.SemanticArtifactError):
+        with gate.admit(drain):
+            raise builder.SemanticArtifactError('timeout', retryable=True, retry_after_ms=60000)
+    entered = threading.Event()
+    def waiting():
+        entered.set()
+        with gate.admit(drain):
+            pytest.fail('draining must not admit a new paid request')
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(waiting)
+        assert entered.wait(1)
+        drain.stop(builder.SemanticArtifactError('quota', retryable=False))
+        with pytest.raises(builder.SemanticArtifactError, match='draining'):
+            future.result(timeout=1)
+
+
+def test_provider_retry_wait_is_interruptible_and_not_counted_as_a_retry():
+    drain = builder._BuildDrain()
+    entered = threading.Event()
+    counts = {}
+    def activity(key, delta):
+        counts[key] = counts.get(key, 0) + delta
+        if key == 'waitingRequests' and delta > 0:
+            entered.set()
+    def wait():
+        token = builder._active_build_drain.set(drain)
+        activity_token = builder._active_build_activity.set(activity)
+        try:
+            builder._ProjectModelProvider(SimpleNamespace(model_id='test'))._wait_for_typed_retry(60)
+        finally:
+            builder._active_build_activity.reset(activity_token)
+            builder._active_build_drain.reset(token)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(wait)
+        assert entered.wait(1)
+        drain.stop(builder.SemanticArtifactError('quota', retryable=False))
+        with pytest.raises(builder.SemanticArtifactError, match='draining'):
+            future.result(timeout=1)
+    assert counts == {'waitingRequests': 0}
+
+
+def test_task_retry_wait_does_not_admit_or_count_retry_after_stop():
+    stop = threading.Event()
+    attempts, retries = [], []
+    def fail():
+        attempts.append(1)
+        stop.set()
+        raise builder.SemanticArtifactError('timeout', retryable=True, retry_after_ms=60000)
+    from semantica.pipeline.parallelism_manager import _execute_task
+    result = _execute_task(Task('task', fail, max_attempts=2, stop_event=stop,
+        on_retry=lambda *args: retries.append(args)))
+    assert not result.success and result.attempts == 1
+    assert attempts == [1] and retries == []
+
+
+@pytest.mark.parametrize('batch_count', [1, 2])
+def test_drain_preserves_last_completed_batch_and_stops_followups(monkeypatch, batch_count):
+    drain = builder._BuildDrain()
+    completed, calls = [], []
+    monkeypatch.setattr(builder, '_window_grounding_context', lambda *args: {})
+    monkeypatch.setattr(builder, '_extraction_context_batches', lambda *args: iter(range(batch_count)))
+    monkeypatch.setattr(builder, '_input_token_budget', lambda *args: 1000)
+    def extract(*args, **kwargs):
+        calls.append(1)
+        drain.stop(builder.SemanticArtifactError('quota', retryable=False))
+        return {'entities': [], 'relations': []}, [], False
+    monkeypatch.setattr(builder, '_extract_window_context', extract)
+    token = builder._active_build_drain.set(drain)
+    activity = builder._active_build_activity.set(lambda key, delta: completed.append((key, delta)))
+    try:
+        if batch_count == 1:
+            assert builder._extract_window('a', None, None, None, (0, 1))[0] == {'entities': [], 'relations': []}
+        else:
+            with pytest.raises(builder.SemanticArtifactError, match='draining'):
+                builder._extract_window('a', None, None, None, (0, 1))
+    finally:
+        builder._active_build_activity.reset(activity)
+        builder._active_build_drain.reset(token)
+    assert calls == [1]
+    assert completed == [('completedBatches', 1)]
+
+
+def test_permanent_failure_drains_requests_and_prevents_followup_batches(tmp_path, monkeypatch):
+    entered = threading.Barrier(2)
+    release = threading.Event()
+    calls, saved, events = [], [], []
+    def relay(*args):
+        index = args[1]['index']
+        calls.append(index)
+        entered.wait(timeout=2)
+        if index == 0:
+            raise builder.SemanticArtifactError('quota denied', code='QUOTA_DENIED', retryable=False)
+        assert release.wait(2)
+        return {}, SimpleNamespace()
+    monkeypatch.setattr(builder, '_relay_uncached', relay)
+    def extract(text, relay, spec, locations, item, formula_semantics):
+        builder._relay_json(relay, {'index': item[0]}, 'extraction')
+        saved.append(item[0])
+        try:
+            builder._relay_json(relay, {'index': 99}, 'extraction')
+        except builder.SemanticArtifactError as error:
+            from semantica.utils.exceptions import ProcessingError
+            wrapped = ProcessingError('typed provider stopped')
+            wrapped.__cause__ = error
+            raise builder._typed_extraction_error(wrapped) from wrapped
+        pytest.fail('followup request must not run')
+    def progress(event):
+        events.append(event)
+        if event['metadata'].get('state') == 'draining':
+            release.set()
+    monkeypatch.setattr(builder, '_extract_window', extract)
+    sources, request = scheduling_request(tmp_path, [('source-a', 'abcd')], 2)
+    request.relays['model'].base_url = 'test://relay'
+    with pytest.raises(builder.SemanticArtifactError, match='quota denied'):
+        builder._extract_project_sources(sources, request, progress)
+    assert sorted(calls) == [0, 1]
+    assert saved == [1]
+    draining = [e['metadata'] for e in events if e['metadata'].get('state') == 'draining']
+    assert draining and draining[0]['failure']['code'] == 'QUOTA_DENIED'
+    assert draining[0]['sourceProgress'][0]['inFlightRequests'] == 1
+    assert events[-1]['metadata']['state'] == 'failed'
+    assert events[-1]['metadata']['sourceProgress'][0]['completedRequests'] == 1
+    assert events[-1]['metadata']['retryCount'] == 0
+    assert events[-1]['metadata']['sourceProgress'][0]['retryCount'] == 0
+    assert events[-1]['metadata']['sourceProgress'][0]['failedChunks'] == 1
+    assert events[-1]['metadata']['sourceProgress'][0]['interruptedChunks'] == 1
+
+
 def test_global_queue_interleaves_sources_preserves_order_and_budget(tmp_path, monkeypatch):
     lock = threading.Lock()
     active = peak = 0
@@ -133,6 +264,49 @@ def test_restore_coalesces_warnings_without_blocking_worker_lock(tmp_path, monke
     assert len(warnings) == 20
     assert len({warning['windowStart'] for warning in warnings}) == 20
     assert all(warning['diagnostic'] == {'rejectedCount': 100} for warning in warnings)
+
+
+@pytest.mark.parametrize('stage', ['extracting', 'embedding'])
+def test_source_failure_waits_for_active_chunks_to_settle(tmp_path, monkeypatch, stage):
+    entered = threading.Barrier(2)
+    release = threading.Event()
+    events = []
+
+    def work(index):
+        entered.wait(timeout=3)
+        if index == 0:
+            raise builder.SemanticArtifactError('denied', retryable=False)
+        assert release.wait(3)
+
+    def extract(text, relay, spec, locations, item, formula_semantics):
+        if stage == 'extracting':
+            work(item[0])
+        return ({'entities': [], 'relations': []}, [], False)
+
+    def embed(windows, index, relay):
+        work(index)
+        return ([[1.]], SimpleNamespace())
+
+    def progress(event):
+        events.append(event)
+        if event['stage'] == stage:
+            row = event['metadata']['sourceProgress'][0]
+            if row['failedChunks'] and row['inFlightChunks']:
+                release.set()
+
+    monkeypatch.setattr(builder, '_extract_window', extract)
+    monkeypatch.setattr(builder, '_embed_source_range', embed)
+    sources, request = scheduling_request(tmp_path, [('source-a', 'ab')], 2)
+    with pytest.raises(Exception, match='denied'):
+        builder._extract_project_sources(sources, request, progress)
+    rows = [e['metadata']['sourceProgress'][0] for e in events if e['stage'] == stage]
+    active_failures = [row for row in rows if row['failedChunks'] and row['inFlightChunks']]
+    assert active_failures
+    assert all(row['state'] == 'running' for row in active_failures)
+    assert rows[-1]['state'] == 'failed'
+    assert rows[-1]['inFlightChunks'] == 0
+    assert rows[-1]['failedChunks'] == 1
+    assert rows[-1]['completedChunks'] == 1
 
 
 def test_rejected_receipts_without_progress_do_not_wait_for_a_consumer(tmp_path, monkeypatch):

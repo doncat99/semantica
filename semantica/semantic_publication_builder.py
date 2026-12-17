@@ -81,6 +81,43 @@ from .conflicts.conflict_detector import ConflictDetector
 reconcile_qualified_facts = ConflictDetector.reconcile_qualified_facts
 
 
+class _BuildDraining(SemanticArtifactError):
+    def __init__(self):
+        super().__init__('build is draining after a terminal failure', code='BUILD_DRAINING', retryable=False)
+
+
+class _BuildDrain:
+    """Stop unpaid work while allowing admitted requests to persist their results."""
+
+    def __init__(self):
+        self.stopped = threading.Event()
+        self.lock = threading.Lock()
+        self.failure = None
+        self.gates = (threading.Lock(), {})
+
+    def stop(self, error):
+        with self.lock:
+            if self.failure is None:
+                self.failure = error
+                self.stopped.set()
+
+    def check(self):
+        from .semantic_worker_context import check_query_cancellation
+        check_query_cancellation()
+        if self.stopped.is_set():
+            raise _BuildDraining()
+
+
+_active_build_drain: ContextVar[Any] = ContextVar('active_build_drain', default=None)
+_active_build_activity: ContextVar[Any] = ContextVar('active_build_activity', default=None)
+
+
+def _build_activity(key, delta=1):
+    activity = _active_build_activity.get()
+    if activity is not None:
+        activity(key, delta)
+
+
 class _RelayCooldown:
     """Share Retry-After across workers, allowing one probe after a failure."""
 
@@ -92,10 +129,21 @@ class _RelayCooldown:
         self.generation = 0
 
     @contextmanager
-    def admit(self):
+    def admit(self, drain=None):
         with self.condition:
-            while self.recovering and (self.probing or time.monotonic() < self.blocked_until):
-                self.condition.wait(None if self.probing else max(0, self.blocked_until - time.monotonic()))
+            waiting = self.recovering and (self.probing or time.monotonic() < self.blocked_until)
+            if waiting:
+                _build_activity('waitingRequests')
+            try:
+                while self.recovering and (self.probing or time.monotonic() < self.blocked_until):
+                    if drain is not None:
+                        drain.check()
+                    self.condition.wait(.1 if self.probing else min(.1, max(0, self.blocked_until - time.monotonic())))
+                if drain is not None:
+                    drain.check()
+            finally:
+                if waiting:
+                    _build_activity('waitingRequests', -1)
             probe = self.recovering
             generation = self.generation
             if probe:
@@ -380,7 +428,7 @@ def _context_batches(base: dict[str, Any], records: Iterable[tuple[str, Any]], m
 
 
 def _native_parallel_map(items: list[Any], handler: Any, parallelism: int, on_complete: Any = None,
-                         *, max_attempts: int = 1, on_retry: Any = None) -> list[Any]:
+                         *, max_attempts: int = 1, on_retry: Any = None, stop_event=None) -> list[Any]:
     """Run work through Semantica's canonical parallelism manager.
 
     The artifact builder owns ordering, while worker
@@ -396,6 +444,7 @@ def _native_parallel_map(items: list[Any], handler: Any, parallelism: int, on_co
             return None
         return value
     tasks = (Task(task_id=str(index), handler=run, args=(index, item), max_attempts=max_attempts,
+                  stop_event=stop_event,
                   on_retry=(lambda attempt, delay, error, index=index: on_retry(index, attempt, delay, error))
                   if on_retry else None)
              for index, item in enumerate(items))
@@ -403,6 +452,7 @@ def _native_parallel_map(items: list[Any], handler: Any, parallelism: int, on_co
         tasks,
         fail_fast_permanent=True,
         fail_fast=max_attempts == 1,
+        stop_event=stop_event,
     )
     ordered = [None] * len(items) if on_complete is None else []
     first_failure = None
@@ -588,6 +638,9 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
         batch = next_batch()
         if batch is None:
             break
+        drain = _active_build_drain.get()
+        if drain is not None:
+            drain.check()
         try:
             extracted, batch_receipts, batch_restored = _extract_window_context(
                 text, model_relay, extraction_spec, item, batch, formula_semantics,
@@ -614,10 +667,12 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
             restored = restored and batch_restored
             del extracted
             index += 1
+            _build_activity('completedBatches')
             continue
         if index == 0:
             following = next_batch()
             if following is None:
+                _build_activity('completedBatches')
                 return extracted, batch_receipts, batch_restored
             pending.append(iter((following,)))
         # IDs are local to each native extraction call. Namespace them without
@@ -631,6 +686,7 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
         native_relation_refs.extend(extracted.get("native_relation_refs", []))
         restored = restored and batch_restored
         index += 1
+        _build_activity('completedBatches')
     if contributions:
         ExtractionRecords.window_completion(native[1], window_binding, formula_semantics,
             [binding['grounding'] for binding, _ in contributions])
@@ -838,6 +894,9 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
             parser=parsed.processing_revision))
 
     def phase(stage, jobs, handler, destination, base, span):
+        drain = _BuildDrain()
+        settled = False
+        phase_failure = None
         completed = restored = 0
         warning_count = skipped = 0
         retry_count = 0
@@ -849,8 +908,21 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
         sources = [{"sourceId": source.source_id, "stage": stage,
                     "completedChunks": 0, "restoredChunks": 0, "failedChunks": 0,
                     "totalChunks": len(windows[index]), "inFlightChunks": 0,
+                    "interruptedChunks": 0, "inFlightRequests": 0, "waitingRequests": 0,
+                    "completedRequests": 0, "completedBatches": 0, "retryCount": 0,
                     "state": "queued" if windows[index] else "completed"}
                    for index, (source, _, _) in enumerate(parsed_sources)]
+
+        def source_state(row, *, settled=False):
+            if row["inFlightChunks"]:
+                return "running"
+            if row["completedChunks"] == row["totalChunks"]:
+                return "completed"
+            # Failure is terminal only after the scheduler has drained active
+            # work and resolved retries; failed attempts remain in the counters.
+            if settled and row["failedChunks"]:
+                return "failed"
+            return "queued"
 
         def emit():
             if progress:
@@ -861,12 +933,22 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
                     event = {"stage": stage, "percent": base + round(completed / max(1, total) * span),
                           "detail": f"{stage.capitalize()} {completed} / {total} chunks",
                           "metadata": {"completedChunks": completed, "restoredChunks": restored,
-                                       "retryCount": retry_count, "startedAtMs": started_at_ms,
+                                       "retryCount": retry_count,
+                                       "state": 'failed' if settled and phase_failure else 'completed' if settled else 'draining' if drain.failure else 'running',
+                                       **({"failure": {"code": getattr(drain.failure or phase_failure, 'code', None),
+                                                       "message": str(drain.failure or phase_failure)[:512]}} if drain.failure or phase_failure else {}),
+                                       **{key: sum(row[key] for row in sources) for key in
+                                          ('inFlightRequests', 'waitingRequests', 'completedRequests', 'completedBatches')},
+                                       "startedAtMs": started_at_ms,
                                        "elapsedMs": round((time.monotonic() - started) * 1000),
                                        **({"lastRetry": last_retry} if last_retry is not None else {}),
                                        "warningCount": warning_count, "skippedExtractionChunks": skipped,
                                        **({"warnings": warnings} if warnings else {}),
-                                       "totalChunks": total, "sourceProgress": [dict(row) for row in sources]}}
+                                       "totalChunks": total, "sourceProgress": [dict(row,
+                                           executionState='completed' if row['state'] == 'completed' else
+                                               'failed' if row['state'] == 'failed' else 'interrupted' if settled and phase_failure else
+                                               'draining' if drain.failure else 'running')
+                                           for row in sources]}}
                 progress(event)
 
         def dispatch(job):
@@ -877,13 +959,22 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
             source = parsed_sources[source_index][0]
             binding_token = _native_source_binding.set(bindings[source_index])
             ranges_token = _native_source_ranges.set(scalar_ranges[source_index])
+            def activity(key, delta):
+                nonlocal retry_count
+                with lock:
+                    sources[source_index][key] += delta
+                    if key == 'retryCount':
+                        retry_count += delta
+                    wake.set()
+            activity_token = _active_build_activity.set(activity)
             with lock:
                 row = sources[source_index]
                 row["inFlightChunks"] += len(item) if stage == "embedding" else 1
-                row["state"] = "failed" if row["failedChunks"] else "running"
+                row["state"] = source_state(row)
                 if not completed:
                     wake.set()
             try:
+                drain.check()
                 value = handler(job)
                 if stage == "extracting" and value[1]:
                     source = parsed_sources[source_index][0]
@@ -911,14 +1002,19 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
                                         warning_ready.wait(.25)
                                     pending_warnings.append(warning)
                 return value
-            except Exception:
+            except Exception as error:
+                interrupted = any(getattr(cause, 'code', None) == 'BUILD_DRAINING'
+                                  for cause in BaseProvider._error_chain(error))
+                if not interrupted and BaseProvider._is_permanent_failure(error):
+                    drain.stop(error)
                 with lock:
                     row["inFlightChunks"] -= len(item) if stage == "embedding" else 1
-                    row["failedChunks"] += len(item) if stage == "embedding" else 1
-                    row["state"] = "failed"
+                    row["interruptedChunks" if interrupted else "failedChunks"] += len(item) if stage == "embedding" else 1
+                    row["state"] = source_state(row)
                     wake.set()
                 raise
             finally:
+                _active_build_activity.reset(activity_token)
                 _native_source_binding.reset(binding_token)
                 _native_source_ranges.reset(ranges_token)
 
@@ -936,7 +1032,7 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
                 row["completedChunks"] += count
                 row["restoredChunks"] += count if reused else 0
                 row["inFlightChunks"] -= count
-                row["state"] = "failed" if row["failedChunks"] else "completed" if row["completedChunks"] == row["totalChunks"] else "running" if row["inFlightChunks"] else "queued"
+                row["state"] = source_state(row)
 
         def retry(index, attempt, delay, error):
             nonlocal retry_count, last_retry
@@ -945,8 +1041,9 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
                 retry_count += 1
                 last_retry = {"taskId": str(index), "attempt": attempt, "delayMs": delay}
                 row = sources[source_index]
+                row['retryCount'] += 1
                 row["failedChunks"] -= len(item) if stage == "embedding" else 1
-                row["state"] = "failed" if row["failedChunks"] else "running" if row["inFlightChunks"] else "queued"
+                row["state"] = source_state(row)
                 wake.set()
 
         stopped = threading.Event()
@@ -969,13 +1066,24 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
         emit()
         reporter = threading.Thread(target=heartbeat, name=f"{stage}-progress", daemon=True)
         reporter.start()
+        drain_token = _active_build_drain.set(drain)
         try:
             _native_parallel_map(jobs, dispatch, request.parallelism, done,
-                                 max_attempts=2, on_retry=retry)
+                                 max_attempts=2, on_retry=retry, stop_event=drain.stopped)
+        except Exception as error:
+            phase_failure = drain.failure or error
+            if drain.failure is not None:
+                raise drain.failure
+            raise
         finally:
+            _active_build_drain.reset(drain_token)
+            settled = True
             stopped.set()
             wake.set()
             reporter.join()
+            with lock:
+                for row in sources:
+                    row["state"] = source_state(row, settled=True)
             emit()
             if reporting_errors:
                 raise reporting_errors[0]
@@ -1146,14 +1254,26 @@ def _assemble_source_results(windows, extracted_windows, embedded_batches, *, co
 
 
 def _relay_json(relay: Any, payload: dict[str, Any], operation: str, *, business_context=None) -> tuple[dict[str, Any], ModelReceipt]:
-    gates = _active_relay_gates.get()
+    drain = _active_build_drain.get()
+    gates = drain.gates if drain is not None else _active_relay_gates.get()
     if gates is None:
         return _relay_uncached(relay, payload, operation)
     key = (relay.base_url, getattr(relay, "binding_id", None), relay.model_id)
     with gates[0]:
         gate = gates[1].setdefault(key, _RelayCooldown())
-    with gate.admit():
-        return _relay_uncached(relay, payload, operation)
+    with gate.admit(drain):
+        _build_activity('inFlightRequests')
+        try:
+            result = _relay_uncached(relay, payload, operation)
+            _build_activity('completedRequests')
+            return result
+        except Exception as error:
+            from .semantic_extract.providers import BaseProvider
+            if drain is not None and BaseProvider._is_permanent_failure(error):
+                drain.stop(error)
+            raise
+        finally:
+            _build_activity('inFlightRequests', -1)
 
 
 def _relay_uncached(relay, payload, operation):
@@ -1341,6 +1461,19 @@ class _ProjectModelProvider(BaseProvider):
         self.operation = operation
         self.receipts: list[ModelReceipt] = []
         self.rejections: list[dict[str, Any]] = []
+
+    def _wait_for_typed_retry(self, delay_seconds):
+        drain = _active_build_drain.get()
+        _build_activity('waitingRequests')
+        try:
+            if drain is None:
+                super()._wait_for_typed_retry(delay_seconds)
+            else:
+                drain.stopped.wait(delay_seconds)
+                drain.check()
+            _build_activity('retryCount')
+        finally:
+            _build_activity('waitingRequests', -1)
 
     def generate(self, prompt: str, **kwargs) -> str:
         extraction_stage = kwargs.pop("extraction_stage", None)

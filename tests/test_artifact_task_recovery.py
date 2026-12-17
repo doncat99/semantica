@@ -71,7 +71,7 @@ def test_phase_recovery_retains_counts_and_emits_retry_timing(monkeypatch):
         return {'entities': [], 'relations': []}, [], False
 
     monkeypatch.setattr(builder, '_extract_window', extract)
-    monkeypatch.setattr(builder, '_embed_texts', lambda texts, relay: ([[1.] for _ in texts], SimpleNamespace()))
+    monkeypatch.setattr(builder, '_embed_source_range', lambda *args: ([[1.]], SimpleNamespace()))
     events = []
     extract_source('ab', SimpleNamespace(model_id='test'), None, progress=events.append)
     extracting = [event['metadata'] for event in events if event['stage'] == 'extracting']
@@ -127,7 +127,7 @@ def test_long_task_emits_heartbeat_and_joins_reporter_on_settlement(monkeypatch,
         return {'entities': [], 'relations': []}, [], False
 
     monkeypatch.setattr(builder, '_extract_window', extract)
-    monkeypatch.setattr(builder, '_embed_texts', lambda texts, relay: ([[1.]], SimpleNamespace()))
+    monkeypatch.setattr(builder, '_embed_source_range', lambda *args: ([[1.]], SimpleNamespace()))
     if fail:
         with pytest.raises(builder.SemanticArtifactError, match='terminal'):
             extract_source('a', SimpleNamespace(model_id='test'), None, progress=progress)
