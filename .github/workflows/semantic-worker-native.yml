@@ -208,6 +208,14 @@ jobs:
           pattern: semantic-worker-*
           path: release-dist
           merge-multiple: true
+      - name: Keep only OntoScience pinned runtime targets
+        run: |
+          # Linux ARM64 CUDA is qualified and retained as a workflow artifact,
+          # but OntoScience's published pin has no linux-arm64 consumer. Its
+          # archive exceeds GitHub Releases' 2 GiB per-asset limit.
+          rm -f release-dist/semantica-linux-arm64-*.tar.gz \
+            release-dist/linux-arm64-*-manifest.json \
+            release-dist/linux-arm64-*-acceptance.json
       - name: Create release and publish final assets
         env:
           GH_TOKEN: ${{ github.token }}
