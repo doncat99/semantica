@@ -160,6 +160,12 @@ def child(root, fault='none', dimension='3'):
             assert str(error) == 'stop phase'
         assert closed == opened
     else:
+        if fault == 'reused':
+            from semantica.semantic_source_artifact import _NativeSourceWindows
+            # A changed request budget must preserve paid ranges after restart.
+            planned = builder._embedding_windows(_NativeSourceWindows('source', [(0, 6)]),
+                SimpleNamespace(model_id='model', binding_id='binding', context_window_tokens=33))
+            assert list(planned.ranges) == [(0, 6)]
         vectors, receipt = embed(None)
     assert vectors == [None]
     assert receipt._native_vector_ids and Path(receipt._native_vector_path).is_file()

@@ -832,32 +832,37 @@ def _source_window_addresses(reader):
     read_source_header(reader)
 
 
+class _SourceWindowAddresses:
+    def __init__(self):
+        from array import array
+        self.values = array('Q')
+
+    def append(self, start, end):
+        if (len(self.values)+2)*self.values.itemsize > 16*1024*1024:
+            raise SemanticArtifactError('native source-window address budget exceeded',
+                code='NATIVE_GROUNDING_UNSUPPORTED')
+        self.values.extend((start, end))
+
+    def __len__(self):
+        return len(self.values)//2
+
+    def __getitem__(self, index):
+        if not isinstance(index, int):
+            raise TypeError('native window addresses require an integer index')
+        if index < 0:
+            index += len(self)
+        if not 0 <= index < len(self):
+            raise IndexError(index)
+        return self.values[index*2], self.values[index*2+1]
+
+
 def _source_windows(parsed):
     """Preserve valid paid windows and partition only unreadable native extents."""
-    from array import array
     from .semantic_source_artifact import _NativeSourceWindows
     from .semantic_document_reader import DocumentReaderBudgetError
     from .semantic_worker_context import check_query_cancellation
     deadline = time.monotonic()+30
-    class Addresses:
-        def __init__(self):
-            self.values = array('Q')
-        def append(self, start, end):
-            if (len(self.values)+2)*self.values.itemsize > 16*1024*1024:
-                raise SemanticArtifactError('native source-window address budget exceeded',
-                    code='NATIVE_GROUNDING_UNSUPPORTED')
-            self.values.extend((start, end))
-        def __len__(self):
-            return len(self.values)//2
-        def __getitem__(self, index):
-            if not isinstance(index, int):
-                raise TypeError('native window addresses require an integer index')
-            if index < 0:
-                index += len(self)
-            if not 0 <= index < len(self):
-                raise IndexError(index)
-            return self.values[index*2], self.values[index*2+1]
-    addresses = Addresses()
+    addresses = _SourceWindowAddresses()
     for original_start, original_end, valid in _source_window_addresses(parsed.reader):
         if valid:
             addresses.append(original_start, original_end)
@@ -874,15 +879,70 @@ def _source_windows(parsed):
     return _NativeSourceWindows(parsed.text, addresses)
 
 
+def _embedding_range_completed(windows, start, end, relay):
+    """Look up existing paid work before changing an admitted source extent."""
+    if _native_build.get() is None or _native_source_binding.get() is None:
+        return False
+    token = _native_embedding_ranges.set([[start, end]])
+    try:
+        owner_type, cache, binding, space, path = _embedding_owner_binding(None, relay)
+        owner = owner_type.open_embedding_space(path, space, read_only=True)
+        try:
+            if owner is not None and owner.read_embedding_range_binding(binding) is not None:
+                return True
+            binding['input_digest'] = stable_digest([windows.text[start:end]])
+            key = ((owner.embedding_physical_operation_id(binding) if owner is not None else None)
+                   or owner_type.embedding_operation_id(binding))
+            return cache.accepted_digest('embedding', key) is not None
+        finally:
+            if owner is not None:
+                owner.close()
+    finally:
+        _native_embedding_ranges.reset(token)
+
+
+def _embedding_windows(windows, relay):
+    """Partition new embedding work only; extraction and accepted vectors are stable."""
+    from .semantic_source_artifact import _NativeSourceWindows
+    from .semantic_worker_context import check_query_cancellation
+    capacity = getattr(relay, 'context_window_tokens', None)
+    if capacity is None:
+        return windows
+    if type(capacity) is not int or capacity <= 32:
+        raise SemanticArtifactError('embedding capacity must exceed the application token reservation',
+            code='EMBEDDING_INPUT_BUDGET_INVALID', retryable=False)
+    budget = capacity - 32
+    addresses = _SourceWindowAddresses()
+    for start, end in windows.ranges:
+        check_query_cancellation()
+        # Every source character uses at most four UTF-8 bytes; keep the normal
+        # path address-only when the whole admitted extent fits the capacity.
+        if (end-start)*4 <= budget or _embedding_range_completed(windows, start, end, relay):
+            addresses.append(start, end)
+            continue
+        text = windows.text[start:end]
+        offset, used = 0, 0
+        for index, character in enumerate(text):
+            size = len(character.encode('utf-8'))
+            if size > budget:
+                raise SemanticArtifactError('embedding input budget cannot hold one Unicode character',
+                    code='EMBEDDING_INPUT_BUDGET_INVALID', retryable=False)
+            if used + size > budget:
+                addresses.append(start+offset, start+index)
+                offset, used = index, 0
+            used += size
+        if offset < len(text):
+            addresses.append(start+offset, end)
+    return _NativeSourceWindows(windows.text, addresses)
+
+
 def _extract_project_sources(parsed_sources, request, progress, *, completed_operations=None):
     windows = [_source_windows(parsed)
                for source, force_ocr, parsed in parsed_sources]
     locations = [parsed.locations for _, _, parsed in parsed_sources]
     scalar_ranges = [parsed.native_ranges if _native_build.get() is not None else None
                      for _, _, parsed in parsed_sources]
-    total = sum(map(len, windows))
     extracted = [[None] * len(items) for items in windows]
-    embedded = [[None] * len(items) for items in windows]
     lock = threading.Lock()
     recipe = _extraction_recipe(request)
     bindings = []
@@ -893,7 +953,9 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
             recipe=recipe, specification=request.recipe.extraction_spec.digest if request.recipe.extraction_spec else 'none',
             parser=parsed.processing_revision))
 
-    def phase(stage, jobs, handler, destination, base, span):
+    def phase(stage, jobs, handler, destination, base, span, *, phase_windows=None):
+        active_windows = windows if phase_windows is None else phase_windows
+        total = sum(map(len, active_windows))
         drain = _BuildDrain()
         settled = False
         phase_failure = None
@@ -907,10 +969,10 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
         started = time.monotonic()
         sources = [{"sourceId": source.source_id, "stage": stage,
                     "completedChunks": 0, "restoredChunks": 0, "failedChunks": 0,
-                    "totalChunks": len(windows[index]), "inFlightChunks": 0,
+                    "totalChunks": len(active_windows[index]), "inFlightChunks": 0,
                     "interruptedChunks": 0, "inFlightRequests": 0, "waitingRequests": 0,
                     "completedRequests": 0, "completedBatches": 0, "retryCount": 0,
-                    "state": "queued" if windows[index] else "completed"}
+                    "state": "queued" if active_windows[index] else "completed"}
                    for index, (source, _, _) in enumerate(parsed_sources)]
 
         def source_state(row, *, settled=False):
@@ -1102,19 +1164,27 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
         raise _typed_extraction_error(exc) from exc
     # One source range per paid operation also bounds first-use responses before
     # the embedding space has acquired its dimension. Parallelism stays bounded.
-    batches = [[[item] for item in items.ranges] for items in windows]
+    embedding_windows = []
+    for index, items in enumerate(windows):
+        binding_token = _native_source_binding.set(bindings[index])
+        try:
+            embedding_windows.append(_embedding_windows(items, request.relays['embedding']))
+        finally:
+            _native_source_binding.reset(binding_token)
+    embedded = [[None] * len(items) for items in embedding_windows]
+    batches = [[[item] for item in items.ranges] for items in embedding_windows]
     jobs = [(source_index, index, items[index])
             for index in range(max(map(len, batches), default=0))
             for source_index, items in enumerate(batches) if index < len(items)]
     try:
         with _embedding_phase():
             phase("embedding", jobs,
-                  lambda job: _embed_source_range(windows[job[0]], job[1], request.relays["embedding"]),
-                  embedded, 60, 30)
+                  lambda job: _embed_source_range(embedding_windows[job[0]], job[1], request.relays["embedding"]),
+                  embedded, 60, 30, phase_windows=embedding_windows)
     except ProcessingError as exc:
         raise _typed_extraction_error(exc) from exc
     return [_assemble_source_results(windows[index], extracted[index], embedded[index],
-                completed_operations=completed_operations)
+                completed_operations=completed_operations, embedding_windows=embedding_windows[index])
             for index, (_, _, parsed) in enumerate(parsed_sources)]
 
 
@@ -1225,13 +1295,14 @@ def _assemble_grounded_windows(windows, extracted_windows):
     return result, receipts
 
 
-def _assemble_source_results(windows, extracted_windows, embedded_batches, *, completed_operations=None):
+def _assemble_source_results(windows, extracted_windows, embedded_batches, *, completed_operations=None, embedding_windows=None):
     if completed_operations is None:
         result, receipts = _assemble_grounded_windows(windows, extracted_windows)
     else:
         result, receipts = {"native_operations": list(completed_operations)}, []
     embeddings = []
-    batches = ([windows.ranges[index]] for index in range(len(windows)))
+    ranges = windows if embedding_windows is None else embedding_windows
+    batches = ([ranges.ranges[index]] for index in range(len(ranges)))
     for batch, (vectors, receipt) in zip(batches, embedded_batches, strict=True):
         receipts.append(receipt)
         ids = getattr(receipt, '_native_vector_ids', [None] * len(vectors))

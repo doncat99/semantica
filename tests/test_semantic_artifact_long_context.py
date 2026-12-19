@@ -20,6 +20,12 @@ def receipt(operation, count):
                         input_digest="sha256:" + "1" * 64, output_digest="sha256:" + "2" * 64)
 
 
+def _stub_embedding(monkeypatch, embed):
+    def lazy(texts, relay, *, read_texts=None):
+        return embed(read_texts() if texts is None else texts, relay)
+    monkeypatch.setattr(pipeline, '_embed_texts', lazy)
+
+
 def _stub_canonical_extraction(monkeypatch, extract):
     class Provider:
         def __init__(self):
@@ -66,7 +72,7 @@ def test_long_extraction_visits_tail_and_preserves_absolute_repeated_mentions(tm
         return {"entities": [{"id": name, "name": name, "type": "CONCEPT", "occurrence": 0} for name in names], "relations": []}, receipt("structured_extraction", len(calls))
 
     _stub_canonical_extraction(monkeypatch, extract)
-    monkeypatch.setattr(pipeline, "_embed_texts", lambda texts, relay: ([[1.0, 0.0] for _ in texts], receipt("embedding", len(calls))))
+    _stub_embedding(monkeypatch, lambda texts, relay: ([[1.0, 0.0] for _ in texts], receipt("embedding", len(calls))))
     extracted, embeddings, receipts = extract_source(text, SimpleNamespace(model_id="test"), None)
     assert len(calls) >= 5 and all(len(item) <= pipeline.TEXT_WINDOW_CHARS for item in calls)
     assert len(receipts) == 2 * len(calls)
@@ -103,9 +109,33 @@ def test_long_extraction_visits_tail_and_preserves_absolute_repeated_mentions(tm
 
 def test_extraction_rejects_unlocated_quote(monkeypatch):
     _stub_canonical_extraction(monkeypatch, lambda *args: ({"entities": [{"id": "missing", "name": "NotPresent", "type": "CONCEPT", "occurrence": 0}], "relations": []}, receipt("structured_extraction", 1)))
-    monkeypatch.setattr(pipeline, "_embed_texts", lambda texts, relay: ([[1.0] for _ in texts], receipt("embedding", 1)))
+    _stub_embedding(monkeypatch, lambda texts, relay: ([[1.0] for _ in texts], receipt("embedding", 1)))
     with pytest.raises(pipeline.SemanticArtifactError, match="outside source text"):
         extract_source("x" * 10_000 + "Tail", SimpleNamespace(model_id="test"), None)
+
+
+def test_embedding_budget_preserves_extraction_and_reports_its_own_progress(monkeypatch):
+    text = ('solar energy ' * 1000).rstrip()
+    extracted_texts, embedded_texts, events = [], [], []
+    def extract(window, relay):
+        extracted_texts.append(window)
+        return {'entities': [], 'relations': []}, receipt('structured_extraction', len(extracted_texts))
+    def embed(texts, relay):
+        embedded_texts.extend(texts)
+        return [[1., 0.] for _ in texts], receipt('embedding', len(embedded_texts))
+    _stub_canonical_extraction(monkeypatch, extract)
+    _stub_embedding(monkeypatch, embed)
+    _, rows, _ = extract_source(text, SimpleNamespace(model_id='test'),
+        SimpleNamespace(model_id='embed', context_window_tokens=512), progress=events.append)
+    assert ''.join(extracted_texts) == text
+    assert len(embedded_texts) > len(extracted_texts)
+    assert ''.join(embedded_texts) == text
+    assert all(len(value.encode('utf-8')) <= 480 for value in embedded_texts)
+    assert ''.join(text[row['start_char']:row['end_char']] for row in rows) == text
+    for stage, count in [('extracting', len(extracted_texts)), ('embedding', len(embedded_texts))]:
+        final = [event for event in events if event['stage'] == stage][-1]['metadata']
+        assert final['totalChunks'] == final['completedChunks'] == count
+        assert final['sourceProgress'][0]['totalChunks'] == final['sourceProgress'][0]['completedChunks'] == count
 
 
 def test_extraction_reports_active_stage_and_preserves_exact_evidence(monkeypatch):
@@ -123,7 +153,7 @@ def test_extraction_reports_active_stage_and_preserves_exact_evidence(monkeypatc
             "evidence_occurrence": 0, "qualifiers": {"polarity": "positive"},
         }],
     }, receipt("structured_extraction", 1)))
-    monkeypatch.setattr(pipeline, "_embed_texts", lambda texts, relay: ([[1.0] for _ in texts], receipt("embedding", 1)))
+    _stub_embedding(monkeypatch, lambda texts, relay: ([[1.0] for _ in texts], receipt("embedding", 1)))
 
     extracted, _, _ = extract_source(text, SimpleNamespace(model_id="test"), None, progress=events.append)
 
@@ -142,7 +172,7 @@ def test_extraction_reports_native_adoption_reuse(monkeypatch):
     monkeypatch.setattr(pipeline, '_extract_window', lambda *args: ({"entities": [], "relations": []}, [restored], True))
     embedding = receipt("embedding", 1)
     object.__setattr__(embedding, "_native_reused", True)
-    monkeypatch.setattr(pipeline, "_embed_texts", lambda texts, relay: ([[1.0] for _ in texts], embedding))
+    _stub_embedding(monkeypatch, lambda texts, relay: ([[1.0] for _ in texts], embedding))
 
     extract_source("source", SimpleNamespace(model_id="test"), None, progress=events.append)
 
@@ -167,7 +197,7 @@ def test_stage_progress_precedes_relay_calls(monkeypatch):
         return [[1.0] for _ in texts], receipt("embedding", 1)
 
     _stub_canonical_extraction(monkeypatch, extract)
-    monkeypatch.setattr(pipeline, "_embed_texts", embed)
+    _stub_embedding(monkeypatch, embed)
     extract_source("source", SimpleNamespace(model_id="test"), None, progress=events.append)
 
 
@@ -189,7 +219,7 @@ def test_parallel_extraction_is_bounded_and_preserves_window_order(monkeypatch):
         return {"entities": [{"id": window, "name": window, "type": "CONCEPT", "occurrence": 0}], "relations": []}, receipt("structured_extraction", int(window[-1]))
 
     _stub_canonical_extraction(monkeypatch, extract)
-    monkeypatch.setattr(pipeline, "_embed_texts", lambda texts, relay: ([[1.0, 0.0] for _ in texts], receipt("embedding", 1)))
+    _stub_embedding(monkeypatch, lambda texts, relay: ([[1.0, 0.0] for _ in texts], receipt("embedding", 1)))
     text = "".join(f"Fact{index}".ljust(10) for index in range(4))
     result, embeddings, receipts = extract_source(text, SimpleNamespace(model_id="test"), None, parallelism=2)
     assert peak == 2
@@ -217,7 +247,7 @@ def test_parallel_embedding_batches_are_bounded_and_ordered(monkeypatch):
             active -= 1
         return [[float(int(text[4:]))] for text in texts], receipt("embedding", int(texts[0][4:]))
 
-    monkeypatch.setattr(pipeline, "_embed_texts", embed)
+    _stub_embedding(monkeypatch, embed)
     text = "".join(f"Fact{index}".ljust(10) for index in range(24))
     _, embeddings, receipts = extract_source(text, SimpleNamespace(model_id="test"), None, parallelism=2)
     assert peak == 2

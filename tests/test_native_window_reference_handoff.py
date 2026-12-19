@@ -19,7 +19,7 @@ def test_scheduler_keeps_only_native_window_references_after_completion(tmp_path
         receipt = Receipt()
         receipts.append(weakref.ref(receipt))
         return builder._AcceptedExtractionWindow((), None), [receipt], False
-    def inspect(windows, extracted, embedded, *, completed_operations=None):
+    def inspect(windows, extracted, embedded, *, completed_operations=None, embedding_windows=None):
         gc.collect()
         assert len(extracted) == len(windows) == 12
         assert all(isinstance(item[0], builder._AcceptedExtractionWindow) and item[1] == [] for item in extracted)
