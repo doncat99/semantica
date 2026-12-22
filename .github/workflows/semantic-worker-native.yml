@@ -173,6 +173,10 @@ jobs:
           if [[ '${{ matrix.acceleration }}' == cpu ]]; then suffix=""; fi
           archive="semantica-${{ matrix.target }}${suffix}-${GITHUB_SHA:0:12}.tar.gz"
           tar -czf "native-dist/$archive" -C "$RUNNER_TEMP/semantica-relocated" .
+          if [[ '${{ matrix.target }}' == 'linux-arm64' ]]; then
+            split -b 1900m -d -a 3 "native-dist/$archive" "native-dist/$archive.part-"
+            rm "native-dist/$archive"
+          fi
           cp "$RUNNER_TEMP/semantica-relocated/manifest.json" "native-dist/${{ matrix.target }}${suffix}-manifest.json"
           rm -f native-dist/*.whl
       - name: Preserve native scan and acceptance diagnostics
