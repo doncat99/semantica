@@ -75,7 +75,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    runs-on: ${{ startsWith(matrix.runner, '[') && fromJSON(matrix.runner) || matrix.runner }}
+    runs-on: ${{ inputs.gpu_qualification == true && (startsWith(matrix.runner, '[') && fromJSON(matrix.runner) || matrix.runner) || (matrix.target == 'linux-arm64' && 'ubuntu-24.04-arm' || matrix.runner) }}
     timeout-minutes: 240
     defaults:
       run:
