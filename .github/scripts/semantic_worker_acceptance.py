@@ -11,8 +11,12 @@ from importlib.metadata import version, distributions
 
 root = Path(sys.argv[1]).resolve()
 destination = Path(sys.argv[2]).resolve()
+release = json.loads((root / "release.json").read_text())
+profile = release.get("accelerationProfile", "cpu")
 # Docling reads model settings during imports, before the first conversion.
-os.environ.update(DOCLING_ARTIFACTS_PATH=str(root / "models"), HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", DOCLING_DEVICE=os.environ.get("DOCLING_DEVICE", "auto" if sys.platform == "darwin" else "cpu"), ORT_DISABLE_TELEMETRY="1")
+default_device = "cuda" if profile == "cuda" else "auto" if sys.platform == "darwin" else "cpu"
+os.environ.update(DOCLING_ARTIFACTS_PATH=str(root / "models"), HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1",
+                  DOCLING_DEVICE=os.environ.get("DOCLING_DEVICE", default_device), ORT_DISABLE_TELEMETRY="1")
 
 # Qualify the installed parser with the same denied host MIME reads as a sandbox.
 host_mime_files = frozenset(mimetypes.knownfiles)
@@ -40,9 +44,7 @@ validate_macos_headless_runtime(root)
 
 
 manifest = json.loads((root / "manifest.json").read_text())
-release = json.loads((root / "release.json").read_text())
 capabilities = acceleration_inventory()
-profile = release.get("accelerationProfile", "cpu")
 if sys.platform == "darwin":
     assert capabilities["torch"]["mpsBuilt"], "macOS Torch must retain MPS support"
 import torch
@@ -50,17 +52,17 @@ from torch.utils._pytree import tree_leaves
 from docling.datamodel.accelerator_options import AcceleratorOptions
 from docling.utils.accelerator_utils import decide_device
 selected_device = decide_device(AcceleratorOptions().device)
-mps_forward_modules = set()
-mps_forward_calls = 0
+accelerator_forward_modules = set()
+accelerator_forward_calls = 0
 
 
 def record_model_device(module, inputs):
-    global mps_forward_calls
-    if any(isinstance(value, torch.Tensor) and value.device.type == "mps"
+    global accelerator_forward_calls
+    if any(isinstance(value, torch.Tensor) and value.device.type in {"cuda", "mps"}
            for value in tree_leaves(inputs)):
-        mps_forward_calls += 1
-        if len(mps_forward_modules) < 64:
-            mps_forward_modules.add(type(module).__module__ + "." + type(module).__qualname__)
+        accelerator_forward_calls += 1
+        if len(accelerator_forward_modules) < 64:
+            accelerator_forward_modules.add(type(module).__module__ + "." + type(module).__qualname__)
 
 validate_acceleration_profile(profile, capabilities, release["packages"])
 if profile == "directml":
@@ -173,8 +175,8 @@ with tempfile.TemporaryDirectory(prefix="semantica-native-acceptance-") as direc
             assert result.origin == "ocr"
         parsed.append({"name": name, "origin": result.origin, "textLength": len(result.text)})
     device_hook.remove()
-    if selected_device == "mps":
-        assert mps_forward_calls > 0, "Docling parsed fixtures without observed MPS model inference"
+    if selected_device in {"cuda", "mps"}:
+        assert accelerator_forward_calls > 0, f"Docling parsed fixtures without observed {selected_device} model inference"
     for name, mime in [("legacy.doc", "application/msword"), ("legacy.wpd", "application/vnd.wordperfect")]:
         (scratch / name).write_bytes(b"legacy")
         try:
@@ -241,7 +243,8 @@ with tempfile.TemporaryDirectory(prefix="semantica-native-acceptance-") as direc
         "accelerationProfile": profile,
         "accelerationCapabilities": capabilities,
         "accelerationValidation": {"device": selected_device,
-            "gpuInferenceValidated": mps_forward_calls > 0,
-            "mpsForwardCalls": mps_forward_calls, "mpsForwardModules": sorted(mps_forward_modules)},
+            "gpuInferenceValidated": accelerator_forward_calls > 0,
+            "acceleratorForwardCalls": accelerator_forward_calls,
+            "acceleratorForwardModules": sorted(accelerator_forward_modules)},
         "nativeExplorer": {"completeUi": True, "nodes": 2, "edges": 1},
         "parserDependencyClosureVerified": True, "parserDependencyFiles": len(parser_files)}, indent=2) + "\n")

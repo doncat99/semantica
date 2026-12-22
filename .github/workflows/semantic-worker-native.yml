@@ -71,7 +71,7 @@ jobs:
       run:
         shell: bash
     env:
-      DOCLING_DEVICE: ${{ matrix.target == 'darwin-arm64' && 'auto' || 'cpu' }}
+      DOCLING_DEVICE: ${{ matrix.acceleration == 'cuda' && 'cuda' || matrix.target == 'darwin-arm64' && 'auto' || 'cpu' }}
       ORT_DISABLE_TELEMETRY: '1'
       PYTHONDONTWRITEBYTECODE: '1'
     steps:
@@ -184,7 +184,7 @@ jobs:
           name: semantic-worker-${{ matrix.target }}-${{ matrix.acceleration }}
           path: native-dist/*
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 30
 
   publish:
     if: ${{ !inputs.qualification_target || inputs.qualification_target == 'all' }}
