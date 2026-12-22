@@ -47,7 +47,12 @@ def release_matrix(include_gpu: bool, target: str = "all", target_group: str = "
     if target != "all" and target not in config["targets"]:
         raise ValueError(f"unsupported qualification target: {target}")
     target_filter = target if target != "all" else None
-    runners = {"darwin-arm64": "macos-15", "linux-x64": "ubuntu-24.04", "linux-arm64": "ubuntu-24.04-arm", "win-x64": "windows-2022"}
+    runners = {
+        "darwin-arm64": "macos-15",
+        "linux-x64": "ubuntu-24.04",
+        "linux-arm64": '["self-hosted", "linux", "arm64", "dgx-spark"]',
+        "win-x64": "windows-2022",
+    }
     variants = [
         {"runner": runners[target], "target": target,
          "python": config["targets"][target]["python"], "acceleration": profile}
