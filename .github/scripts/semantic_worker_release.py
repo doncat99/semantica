@@ -35,17 +35,25 @@ def build_wheel(output: Path) -> None:
     run(["uv", "build", "--wheel", "--out-dir", str(output)])
 
 
-def release_matrix(include_gpu: bool, target: str = "all") -> dict:
+def release_matrix(include_gpu: bool, target: str = "all", target_group: str = "all") -> dict:
     config = load_config()
+    if target_group not in {"all", "desktop", "spark-arm64"}:
+        raise ValueError(f"unsupported target group: {target_group}")
+    group_targets = {
+        "all": set(config["targets"]),
+        "desktop": {"darwin-arm64", "linux-x64", "win-x64"},
+        "spark-arm64": {"linux-arm64"},
+    }[target_group]
     if target != "all" and target not in config["targets"]:
         raise ValueError(f"unsupported qualification target: {target}")
-    target_filter = target
+    target_filter = target if target != "all" else None
     runners = {"darwin-arm64": "macos-15", "linux-x64": "ubuntu-24.04", "linux-arm64": "ubuntu-24.04-arm", "win-x64": "windows-2022"}
     variants = [
         {"runner": runners[target], "target": target,
          "python": config["targets"][target]["python"], "acceleration": profile}
         for profile, settings in config["accelerationProfiles"].items()
-        for target in settings["targets"] if target_filter == "all" or target == target_filter
+        for target in settings["targets"]
+        if target in group_targets and (target_filter is None or target == target_filter)
         if include_gpu or profile == config["targets"][target]["defaultAcceleration"]
     ]
     if not variants:
@@ -103,6 +111,7 @@ def main() -> None:
     matrix = subparsers.add_parser("matrix")
     matrix.add_argument("--include-gpu", action="store_true")
     matrix.add_argument("--target", default="all", choices=["all", "darwin-arm64", "linux-x64", "linux-arm64", "win-x64"])
+    matrix.add_argument("--target-group", default="all", choices=["all", "desktop", "spark-arm64"])
 
     bundle = subparsers.add_parser("bundle")
     bundle.add_argument("--target", required=True)
@@ -119,7 +128,7 @@ def main() -> None:
     elif args.command == "wheel":
         build_wheel(args.output)
     elif args.command == "matrix":
-        print(json.dumps(release_matrix(args.include_gpu, args.target), separators=(",", ":")))
+        print(json.dumps(release_matrix(args.include_gpu, args.target, args.target_group), separators=(",", ":")))
     else:
         build_bundle(args)
 

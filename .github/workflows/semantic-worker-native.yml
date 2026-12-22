@@ -9,11 +9,16 @@ on:
         type: choice
         default: all
         options: [all, darwin-arm64, linux-x64, linux-arm64, win-x64]
-        description: 'Qualify one platform without publishing; all is required for release'
+        description: 'Optionally narrow the target group to one platform'
+      target_group:
+        type: choice
+        default: desktop
+        options: [desktop, spark-arm64, all]
+        description: 'desktop publishes macOS/Linux/Windows; spark-arm64 publishes the ARM64 CUDA release'
       gpu_profiles:
         type: boolean
         default: false
-        description: 'Also build optional x64 CUDA and DirectML variants; ARM64 CUDA is always included'
+        description: 'Also build optional GPU variants supported by the selected target group'
 
 permissions:
   contents: read
@@ -33,10 +38,11 @@ jobs:
         env:
           INCLUDE_GPU: ${{ inputs.gpu_profiles }}
           QUALIFICATION_TARGET: ${{ inputs.qualification_target }}
+          TARGET_GROUP: ${{ inputs.target_group }}
         run: |
           args=()
           if [[ "$INCLUDE_GPU" == true ]]; then args+=(--include-gpu); fi
-          args+=(--target "${QUALIFICATION_TARGET:-all}")
+          args+=(--target "${QUALIFICATION_TARGET:-all}" --target-group "${TARGET_GROUP:-all}")
           echo "matrix=$(python3 .github/scripts/semantic_worker_release.py matrix "${args[@]}")" >> "$GITHUB_OUTPUT"
   wheel:
     runs-on: ubuntu-24.04
@@ -187,7 +193,7 @@ jobs:
           retention-days: 30
 
   publish:
-    if: ${{ !inputs.qualification_target || inputs.qualification_target == 'all' }}
+    if: ${{ !inputs.target_group || inputs.target_group == 'desktop' || inputs.target_group == 'spark-arm64' || inputs.target_group == 'all' }}
     needs: [wheel, native]
     runs-on: ubuntu-24.04
     permissions:
@@ -208,18 +214,14 @@ jobs:
           pattern: semantic-worker-*
           path: release-dist
           merge-multiple: true
-      - name: Keep only OntoScience pinned runtime targets
-        run: |
-          # Linux ARM64 CUDA is qualified and retained as a workflow artifact,
-          # but OntoScience's published pin has no linux-arm64 consumer. Its
-          # archive exceeds GitHub Releases' 2 GiB per-asset limit.
-          rm -f release-dist/semantica-linux-arm64-*.tar.gz \
-            release-dist/linux-arm64-*-manifest.json \
-            release-dist/linux-arm64-*-acceptance.json
       - name: Create release and publish final assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="$(uv run --no-project --python 3.12 "$RELEASE_SCRIPT" tag "$GITHUB_SHA")"
+          if [[ "${{ inputs.target_group }}" == "spark-arm64" ]]; then
+            tag="ontoscience-semantic-worker-arm64-${GITHUB_SHA:0:12}"
+          else
+            tag="$(uv run --no-project --python 3.12 "$RELEASE_SCRIPT" tag "$GITHUB_SHA")"
+          fi
           title="OntoScience semantic worker ${GITHUB_SHA:0:12}"
           gh release create "$tag" --target "$GITHUB_SHA" --title "$title" --notes 'Immutable worker and native runtime bundles. Platform acceptance and inventories are attached.' release-dist/*
