@@ -19,6 +19,10 @@ on:
         type: boolean
         default: false
         description: 'Also build optional GPU variants supported by the selected target group'
+      gpu_qualification:
+        type: boolean
+        default: false
+        description: 'Require real CUDA inference during acceptance; enable only on a GPU runner'
 
 permissions:
   contents: read
@@ -77,7 +81,7 @@ jobs:
       run:
         shell: bash
     env:
-      DOCLING_DEVICE: ${{ matrix.acceleration == 'cuda' && 'cuda' || matrix.target == 'darwin-arm64' && 'auto' || 'cpu' }}
+      DOCLING_DEVICE: ${{ matrix.acceleration == 'cuda' && inputs.gpu_qualification == true && 'cuda' || matrix.target == 'darwin-arm64' && 'auto' || 'cpu' }}
       ORT_DISABLE_TELEMETRY: '1'
       PYTHONDONTWRITEBYTECODE: '1'
     steps:

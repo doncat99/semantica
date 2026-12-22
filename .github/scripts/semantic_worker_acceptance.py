@@ -242,6 +242,7 @@ with tempfile.TemporaryDirectory(prefix="semantica-native-acceptance-") as direc
         "modelPathAcceptance": json.loads(model_result.read_text()),
         "accelerationProfile": profile,
         "accelerationCapabilities": capabilities,
+        "qualificationStatus": "passed" if accelerator_forward_calls > 0 or profile != "cuda" else "package-only",
         "accelerationValidation": {"device": selected_device,
             "gpuInferenceValidated": accelerator_forward_calls > 0,
             "acceleratorForwardCalls": accelerator_forward_calls,
