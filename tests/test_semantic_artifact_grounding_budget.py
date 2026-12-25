@@ -189,6 +189,152 @@ def test_complete_request_overhead_refines_only_unsatisfied_evidence_batches(mon
     assert {r['ref'] for batch in admitted for r in batch} == {r['ref'] for r in context}
 
 
+def test_input_budget_failure_adaptively_splits_only_the_current_window(monkeypatch):
+    calls = []
+    monkeypatch.setattr(pipeline, '_window_grounding_context', lambda *_: [])
+    monkeypatch.setattr(pipeline, '_extraction_context_batches', lambda *_: iter([[]]))
+
+    def extract(text, relay, spec, item, context, formula, *, references_only=False):
+        calls.append((item[0], item[1], item[2]))
+        if len(item[2]) > 4:
+            raise pipeline.SemanticArtifactError('input over budget', code='MODEL_CONTEXT_BUDGET_EXCEEDED',
+                diagnostic={'estimatedInputTokens': 100, 'inputTokenBudget': 50})
+        return {'entities': [], 'relations': []}, [], False
+
+    monkeypatch.setattr(pipeline, '_extract_window_context', extract)
+    extracted, receipts, restored = pipeline._extract_window(
+        'abcdefghij', SimpleNamespace(model_id='test', context_window_tokens=100, max_output_tokens=50),
+        None, [], (10, 20, 'abcdefghij'))
+
+    accepted = [(start, end, text) for start, end, text in calls if len(text) <= 4]
+    assert ''.join(text for _, _, text in accepted) == 'abcdefghij'
+    assert [(start, end) for start, end, _ in accepted] == [
+        (10, 12), (12, 15), (15, 17), (17, 20)]
+    assert extracted == {'entities': [], 'relations': [], 'native_entity_refs': {},
+                         'native_relation_refs': [], 'native_operations': []}
+    assert receipts == [] and restored is False
+
+
+def test_fixed_context_planning_budget_adaptively_splits_before_model_call(monkeypatch):
+    calls = []
+    monkeypatch.setattr(pipeline, '_window_grounding_context', lambda *_: [])
+
+    def batches(window, context, budget):
+        if len(window) > 4:
+            raise pipeline.SemanticArtifactError('fixed request context over budget',
+                code='EXTRACTION_CONTEXT_BUDGET_EXCEEDED', retryable=False)
+        yield []
+
+    monkeypatch.setattr(pipeline, '_extraction_context_batches', batches)
+    def extract(text, relay, spec, item, context, formula, *, references_only=False):
+        calls.append((item[0], item[1], item[2]))
+        return {'entities': [], 'relations': []}, [], False
+    monkeypatch.setattr(pipeline, '_extract_window_context', extract)
+    pipeline._extract_window('abcdefghij', SimpleNamespace(model_id='test', context_window_tokens=100,
+        max_output_tokens=50), None, [], (20, 30, 'abcdefghij'))
+
+    assert ''.join(item[2] for item in calls) == 'abcdefghij'
+    assert all(len(item[2]) <= 4 for item in calls)
+    assert [(start, end) for start, end, _ in calls] == [(20, 22), (22, 25), (25, 27), (27, 30)]
+
+
+def test_output_truncation_splits_only_the_failing_batch_and_preserves_prior_acceptance(monkeypatch):
+    first, failing = {'ref': 'already-accepted'}, {'ref': 'truncated'}
+    calls = []
+    monkeypatch.setattr(pipeline, '_window_grounding_context', lambda *_: [first, failing])
+    monkeypatch.setattr(pipeline, '_extraction_context_batches', lambda *_: iter([[first], [failing]]))
+
+    def extract(text, relay, spec, item, context, formula, *, references_only=False):
+        ref = context[0]['ref']
+        calls.append((item[0], item[1], item[2], ref))
+        if ref == 'truncated' and len(item[2]) > 4:
+            raise pipeline.ModelOutputError('response reached output cap', code='MODEL_OUTPUT_TRUNCATED',
+                diagnostic={'finishReason': 'length'})
+        return {'entities': [], 'relations': []}, [], False
+
+    monkeypatch.setattr(pipeline, '_extract_window_context', extract)
+    pipeline._extract_window('abcdefghij', SimpleNamespace(model_id='test', context_window_tokens=100,
+        max_output_tokens=50), None, [], (0, 10, 'abcdefghij'))
+
+    assert sum(ref == 'already-accepted' for _, _, _, ref in calls) == 1
+    retry_parts = [(start, end, text) for start, end, text, ref in calls
+                   if ref == 'truncated' and len(text) <= 4]
+    assert ''.join(text for _, _, text in retry_parts) == 'abcdefghij'
+    assert [(start, end) for start, end, _ in retry_parts] == [(0, 2), (2, 5), (5, 7), (7, 10)]
+
+
+def test_adaptively_split_native_windows_restore_without_repeating_paid_calls(tmp_path, monkeypatch):
+    from tests.artifact_helpers import native_extraction_owner, stub_native_provider
+
+    text = 'First fact. Second fact.'
+    monkeypatch.setattr(pipeline, '_window_grounding_context', lambda *_: [])
+    monkeypatch.setattr(pipeline, '_extraction_context_batches', lambda *_: iter([[]]))
+    provider_calls = []
+    def respond(stage, prompt):
+        provider_calls.append((stage, prompt))
+        return {'entities': []} if stage == 'entities' else {'relations': []}
+    stub_native_provider(monkeypatch, respond)
+    actual = pipeline._extract_window_context
+    def truncate_parent(source, relay, spec, item, context, formula, *, references_only=False):
+        if len(item[2]) == len(text):
+            raise pipeline.ModelOutputError('response reached output cap', code='MODEL_OUTPUT_TRUNCATED',
+                diagnostic={'finishReason': 'length'})
+        return actual(source, relay, spec, item, context, formula, references_only=references_only)
+    monkeypatch.setattr(pipeline, '_extract_window_context', truncate_parent)
+    args = (text, SimpleNamespace(model_id='test', context_window_tokens=1000, max_output_tokens=100),
+            None, [], (0, len(text), text))
+
+    with native_extraction_owner(tmp_path / 'native', text=text):
+        first = pipeline._extract_window(*args)
+        paid_call_count = len(provider_calls)
+        assert paid_call_count > 0
+        second = pipeline._extract_window(*args)
+        assert len(provider_calls) == paid_call_count
+        assert second[2] is True
+        third = pipeline._extract_window(*args)
+        assert len(provider_calls) == paid_call_count
+        assert third[2] is True
+        assert first[0].contributions == second[0].contributions == third[0].contributions
+
+
+def test_indivisible_input_budget_failure_stays_typed(monkeypatch):
+    monkeypatch.setattr(pipeline, '_window_grounding_context', lambda *_: [])
+    monkeypatch.setattr(pipeline, '_extraction_context_batches', lambda *_: iter([[]]))
+
+    def extract(*_args, **_kwargs):
+        raise pipeline.SemanticArtifactError('input over budget', code='MODEL_CONTEXT_BUDGET_EXCEEDED',
+            diagnostic={'estimatedInputTokens': 100, 'inputTokenBudget': 50})
+
+    monkeypatch.setattr(pipeline, '_extract_window_context', extract)
+    with pytest.raises(pipeline.SemanticArtifactError) as failure:
+        pipeline._extract_window('x', SimpleNamespace(model_id='test', context_window_tokens=100,
+            max_output_tokens=50), None, [], (3, 4, 'x'))
+    assert failure.value.code == 'MODEL_CONTEXT_BUDGET_EXCEEDED'
+
+
+def test_generation_length_finish_reason_has_a_distinct_truncation_error():
+    response = {'choices': [{'finish_reason': 'length', 'message': {'content': '{"entities":'}}]}
+    with pytest.raises(pipeline.ModelOutputError) as failure:
+        pipeline._generation_content(response, 'structured_extraction')
+    assert failure.value.code == 'MODEL_OUTPUT_TRUNCATED'
+    assert failure.value.diagnostic == {'finishReason': 'length'}
+
+
+def test_refusal_is_not_retried_as_a_window_size_problem(monkeypatch):
+    calls = []
+    monkeypatch.setattr(pipeline, '_window_grounding_context', lambda *_: [])
+    monkeypatch.setattr(pipeline, '_extraction_context_batches', lambda *_: iter([[]]))
+    def extract(*_args, **_kwargs):
+        calls.append('called')
+        raise pipeline.ModelOutputError('model refused the request', code='MODEL_OUTPUT_REFUSED')
+    monkeypatch.setattr(pipeline, '_extract_window_context', extract)
+    with pytest.raises(pipeline.SemanticArtifactError) as failure:
+        pipeline._extract_window('abcdefghij', SimpleNamespace(model_id='test', context_window_tokens=100,
+            max_output_tokens=50), None, [], (0, 10, 'abcdefghij'))
+    assert failure.value.code == 'MODEL_OUTPUT_REFUSED'
+    assert calls == ['called']
+
+
 def test_context_planning_never_hydrates_the_complete_closure():
     """Metadata planning is bounded; model batches hydrate on demand."""
     from copy import deepcopy

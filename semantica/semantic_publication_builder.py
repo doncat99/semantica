@@ -605,6 +605,32 @@ def _namespace_extraction_batch(extracted, index):
         native_operations=extracted.get("native_operations", []))
 
 
+def _split_extraction_window(item):
+    """Split one exact source extent into ordered, non-overlapping child extents."""
+    if not isinstance(item, (tuple, list)) or len(item) < 3:
+        return None
+    start, end, text = item[:3]
+    if type(start) is not int or type(end) is not int or not isinstance(text, str):
+        return None
+    if end - start != len(text) or len(text) < 2:
+        return None
+    first_content = next((index for index, char in enumerate(text) if not char.isspace()), None)
+    last_content = next((index for index in range(len(text) - 1, -1, -1) if not text[index].isspace()), None)
+    if first_content is None or last_content is None or first_content >= last_content:
+        return None
+    valid_start, valid_end = first_content + 1, last_content
+    midpoint = len(text) // 2
+    lower = max(valid_start, midpoint - max(1, len(text) // 8))
+    upper = min(valid_end, midpoint + max(1, len(text) // 8))
+    boundaries = [index for index in range(lower, upper + 1) if text[index - 1].isspace()]
+    cut = min(boundaries, key=lambda index: (abs(index - midpoint), index)) if boundaries else midpoint
+    cut = min(max(cut, valid_start), valid_end)
+    left, right = text[:cut], text[cut:]
+    if not left or not right:
+        return None
+    return (start, start + cut, left), (start + cut, end, right)
+
+
 def _extract_window(text, model_relay, extraction_spec, locations, item, formula_semantics=False):
     start, end = item[:2]
     native = _native_build.get()
@@ -621,13 +647,23 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
     window = item[2] if len(item) == 3 else text[start:end]
     item = start, end, window
     context = _window_grounding_context(locations, start, end)
-    pending = [iter(_extraction_context_batches(window, context, _input_token_budget(model_relay)))]
 
-    def next_batch():
+    def batch_work(active_item, active_context=None):
+        selected_context = active_context if active_context is not None else _window_grounding_context(
+            locations, active_item[0], active_item[1])
+        try:
+            yield from ((active_item, batch) for batch in _extraction_context_batches(
+                active_item[2], selected_context, _input_token_budget(model_relay)))
+        except SemanticArtifactError as error:
+            yield active_item, error
+
+    pending = [iter(batch_work(item, context))]
+
+    def next_work():
         while pending:
-            batch = next(pending[-1], None)
-            if batch is not None:
-                return batch
+            work = next(pending[-1], None)
+            if work is not None:
+                return work
             pending.pop()
         return None
     entities, relations, receipts, restored = [], [], [], True
@@ -635,29 +671,63 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
     contributions = []
     index = 0
     while True:
-        batch = next_batch()
-        if batch is None:
+        work = next_work()
+        if work is None:
             break
+        active_item, batch = work
+        if isinstance(batch, SemanticArtifactError):
+            error = batch
+            if error.code != "EXTRACTION_CONTEXT_BUDGET_EXCEEDED":
+                raise error
+            children = _split_extraction_window(active_item)
+            if children is None:
+                raise error
+            pending.append(iter(chain(batch_work(children[0]), batch_work(children[1]))))
+            continue
         drain = _active_build_drain.get()
         if drain is not None:
             drain.check()
         try:
             extracted, batch_receipts, batch_restored = _extract_window_context(
-                text, model_relay, extraction_spec, item, batch, formula_semantics,
+                text, model_relay, extraction_spec, active_item, batch, formula_semantics,
                 references_only=_native_build.get() is not None)
         except (SemanticArtifactError, ProcessingError) as exc:
             error = _typed_extraction_error(exc) if isinstance(exc, ProcessingError) else exc
-            if error.code != "MODEL_CONTEXT_BUDGET_EXCEEDED":
+            if error.code not in {"MODEL_CONTEXT_BUDGET_EXCEEDED", "MODEL_OUTPUT_TRUNCATED"}:
                 raise
-            # Refine only the unsatisfied batch. Previously admitted batches and
-            # their business keys survive a smaller model or larger schema.
-            size = _context_size({"text": window, "structure": batch})
-            excess = error.diagnostic["estimatedInputTokens"] - error.diagnostic["inputTokenBudget"]
-            refined = iter(_extraction_context_batches(window, batch, size - max(1, excess)))
-            first, second = next(refined, None), next(refined, None)
-            if second is None:
+            if error.code == "MODEL_CONTEXT_BUDGET_EXCEEDED":
+                # Refine only the unsatisfied evidence batch first. Previously
+                # admitted batches and their native business keys are retained.
+                diagnostic = error.diagnostic or {}
+                estimated = diagnostic.get("estimatedInputTokens")
+                budget = diagnostic.get("inputTokenBudget")
+                try:
+                    if type(estimated) is not int or type(budget) is not int:
+                        raise ValueError("missing request budget diagnostic")
+                    size = _context_size({"text": active_item[2], "structure": batch})
+                    refined = iter(_extraction_context_batches(
+                        active_item[2], batch, size - max(1, estimated - budget)))
+                    first, second = next(refined, None), next(refined, None)
+                except ValueError:
+                    first = second = None
+                    refined = iter(())
+                except SemanticArtifactError as refine_error:
+                    if refine_error.code != "EXTRACTION_CONTEXT_BUDGET_EXCEEDED":
+                        raise
+                    first = second = None
+                    refined = iter(())
+                if second is not None:
+                    pending.append(iter(chain(((active_item, first), (active_item, second)),
+                                              ((active_item, child) for child in refined))))
+                    continue
+            # The fixed text or an indivisible evidence group can still exceed
+            # input capacity. A length-truncated response likewise needs less
+            # source per call. Bisect only this failed work and leave completed
+            # siblings untouched.
+            children = _split_extraction_window(active_item)
+            if children is None:
                 raise error
-            pending.append(chain((first, second), refined))
+            pending.append(iter(((children[0], batch), (children[1], batch))))
             continue
         if _native_build.get() is not None:
             if "native_binding" not in extracted or "native_ranges" not in extracted:
@@ -670,7 +740,7 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
             _build_activity('completedBatches')
             continue
         if index == 0:
-            following = next_batch()
+            following = next_work()
             if following is None:
                 _build_activity('completedBatches')
                 return extracted, batch_receipts, batch_restored
@@ -688,8 +758,10 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
         index += 1
         _build_activity('completedBatches')
     if contributions:
-        ExtractionRecords.window_completion(native[1], window_binding, formula_semantics,
-            [binding['grounding'] for binding, _ in contributions])
+        if all(binding['window_start'] == start and binding['window_end'] == end
+               for binding, _ in contributions):
+            ExtractionRecords.window_completion(native[1], window_binding, formula_semantics,
+                [binding['grounding'] for binding, _ in contributions])
         return _AcceptedExtractionWindow(tuple(contributions), extraction_spec, _native_source_ranges.get()), receipts, restored
     return {"entities": entities, "relations": relations,
             "native_entity_refs": native_refs, "native_relation_refs": native_relation_refs, "native_operations": native_operations}, receipts, restored
@@ -1571,8 +1643,16 @@ def _generation_content(response, operation):
     if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
         raise ModelOutputError(f"{operation} response has invalid choices", code='MODEL_OUTPUT_CHOICES_INVALID')
     message = choices[0].get("message")
-    if choices[0].get('finish_reason') != 'stop' or not isinstance(message, dict) or message.get('refusal'):
-        raise ModelOutputError(f"{operation} response incomplete or refused", code='MODEL_OUTPUT_INCOMPLETE')
+    finish_reason = choices[0].get('finish_reason')
+    if finish_reason == 'length':
+        raise ModelOutputError(f"{operation} response was truncated at the output limit",
+            code='MODEL_OUTPUT_TRUNCATED', diagnostic={'finishReason': finish_reason})
+    if isinstance(message, dict) and message.get('refusal'):
+        raise ModelOutputError(f"{operation} response was refused", code='MODEL_OUTPUT_REFUSED',
+            diagnostic={'finishReason': finish_reason})
+    if finish_reason != 'stop' or not isinstance(message, dict):
+        raise ModelOutputError(f"{operation} response is incomplete", code='MODEL_OUTPUT_INCOMPLETE',
+            diagnostic={'finishReason': finish_reason})
     content = message.get("content") if isinstance(message, dict) else None
     if not isinstance(content, str) or not content.strip():
         raise ModelOutputError(f"{operation} response has no JSON content", code='MODEL_OUTPUT_EMPTY')
