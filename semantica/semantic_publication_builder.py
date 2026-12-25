@@ -177,6 +177,7 @@ _active_relay_gates: ContextVar[Any] = ContextVar("active_relay_gates", default=
 _native_build: ContextVar[Any] = ContextVar("native_build", default=None)
 _native_source_binding: ContextVar[Any] = ContextVar("native_source_binding", default=None)
 _native_source_ranges: ContextVar[Any] = ContextVar("native_source_ranges", default=None)
+_adaptive_budget_lock = threading.RLock()
 
 
 # Target size for the native structural chunker.  Structure boundaries may
@@ -249,6 +250,106 @@ def _input_token_budget(relay):
     if type(context) is not int or type(output) is not int or not 0 < output < context:
         raise SemanticArtifactError("generation requires an admitted context capacity and output reservation")
     return context - output
+
+
+def _adaptive_budget_identity(relay, extraction_spec=None, formula_semantics=False):
+    """Keep learned limits separate across actual relay and model bindings."""
+    specification = (extraction_spec.model_dump(mode='json', by_alias=True)
+        if hasattr(extraction_spec, 'model_dump') else extraction_spec)
+    return dict(baseUrl=getattr(relay, 'base_url', None), bindingId=getattr(relay, 'binding_id', None),
+        modelId=relay.model_id, contextWindowTokens=relay.context_window_tokens,
+        maxOutputTokens=relay.max_output_tokens, operation='structured_extraction',
+        extractionScope=stable_digest(dict(specification=specification, formulaSemantics=formula_semantics)))
+
+
+def _adaptive_budget_cache():
+    native = _native_build.get()
+    if isinstance(native, (tuple, list)) and len(native) > 2:
+        return native[2]
+    return None
+
+
+def _adaptive_budget_state(relay, extraction_spec=None, formula_semantics=False):
+    cache = _adaptive_budget_cache()
+    if cache is None:
+        return None
+    return cache.get('model_capacity', 'adaptive-extraction-input',
+        modelCapacityIdentity=_adaptive_budget_identity(relay, extraction_spec, formula_semantics))
+
+
+def _effective_extraction_context_budget(relay, extraction_spec=None, formula_semantics=False):
+    """Use model feedback to size future extraction batches.
+
+    Context rejection and output truncation keep separate observations. A first
+    failure creates an upper bound; successful requests provide a safe lower
+    bound. Subsequent work probes only a small step between them instead of
+    repeatedly starting at the directory's potentially overstated capacity.
+    """
+    configured = _input_token_budget(relay)
+    state = _adaptive_budget_state(relay, extraction_spec, formula_semantics)
+    if not isinstance(state, dict):
+        return configured
+    limits = []
+    for kind in ('context', 'output'):
+        observation = state.get(kind)
+        if not isinstance(observation, dict):
+            continue
+        safe, failed = observation.get('safeContextBytes'), observation.get('failedContextBytes')
+        if type(failed) is not int or failed <= 0:
+            continue
+        if type(safe) is not int or safe <= 0:
+            limits.append(max(1, failed // 2))
+        elif failed <= safe:
+            limits.append(safe)
+        else:
+            probe = min(max(1, safe // 8), max(1, (failed - safe) // 2))
+            limits.append(safe + probe)
+    return min(configured, *limits) if limits else configured
+
+
+def _record_adaptive_budget_feedback(relay, context_bytes, *, accepted, feedback_kind='context',
+                                     extraction_spec=None, formula_semantics=False):
+    cache = _adaptive_budget_cache()
+    if cache is None or type(context_bytes) is not int or context_bytes <= 0:
+        return
+    identity = _adaptive_budget_identity(relay, extraction_spec, formula_semantics)
+    with _adaptive_budget_lock:
+        previous = cache.get('model_capacity', 'adaptive-extraction-input', modelCapacityIdentity=identity)
+        state = dict(previous) if isinstance(previous, dict) else {}
+        if accepted:
+            # A small successful request alone says nothing about the model's
+            # ceiling. Keep success evidence only after that failure class has
+            # established an upper bound for this exact relay/model identity.
+            for kind in ('context', 'output'):
+                observation = dict(state.get(kind)) if isinstance(state.get(kind), dict) else {}
+                safe, failed = observation.get('safeContextBytes'), observation.get('failedContextBytes')
+                if type(failed) is not int or failed <= 0:
+                    continue
+                safe = max(safe if type(safe) is int and safe > 0 else 0, context_bytes)
+                if safe >= failed:
+                    observation.pop('failedContextBytes', None)
+                else:
+                    observation['failedContextBytes'] = failed
+                observation['safeContextBytes'] = safe
+                state[kind] = observation
+        else:
+            if feedback_kind not in {'context', 'output'}:
+                raise ValueError('adaptive model budget feedback kind is invalid')
+            observation = dict(state.get(feedback_kind)) if isinstance(state.get(feedback_kind), dict) else {}
+            safe, failed = observation.get('safeContextBytes'), observation.get('failedContextBytes')
+            failed = min(failed if type(failed) is int and failed > 0 else context_bytes, context_bytes)
+            if type(safe) is int and safe >= failed:
+                safe = None
+            observation['failedContextBytes'] = failed
+            if type(safe) is int and safe > 0:
+                observation['safeContextBytes'] = safe
+            else:
+                observation.pop('safeContextBytes', None)
+            state[feedback_kind] = observation
+        if not state:
+            return
+        cache.set('model_capacity', 'adaptive-extraction-input', state,
+            modelCapacityIdentity=identity)
 
 
 def _generation_payload(relay, prompt, schema=None):
@@ -653,7 +754,8 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
             locations, active_item[0], active_item[1])
         try:
             yield from ((active_item, batch) for batch in _extraction_context_batches(
-                active_item[2], selected_context, _input_token_budget(model_relay)))
+                active_item[2], selected_context, _effective_extraction_context_budget(
+                    model_relay, extraction_spec, formula_semantics)))
         except SemanticArtifactError as error:
             yield active_item, error
 
@@ -695,6 +797,10 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
             error = _typed_extraction_error(exc) if isinstance(exc, ProcessingError) else exc
             if error.code not in {"MODEL_CONTEXT_BUDGET_EXCEEDED", "MODEL_OUTPUT_TRUNCATED"}:
                 raise
+            _record_adaptive_budget_feedback(model_relay,
+                _context_size({"text": active_item[2], "structure": batch}), accepted=False,
+                feedback_kind='context' if error.code == 'MODEL_CONTEXT_BUDGET_EXCEEDED' else 'output',
+                extraction_spec=extraction_spec, formula_semantics=formula_semantics)
             if error.code == "MODEL_CONTEXT_BUDGET_EXCEEDED":
                 # Refine only the unsatisfied evidence batch first. Previously
                 # admitted batches and their native business keys are retained.
@@ -733,6 +839,9 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
             if "native_binding" not in extracted or "native_ranges" not in extracted:
                 raise SemanticArtifactError("accepted extraction lacks native input references", code="NATIVE_PUBLICATION_INCOMPLETE")
             contributions.append((extracted["native_binding"], None))
+            _record_adaptive_budget_feedback(model_relay,
+                _context_size({"text": active_item[2], "structure": batch}), accepted=True,
+                extraction_spec=extraction_spec, formula_semantics=formula_semantics)
             receipts.extend(batch_receipts)
             restored = restored and batch_restored
             del extracted
@@ -748,6 +857,9 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
         # IDs are local to each native extraction call. Namespace them without
         # making identity decisions; native resolution owns entity equivalence.
         extracted = _namespace_extraction_batch(extracted, index)
+        _record_adaptive_budget_feedback(model_relay,
+            _context_size({"text": active_item[2], "structure": batch}), accepted=True,
+            extraction_spec=extraction_spec, formula_semantics=formula_semantics)
         entities.extend(extracted["entities"])
         relations.extend(extracted["relations"])
         receipts.extend(batch_receipts)

@@ -320,6 +320,50 @@ def test_generation_length_finish_reason_has_a_distinct_truncation_error():
     assert failure.value.diagnostic == {'finishReason': 'length'}
 
 
+def test_learned_extraction_budget_persists_and_is_scoped_to_relay_binding(tmp_path):
+    from semantica.semantic_extract.cache import ExtractionCache, SqliteCacheBackend
+
+    database = tmp_path / 'adaptive.sqlite'
+    relay = SimpleNamespace(base_url='http://127.0.0.1:9000/chat/completions', binding_id='binding-a',
+        model_id='model-a', context_window_tokens=10000, max_output_tokens=1000)
+    cache = ExtractionCache(backend=SqliteCacheBackend(str(database)), ttl=None)
+    token = pipeline._native_build.set((None, None, cache))
+    try:
+        assert pipeline._effective_extraction_context_budget(relay) == 9000
+        pipeline._record_adaptive_budget_feedback(relay, 8000, accepted=False)
+        assert pipeline._effective_extraction_context_budget(relay) == 4000
+        pipeline._record_adaptive_budget_feedback(relay, 3700, accepted=True)
+        learned_context = pipeline._effective_extraction_context_budget(relay)
+        assert 3700 < learned_context < 8000
+        large_window = 'x' * 5000
+        assert learned_context < pipeline._context_size({'text': large_window, 'structure': []})
+        with pytest.raises(pipeline.SemanticArtifactError) as preflight:
+            list(pipeline._extraction_context_batches(large_window, [], learned_context))
+        assert preflight.value.code == 'EXTRACTION_CONTEXT_BUDGET_EXCEEDED'
+        pipeline._record_adaptive_budget_feedback(relay, 6000, accepted=False, feedback_kind='output')
+        state = pipeline._adaptive_budget_state(relay)
+        assert state['context']['failedContextBytes'] == 8000
+        assert state['output']['failedContextBytes'] == 6000
+        learned = pipeline._effective_extraction_context_budget(relay)
+        assert learned < learned_context
+        assert pipeline._effective_extraction_context_budget(SimpleNamespace(**{
+            **vars(relay), 'binding_id': 'binding-b'})) == 9000
+        assert pipeline._effective_extraction_context_budget(relay, extraction_spec={'kind': 'different'}) == 9000
+    finally:
+        pipeline._native_build.reset(token)
+        cache._backend.close()
+
+    reopened = ExtractionCache(backend=SqliteCacheBackend(str(database)), ttl=None)
+    token = pipeline._native_build.set((None, None, reopened))
+    try:
+        assert pipeline._effective_extraction_context_budget(relay) == learned
+        pipeline._record_adaptive_budget_feedback(relay, learned, accepted=False)
+        assert pipeline._effective_extraction_context_budget(relay) < learned
+    finally:
+        pipeline._native_build.reset(token)
+        reopened._backend.close()
+
+
 def test_refusal_is_not_retried_as_a_window_size_problem(monkeypatch):
     calls = []
     monkeypatch.setattr(pipeline, '_window_grounding_context', lambda *_: [])

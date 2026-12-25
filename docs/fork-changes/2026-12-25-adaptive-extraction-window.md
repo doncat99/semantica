@@ -50,3 +50,8 @@ typed failures. This change does not replay a real user profile job.
 ## Dated follow-ups
 
 2026-12-25 / Codex: implemented and verified the focused source-extraction scope above. The release artifact boundary remains pending; current OntoScience pin is `648da922e0f6982489686f6c5653249e253f5f4e`, so this local source repair is not yet present in the packaged App.
+
+2026-12-25 / Codex: follow-up correction — the first implementation split only
+the current failed window and did not retain capacity feedback for later work.
+See [adaptive model capacity learning](2026-12-25-adaptive-model-capacity.md)
+for the persisted, relay-scoped follow-up and its narrower verification.

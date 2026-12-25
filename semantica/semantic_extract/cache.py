@@ -46,7 +46,7 @@ from .types import Entity, Relation, Triplet
 
 # The namespaces ExtractionCache manages. Kept as a module constant so backends
 # and get_stats() agree on the set without hard-coding it in several places.
-NAMESPACES = ("entities", "relations", "triplets", "classification", "embedding")
+NAMESPACES = ("entities", "relations", "triplets", "classification", "embedding", "model_capacity")
 
 
 class AcceptedReadContention(ProcessingError):
