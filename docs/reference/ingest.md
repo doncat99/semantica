@@ -34,6 +34,7 @@ icon: "database"
 | `XMLIngestor` | XXE-safe XML parsing with optional XSD schema validation |
 | `EmailIngestor` | IMAP/POP3 email ingestion with attachment extraction |
 | `OntologyIngestor` | OWL/RDF/Turtle ontology file ingestion |
+| `OhiIngestor` | OHI catalog ontology releases with size and SHA-256 verification |
 | `MCPIngestor` | Model Context Protocol (MCP) resource ingestion |
 | `ingest()` | Unified dispatcher: detects source type automatically from path or URL |
 
@@ -340,22 +341,36 @@ result = ingest("ontology.ttl")             # -> {"ontology": OntologyData}
     from semantica.ingest import EmailIngestor
     import os
 
-    ingestor = EmailIngestor(
-        protocol="imap",
-        host="imap.gmail.com",
+    ingestor = EmailIngestor()
+
+    # Server and credentials belong to connect_imap, not the constructor.
+    # Use connect_pop3(server, port, username, password) for POP3.
+    ingestor.connect_imap(
+        "imap.gmail.com",
         port=993,
-        use_ssl=True,
         username=os.getenv("EMAIL_USER"),
         password=os.getenv("EMAIL_PASS"),
-        folder="INBOX",
-        attachment_types=[".pdf", ".docx", ".txt"],
-        include_thread_analysis=True,
-        max_emails=500,
     )
-    emails = ingestor.ingest()
+
+    try:
+        # Mailbox, limit and filters are arguments of ingest_mailbox
+        emails = ingestor.ingest_mailbox(
+            "INBOX",
+            max_emails=500,
+            unread_only=True,
+        )
+        threads = ingestor.analyze_threads(emails)
+    finally:
+        ingestor.disconnect()
     ```
 
-    Requires `beautifulsoup4`: `pip install beautifulsoup4`.
+    `connect_imap` must run before `ingest_mailbox`, which otherwise raises
+    `ProcessingError: IMAP client not connected`. The constructor takes a
+    `config` dict and arbitrary keywords, so connection settings passed there
+    are accepted and never used.
+
+    Reading an HTML email body requires `beautifulsoup4`:
+    `pip install 'semantica[documents]'`.
   </Tab>
   <Tab title="Cloud Storage">
     ### CloudStorageIngestor
@@ -619,6 +634,28 @@ data = ingestor.ingest_ontology("domain_ontology.owl", format="turtle")
 from semantica.ingest import ingest_ontology
 data = ingest_ontology("domain_ontology.ttl")
 ```
+
+## OhiIngestor
+
+Load a published ontology from the [OHI catalog](https://ohi.dev) instead of
+downloading files by hand:
+
+```python
+from semantica.ingest import OhiIngestor
+
+ingestor = OhiIngestor()
+
+for hit in ingestor.search("provenance", limit=5):
+    print(hit["reference"], hit["title"])
+
+ontology = ingestor.ingest_ontology("w3c/prov-o@2013")
+print(ontology.metadata["ohi"]["artifact"]["sha256"])
+```
+
+`w3c/prov-o` selects the latest release; `w3c/prov-o@2013` pins an exact
+version. The ingestor downloads only over HTTPS from `api.ohi.dev`, verifies
+the catalog's size and SHA-256 before parsing, and records the release details
+in `metadata["ohi"]`. See the [OHI integration guide](/integrations/ohi).
 
 ## Custom Ingestors
 

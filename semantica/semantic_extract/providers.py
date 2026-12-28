@@ -69,6 +69,7 @@ Author: Semantica Contributors
 License: MIT
 """
 
+import copy
 import json
 import threading
 import time
@@ -182,9 +183,11 @@ class ResponseList(list):
 def _with_response_metadata(result, response):
     """Preserve provider usage across JSON parsing and typed validation."""
     raw = getattr(response, "_raw_response", response)
-    usage = raw.get("usage") if isinstance(raw, dict) else getattr(raw, "usage", None)
+    usage = getattr(raw, "usage", None)
+    if not hasattr(raw, "usage") and isinstance(raw, dict):
+        usage = raw.get("usage")
     cost = getattr(raw, "cost", None)
-    if cost is None and isinstance(raw, dict):
+    if not hasattr(raw, "cost") and isinstance(raw, dict):
         cost = raw.get("response_cost")
     hidden_params = getattr(raw, "_hidden_params", None) or {}
     if cost is None:
@@ -264,6 +267,29 @@ class BaseProvider:
                 "timeout", "rate_limit_exceeded", "server_error", "api_connection_error"}:
                 return True
         return False
+    def _extra_body_for_request(self, kwargs: dict) -> Optional[dict]:
+        """Return the extra request fields to send with this call, if any.
+
+        A per-call ``extra_body`` takes precedence over the provider-level one.
+        The dict is copied so that the caller's object is never modified, and a
+        ``stream`` key is dropped: the SDK merges ``extra_body`` over the
+        request body, so leaving it in would defeat the non-streaming contract.
+        """
+        extra_body = kwargs.get("extra_body")
+        if extra_body is None:
+            extra_body = getattr(self, "extra_body", None)
+        if extra_body is None:
+            return None
+        if not isinstance(extra_body, dict):
+            raise ValueError("extra_body must be a dictionary of request fields")
+
+        request_body = copy.deepcopy(extra_body)
+        if "stream" in request_body:
+            request_body.pop("stream")
+            self.logger.warning(
+                "Ignoring 'stream' in extra_body: requests are always sent non-streaming"
+            )
+        return request_body or None
 
     def generate(self, prompt: str, **kwargs) -> str:
         """Generate text - must be implemented."""
@@ -426,6 +452,13 @@ class BaseProvider:
         Uses instructor if available and supported for the provider, otherwise falls back to a repair loop.
         """
         provider_name = self.__class__.__name__
+
+        # Reject an invalid extra_body before entering the instructor retry
+        # path; otherwise it is retried and surfaces as a generic generation
+        # failure instead of the configuration error it is.
+        extra_body = kwargs.get("extra_body")
+        if extra_body is not None and not isinstance(extra_body, dict):
+            raise ValueError("extra_body must be a dictionary of request fields")
 
         # Try using instructor first if available
         if instructor and validation_context is None:
@@ -620,6 +653,10 @@ class BaseProvider:
                         "user",
                         "top_k",
                     )
+                    if provider_name == "OpenAIProvider":
+                        extra_body = self._extra_body_for_request(kwargs)
+                        if extra_body is not None:
+                            create_kwargs["extra_body"] = extra_body
 
                     if provider_name == "GroqProvider":
                         create_kwargs["response_format"] = {"type": "json_object"}
@@ -789,6 +826,7 @@ class OpenAIProvider(BaseProvider):
         api_key: Optional[str] = None,
         model: str = DEFAULT_OPENAI_MODEL,
         base_url: Optional[str] = None,
+        extra_body: Optional[Dict[str, Any]] = None,
         **kwargs,
     ):
         """Initialize OpenAI provider.
@@ -799,11 +837,20 @@ class OpenAIProvider(BaseProvider):
             base_url: Optional custom base URL for OpenAI-compatible endpoints.
                 Typed generation requires native strict JSON Schema support,
                 including when using a custom endpoint.
+            extra_body: Optional extra JSON fields sent with every request
+                (e.g. ``{"custom_option": {"enabled": True}}``).  A per-call
+                ``extra_body`` overrides this default.
         """
         super().__init__(**kwargs)
         self.api_key = api_key or config.get_api_key("openai")
         self.model = model
         self.base_url = base_url  # None → standard OpenAI; set → custom endpoint
+        if extra_body is not None and not isinstance(extra_body, dict):
+            raise ValueError("extra_body must be a dictionary of request fields")
+        # Keep the provider's default independent of the caller's object: the
+        # pool keys an instance by its construction arguments, so later edits
+        # to that dict must not change what the cached instance sends.
+        self.extra_body = copy.deepcopy(extra_body) if extra_body is not None else None
         self.client = None
         self._init_client()
 
@@ -865,6 +912,9 @@ class OpenAIProvider(BaseProvider):
             "logit_bias",
             "user",
         )
+        extra_body = self._extra_body_for_request(kwargs)
+        if extra_body is not None:
+            create_kwargs["extra_body"] = extra_body
 
         response = self.client.chat.completions.create(**create_kwargs)
         content = response.choices[0].message.content
@@ -895,13 +945,22 @@ class OpenAIProvider(BaseProvider):
             "top_p", "frequency_penalty", "presence_penalty", "seed", "stop",
             "logit_bias", "user",
         )
+        extra_body = self._extra_body_for_request(kwargs)
+        if extra_body is not None:
+            if "response_format" in extra_body:
+                raise ValueError("extra_body cannot override the typed response_format")
+            request["extra_body"] = extra_body
         response = self.client.chat.completions.parse(**request)
         if len(response.choices) != 1:
             raise ProcessingError("Expected one structured output choice")
         choice = response.choices[0]
         if choice.finish_reason != "stop" or choice.message.refusal or choice.message.parsed is None:
             raise ProcessingError("Structured output refused or incomplete")
-        return choice.message.parsed
+        if kwargs.get("verbose", False) or self.config.get("verbose", False):
+            self.logger.debug(
+                "[OpenAIProvider.generate_typed] Typed response received via native parse."
+            )
+        return _with_response_metadata(choice.message.parsed, response)
 
     def generate_structured(self, prompt: str, **kwargs) -> Union[dict, list]:
         """Generate structured JSON output."""
@@ -933,6 +992,9 @@ class OpenAIProvider(BaseProvider):
             "logit_bias",
             "user",
         )
+        extra_body = self._extra_body_for_request(kwargs)
+        if extra_body is not None:
+            create_kwargs["extra_body"] = extra_body
 
         response = self.client.chat.completions.create(**create_kwargs)
         try:

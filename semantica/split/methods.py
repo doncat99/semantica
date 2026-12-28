@@ -89,11 +89,10 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Union
 
-from ..semantic_extract.providers import DEFAULT_OPENAI_MODEL
 from ..utils.exceptions import ProcessingError
 from ..utils.helpers import safe_import
 from ..utils.logging import get_logger
-from .semantic_chunker import Chunk
+from .types import Chunk
 
 logger = get_logger("split_methods")
 
@@ -254,27 +253,27 @@ def split_by_tokens(
     Returns:
         List of chunks
     """
-    # Try tiktoken first
+    # Decode with the same tokenizer that admitted the tokens.
+    enc = None
     if TIKTOKEN_AVAILABLE:
         try:
             enc = tiktoken.encoding_for_model(tokenizer)
+        except KeyError:
+            # A name outside tiktoken's registry may name a Hugging Face model.
+            pass
+    if enc is not None:
+        try:
             tokens = enc.encode(text)
-        except Exception:
-            # Fallback to cl100k_base
-            enc = tiktoken.get_encoding("cl100k_base")
-            tokens = enc.encode(text)
+        except Exception as error:
+            raise ProcessingError(f"Could not load token encoding for {tokenizer!r}") from error
     elif TRANSFORMERS_AVAILABLE:
         try:
             tokenizer_obj = AutoTokenizer.from_pretrained(tokenizer)
             tokens = tokenizer_obj.encode(text, add_special_tokens=False)
-        except Exception:
-            # Fallback to simple word splitting
-            tokens = text.split()
+        except Exception as error:
+            raise ProcessingError(f"Could not load tokenizer {tokenizer!r}") from error
     else:
-        # Fallback to word-based approximation
-        words = text.split()
-        tokens = words
-        chunk_size = chunk_size * 4  # Approximate: 1 token ≈ 4 chars
+        raise ProcessingError("Token splitting requires tiktoken or transformers")
 
     chunks = []
     start_idx = 0
@@ -285,12 +284,10 @@ def split_by_tokens(
         chunk_tokens = tokens[start_idx:end_idx]
 
         # Convert tokens back to text
-        if TIKTOKEN_AVAILABLE:
+        if enc is not None:
             chunk_text = enc.decode(chunk_tokens)
         elif TRANSFORMERS_AVAILABLE:
             chunk_text = tokenizer_obj.decode(chunk_tokens, skip_special_tokens=True)
-        else:
-            chunk_text = " ".join(chunk_tokens)
 
         # Find position in original text
         text_pos = text.find(chunk_text[:50], text_start)
@@ -767,7 +764,8 @@ def split_llm(
         return split_recursive(text, chunk_size=chunk_size, **kwargs)
 
     try:
-        llm_provider = create_provider(provider, model=model or DEFAULT_OPENAI_MODEL)
+        provider_options = {"model": model} if model is not None else {}
+        llm_provider = create_provider(provider, **provider_options)
 
         # First, split roughly by size
         rough_chunks = split_recursive(text, chunk_size=chunk_size, chunk_overlap=0)

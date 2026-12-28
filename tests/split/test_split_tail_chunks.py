@@ -1,6 +1,9 @@
 """The last chunk used to be followed by shrinking copies of the tail (#1813)."""
 
 import unittest
+from unittest.mock import MagicMock, patch
+
+from semantica.utils.exceptions import ProcessingError
 
 from semantica.split.methods import (
     split_by_characters,
@@ -40,8 +43,44 @@ class TestSplitTailChunks(unittest.TestCase):
         )
 
     def test_tokens_short_text_is_one_chunk(self):
-        chunks = split_by_tokens("word " * 6, chunk_size=50, chunk_overlap=10)
+        tokenizer = MagicMock()
+        tokenizer.encode.return_value = [1] * 6
+        tokenizer.decode.return_value = "word " * 6
+        with patch('semantica.split.methods.TIKTOKEN_AVAILABLE', True), \
+             patch('semantica.split.methods.tiktoken') as tiktoken:
+            tiktoken.encoding_for_model.return_value = tokenizer
+            chunks = split_by_tokens("word " * 6, chunk_size=50, chunk_overlap=10)
         self.assertEqual(len(chunks), 1)
+
+    def test_unavailable_tokenizer_does_not_return_word_approximations(self):
+        with patch('semantica.split.methods.TIKTOKEN_AVAILABLE', False), \
+             patch('semantica.split.methods.TRANSFORMERS_AVAILABLE', True), \
+             patch('semantica.split.methods.AutoTokenizer') as tokenizer:
+            tokenizer.from_pretrained.side_effect = OSError('model is not cached')
+            with self.assertRaises(ProcessingError) as failure:
+                split_by_tokens('word ' * 6)
+        self.assertIsInstance(failure.exception.__cause__, OSError)
+
+    def test_missing_tokenizer_dependencies_are_explicit(self):
+        with patch('semantica.split.methods.TIKTOKEN_AVAILABLE', False), \
+             patch('semantica.split.methods.TRANSFORMERS_AVAILABLE', False):
+            with self.assertRaises(ProcessingError):
+                split_by_tokens('word ' * 6)
+
+    def test_huggingface_name_uses_its_own_encoder_and_decoder(self):
+        native = MagicMock()
+        native.encode.return_value = [1, 2]
+        native.decode.return_value = 'native text'
+        with patch('semantica.split.methods.TIKTOKEN_AVAILABLE', True), \
+             patch('semantica.split.methods.TRANSFORMERS_AVAILABLE', True), \
+             patch('semantica.split.methods.tiktoken') as tiktoken, \
+             patch('semantica.split.methods.AutoTokenizer') as tokenizer:
+            tiktoken.encoding_for_model.side_effect = KeyError('not a tiktoken model')
+            tokenizer.from_pretrained.return_value = native
+            chunks = split_by_tokens('native text', tokenizer='organization/model')
+        tokenizer.from_pretrained.assert_called_once_with('organization/model')
+        native.decode.assert_called_once_with([1, 2], skip_special_tokens=True)
+        self.assertEqual([chunk.text for chunk in chunks], ['native text'])
 
 
 if __name__ == "__main__":

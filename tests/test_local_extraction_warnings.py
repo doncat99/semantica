@@ -78,12 +78,15 @@ def test_warning_page_mapping_ignores_locations_without_offsets(tmp_path, monkey
         receipt = SimpleNamespace(metadata={'rejected_count': 1})
         return ({'entities': [], 'relations': []}, [receipt], False)
     monkeypatch.setattr(builder, '_extract_window', extract)
-    monkeypatch.setattr(builder, '_embed_texts', lambda texts, relay: ([[1.] for _ in texts], SimpleNamespace()))
-    model = SimpleNamespace(binding_id=None, context_window_tokens=500000, max_output_tokens=32768)
+    def embed(texts, relay, *, read_texts=None):
+        values = read_texts() if read_texts else texts
+        return [[1.] for _ in values], SimpleNamespace()
+    monkeypatch.setattr(builder, '_embed_texts', embed)
+    model = SimpleNamespace(binding_id=None, model_id='test-model', context_window_tokens=500000, max_output_tokens=32768)
     request = SimpleNamespace(parallelism=1, project_id='p', relays={'model': model, 'embedding': None},
         document_processing=DocumentProcessingProfile(mode='local'), recipe=RecipeRef(id='recipe:test',version='1'),
         parsed_sources=[SimpleNamespace(source_id='source',representation_revision=parsed.document['representation_revision'])])
     events = []
     builder._extract_project_sources([(source, False, parsed)], request, events.append)
-    warnings = [event['metadata']['warning'] for event in events if event['metadata'].get('warning')]
+    warnings = [warning for event in events for warning in event['metadata'].get('warnings', [])]
     assert warnings[0]['pages'] == [3]

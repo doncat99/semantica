@@ -92,7 +92,8 @@ def test_provider_retry_wait_is_interruptible_and_not_counted_as_a_retry():
     drain = builder._BuildDrain()
     entered = threading.Event()
     counts = {}
-    def activity(key, delta):
+    def activity(key, delta, unit_id):
+        assert unit_id is None
         counts[key] = counts.get(key, 0) + delta
         if key == 'waitingRequests' and delta > 0:
             entered.set()
@@ -140,7 +141,8 @@ def test_drain_preserves_last_completed_batch_and_stops_followups(monkeypatch, b
         return {'entities': [], 'relations': []}, [], False
     monkeypatch.setattr(builder, '_extract_window_context', extract)
     token = builder._active_build_drain.set(drain)
-    activity = builder._active_build_activity.set(lambda key, delta: completed.append((key, delta)))
+    activity = builder._active_build_activity.set(
+        lambda key, delta, unit_id: completed.append((key, delta, unit_id)))
     try:
         if batch_count == 1:
             assert builder._extract_window('a', None, None, None, (0, 1))[0] == {'entities': [], 'relations': []}
@@ -151,7 +153,7 @@ def test_drain_preserves_last_completed_batch_and_stops_followups(monkeypatch, b
         builder._active_build_activity.reset(activity)
         builder._active_build_drain.reset(token)
     assert calls == [1]
-    assert completed == [('completedBatches', 1)]
+    assert completed == [('completedBatches', 1, None)]
 
 
 def test_permanent_failure_drains_requests_and_prevents_followup_batches(tmp_path, monkeypatch):

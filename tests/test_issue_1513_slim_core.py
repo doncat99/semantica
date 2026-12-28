@@ -17,7 +17,7 @@ def _load_toml(file_path: Path) -> dict:
 
 
 def test_core_dependencies_count():
-    """pyproject.toml must contain exactly 22 unique core dependencies."""
+    """Keep the fork's 19 core dependencies separate from optional capabilities."""
     repo_root = Path(__file__).resolve().parents[1]
     data = _load_toml(repo_root / "pyproject.toml")
     deps = data["project"]["dependencies"]
@@ -25,17 +25,15 @@ def test_core_dependencies_count():
         d.split(";")[0].split(">=")[0].split("<")[0].split("==")[0].strip()
         for d in deps
     }
-    expected_22 = {
+    expected_core = {
         "numpy",
         "pandas",
         "scipy",
-        "scikit-learn",
         "rdflib",
         "networkx",
         "requests",
         "chardet",
         "protobuf",
-        "grpcio",
         "pillow",
         "pydantic",
         "click",
@@ -47,10 +45,9 @@ def test_core_dependencies_count():
         "loguru",
         "structlog",
         "httpx",
-        "pyarrow",
     }
-    assert normalized_names == expected_22
-    assert len(normalized_names) == 22
+    assert normalized_names == expected_core
+    assert len(normalized_names) == 19
 
 
 def test_optional_extras_defined():

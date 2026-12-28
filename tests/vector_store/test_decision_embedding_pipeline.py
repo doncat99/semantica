@@ -508,11 +508,11 @@ class TestVectorStoreRetrieval:
     
     def test_inmemory_retrieval(self):
         """Test exact dict behavior for inmemory backend."""
-        vs = VectorStore(backend="inmemory")
-        vs.store_vectors([np.array([0.1, 0.2, 0.3], dtype=np.float32)], ids=["test1"], metadata=[{"foo": "bar"}])
+        vs = VectorStore(backend="inmemory", dimension=3)
+        ids = vs.store_vectors([np.array([0.1, 0.2, 0.3], dtype=np.float32)], metadata=[{"foo": "bar"}])
         
-        vec = vs.get_vector("vec_0")
-        meta = vs.get_metadata("vec_0")
+        vec = vs.get_vector(ids[0])
+        meta = vs.get_metadata(ids[0])
         
         assert vec is not None
         np.testing.assert_array_almost_equal(vec, np.array([0.1, 0.2, 0.3], dtype=np.float32))

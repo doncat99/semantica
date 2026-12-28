@@ -60,6 +60,8 @@ test("visible legend follows loaded data, reloads, focused views, and distance m
   });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  // Equal load durations must not suppress a later successful reload.
+  await page.addInitScript(() => { performance.now = () => 100; });
   page.setDefaultTimeout(10_000);
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));

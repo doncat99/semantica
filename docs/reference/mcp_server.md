@@ -144,14 +144,31 @@ The MCP server is included in the base install: no extras required.
 
 ## Environment Variables
 
-| Variable | Default | Description |
-| :-------- | :------- | :----------- |
-| `SEMANTICA_KG_PATH` | *(none: in-memory graph)* | Path to a persisted graph file to load on first use |
-| `SEMANTICA_LOG_LEVEL` | `WARNING` | Log verbosity: `DEBUG`, `INFO`, `WARNING` |
+| Variable                   | Default                   | Description                                                                          |
+| :------------------------- | :------------------------ | :----------------------------------------------------------------------------------- |
+| `SEMANTICA_KG_PATH`        | _(none: in-memory graph)_ | Path to a persisted graph file to load on first use                                  |
+| `SEMANTICA_LOG_LEVEL`      | `WARNING`                 | Log verbosity: `DEBUG`, `INFO`, `WARNING`                                            |
+| `SEMANTICA_PROVENANCE_DB`  | _(none)_                  | SQLite provenance database used by `get_provenance`; takes precedence over `EXPLORER_PROVENANCE_DB` |
+| `EXPLORER_PROVENANCE_DB`   | _(none)_                  | Fallback provenance database path shared with the Explorer                          |
 
 ### Persisted graph refresh and writer coordination
 
 Both MCP entry points (`python -m semantica.mcp_server` and `python -m semantica_mcp.mcp`) acquire the graph's permanent sidecar lock before checking the configured file revision. Changed revisions are loaded into a fresh `ContextGraph` before graph operations; unchanged files reuse the cached graph. Missing, invalid, or changing sources refuse the operation and can be repaired while the MCP process stays running. An initially missing or empty destination still starts with an empty graph. Refresh is always enabled when `SEMANTICA_KG_PATH` is configured.
+
+### Provenance queries
+
+`get_provenance` reads the SQLite database named by `SEMANTICA_PROVENANCE_DB` (or `EXPLORER_PROVENANCE_DB`). Graph node metadata is never used as a provenance fallback.
+
+| Status | Meaning |
+| :--- | :--- |
+| `ok` | A current provenance record was found. |
+| `not_found` | The configured store has no current record for the entity. `lineage` may still be present. |
+| `not_configured` | Neither provenance environment variable is set (blank/whitespace values count as unset). |
+| `invalid_store` | A path is configured but the database file is missing or unreadable. |
+| `integrity_failed` | Records or lineage were returned, but per-entry checksum verification failed. Treat the payload as untrusted. |
+| `error` | The lookup failed unexpectedly. The message is in the server log, not in the response. |
+
+`include_metadata` (default `true`) controls the derived `sources` list; it does not strip `metadata` from individual provenance or lineage records. `provenance` contains the current record(s); `lineage` contains the full `get_lineage()` chain. `first_seen` and `last_updated` are lineage-wide aggregates. Invalidated records remain visible with `invalidated: true`. `invalid_store` and `error` responses set `isError: true`; the other statuses do not.
 
 Every MCP mutation, MCP refresh, and CLI memory-graph write uses the same OS advisory lock at the normalized absolute graph path with `.lock` appended (for example `graph.json.lock`). The sidecar file is permanent and must not be deleted. Independent Python writers must use `semantica.context.edit_graph_file(path, update)` to load the latest graph, apply their change, and atomically replace the file under that lock. A writer that bypasses this API must hold `semantica.context.graph_file_lock(path)` across the complete load-modify-save transaction. Lock failure or timeout is an error; callers must not continue without the lock. Advisory locking must be supported by the filesystem shared by all participants; otherwise use one graph-writing service/API rather than direct file writes.
 
@@ -169,25 +186,26 @@ For example, a scheduled publisher can atomically replace the configured JSON sn
 
 ## Tools
 
-The MCP server exposes 15 tools that any connected AI assistant can call:
+The MCP server exposes tools that any connected AI assistant can call:
 
-| Tool | Category | Description |
-| :---- | :-------- | :----------- |
-| `extract_entities` | Extraction | NER: find people, places, organisations, concepts |
-| `extract_relations` | Extraction | Typed relation and triplet extraction |
-| `record_decision` | Decision Intelligence | Save a decision with reasoning and outcome |
-| `query_decisions` | Decision Intelligence | Search recorded decisions by natural language or category |
-| `find_precedents` | Decision Intelligence | Hybrid similarity search over past decisions |
-| `get_causal_chain` | Decision Intelligence | Trace upstream / downstream causal chains |
-| `add_entity` | Graph Operations | Add a node to the live graph |
-| `add_relationship` | Graph Operations | Add a directed edge between two nodes |
-| `get_graph_summary` | Graph Operations | Node count, decision count, graph status |
-| `get_graph_analytics` | Graph Operations | PageRank centrality and community detection |
-| `query_graph` | Graph Operations | Fetch a node, traverse its neighbours, or keyword-search nodes |
-| `update_node` | Graph Operations | Merge properties onto a node and persist to `SEMANTICA_KG_PATH` |
-| `delete_node` | Graph Operations | Soft-delete (archive) a node and persist to `SEMANTICA_KG_PATH` |
-| `run_reasoning` | Reasoning | Forward-chain IF/THEN rules over facts |
-| `export_graph` | Reasoning & Export | Serialise the graph (`turtle`/`ttl`: RDF Turtle aliases, `nt`, `xml`, `json-ld`, `json`) |
+| Tool                  | Category              | Description                                                                              |
+| :-------------------- | :-------------------- | :--------------------------------------------------------------------------------------- |
+| `extract_entities`    | Extraction            | NER: find people, places, organisations, concepts                                        |
+| `extract_relations`   | Extraction            | Typed relation and triplet extraction                                                    |
+| `record_decision`     | Decision Intelligence | Save a decision with reasoning and outcome                                               |
+| `query_decisions`     | Decision Intelligence | Search recorded decisions by natural language or category                                |
+| `find_precedents`     | Decision Intelligence | Hybrid similarity search over past decisions                                             |
+| `get_causal_chain`    | Decision Intelligence | Trace upstream / downstream causal chains                                                |
+| `add_entity`          | Graph Operations      | Add a node to the live graph                                                             |
+| `add_relationship`    | Graph Operations      | Add a directed edge between two nodes                                                    |
+| `get_graph_summary`   | Graph Operations      | Node count, decision count, graph status                                                 |
+| `get_graph_analytics` | Graph Operations      | PageRank centrality and community detection                                              |
+| `query_graph`         | Graph Operations      | Fetch a node, traverse its neighbours, or keyword-search nodes                           |
+| `update_node`         | Graph Operations      | Merge properties onto a node and persist to `SEMANTICA_KG_PATH`                          |
+| `delete_node`         | Graph Operations      | Soft-delete (archive) a node and persist to `SEMANTICA_KG_PATH`                          |
+| `run_reasoning`       | Reasoning             | Forward-chain IF/THEN rules over facts                                                   |
+| `export_graph`        | Reasoning & Export    | Serialise the graph (`turtle`/`ttl`: RDF Turtle aliases, `nt`, `xml`, `json-ld`, `json`) |
+| `get_provenance`      | Reasoning & Export    | Latest provenance record and lineage for a node from the configured provenance database |
 
 ### Knowledge Extraction
 

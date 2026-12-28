@@ -183,16 +183,6 @@ function debugGraphWorkspace(message: string, payload?: Record<string, unknown>)
   console.debug(`[GraphWorkspace] ${message}`, payload ?? {});
 }
 
-function getGraphSummarySignature(summary: GraphLoadSummary): string {
-  return [
-    summary.nodeCount,
-    summary.edgeCount,
-    summary.layoutSource ?? "unknown",
-    summary.layoutReady ? "ready" : "runtime",
-    summary.loadTimeMs,
-  ].join(":");
-}
-
 function useDebounce<T>(value: T, delay: number): T {
   const [debouncedValue, setDebouncedValue] = useState<T>(value);
   useEffect(() => {
@@ -1329,7 +1319,7 @@ export function GraphWorkspace({ externalFocusNodeId, externalFocusToken, onDirt
   const sceneRef = useRef<GraphSceneHandle>(null);
   const lastExternalFocusTokenRef = useRef<number | undefined>(undefined);
   const pluginRuntimeRef = useRef<GraphSceneRuntime | null>(null);
-  const appliedGraphSummarySignatureRef = useRef<string | null>(null);
+  const appliedGraphSummaryRef = useRef<GraphLoadSummary | null>(null);
   const smallGraphModeRef = useRef(false);
   const pluginInteractionStateRef = useRef<GraphInteractionState>({
     hoveredNodeId: null,
@@ -1352,12 +1342,11 @@ export function GraphWorkspace({ externalFocusNodeId, externalFocusToken, onDirt
   }, []);
 
   const applyGraphReadySummary = useCallback((graphSummary: GraphLoadSummary) => {
-    const signature = getGraphSummarySignature(graphSummary);
-    if (appliedGraphSummarySignatureRef.current === signature) {
+    if (appliedGraphSummaryRef.current === graphSummary) {
       return;
     }
 
-    appliedGraphSummarySignatureRef.current = signature;
+    appliedGraphSummaryRef.current = graphSummary;
     smallGraphModeRef.current = Boolean(
       graphSummary.layoutReady
       && !graphSummary.hasCoordinates
@@ -1418,12 +1407,12 @@ export function GraphWorkspace({ externalFocusNodeId, externalFocusToken, onDirt
   }, [isLayoutRunning]);
 
   useEffect(() => {
-    if (!summary || graphReady) {
+    if (!summary || graphReady || isFetching) {
       return;
     }
 
     applyGraphReadySummary(summary);
-  }, [applyGraphReadySummary, graphReady, summary]);
+  }, [applyGraphReadySummary, graphReady, isFetching, summary]);
 
   const canFetchTemporalBounds = shouldFetchTemporalBounds(summary);
   const canFetchTemporalSnapshot = shouldFetchTemporalSnapshot({

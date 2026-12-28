@@ -44,6 +44,10 @@ from ..utils.exceptions import ProcessingError, ValidationError
 from ..utils.logging import get_logger
 from ..utils.progress_tracker import get_progress_tracker
 
+# Most results a filtered backend search widens to. Pinecone and Weaviate (by
+# default) reject queries for more than 10,000 results.
+_MAX_FILTERED_FETCH_K = 10_000
+
 
 class MetadataFilter:
     """Metadata filter builder."""
@@ -399,20 +403,50 @@ class HybridSearch:
                     self.progress_tracker.update_tracking(
                         tracking_id, message="Performing vector similarity search..."
                     )
-                    fetch_k = k * (4 if metadata_filter else 2)
-                    backend_results = self.vector_store.search_vectors(
-                        query_vector=query_vector, k=fetch_k, **options
+                    native_filter = (
+                        metadata_filter is not None
+                        and getattr(self.vector_store, "backend", None) == "sqlite"
                     )
-
-                    if metadata_filter:
-                        self.progress_tracker.update_tracking(
-                            tracking_id, message="Filtering by metadata..."
+                    if native_filter:
+                        options["metadata_filter"] = metadata_filter
+                        fetch_k = k
+                    elif metadata_filter:
+                        fetch_k = min(k * 4, _MAX_FILTERED_FETCH_K)
+                    else:
+                        fetch_k = k * 2
+                    while True:
+                        backend_results = self.vector_store.search_vectors(
+                            query_vector=query_vector, k=fetch_k, **options
                         )
-                        backend_results = [
-                            result
-                            for result in backend_results
-                            if metadata_filter.matches(result.get("metadata", {}))
-                        ]
+                        fetched_count = len(backend_results)
+
+                        if metadata_filter and not native_filter:
+                            self.progress_tracker.update_tracking(
+                                tracking_id, message="Filtering by metadata..."
+                            )
+                            backend_results = [
+                                result
+                                for result in backend_results
+                                if metadata_filter.matches(result.get("metadata", {}))
+                            ]
+
+                        # Matches can lie past any fixed candidate window, so
+                        # widen it until k match or the store runs out.
+                        if (
+                            native_filter
+                            or not metadata_filter
+                            or len(backend_results) >= k
+                            or fetched_count < fetch_k
+                        ):
+                            break
+                        if fetch_k >= _MAX_FILTERED_FETCH_K:
+                            raise ProcessingError(
+                                "Filtered hybrid search is incomplete: candidate limit reached",
+                                candidate_limit=_MAX_FILTERED_FETCH_K,
+                                matched_count=len(backend_results),
+                                requested_count=k,
+                            )
+                        fetch_k = min(fetch_k * 2, _MAX_FILTERED_FETCH_K)
 
                     # Normalize to the same result schema the local search
                     # path produces, since backends don't all return the

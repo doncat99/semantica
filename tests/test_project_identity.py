@@ -205,7 +205,7 @@ def test_identity_cannot_bypass_native_detection_and_merging(monkeypatch):
     calls = {}
     for owner, method in [(EntityResolver, 'resolve_entities'),
                           (DuplicateDetector, 'detect_duplicate_groups'),
-                          (EntityMerger, 'merge_entity_group')]:
+                          (EntityMerger, '_merge_adjudicated_group')]:
         original = getattr(owner, method)
         def tracked(self, *args, _original=original, _method=method, **kwargs):
             calls[_method] = calls.get(_method, 0) + 1
@@ -221,7 +221,7 @@ def test_identity_cannot_bypass_native_detection_and_merging(monkeypatch):
         for index in range(2)], property_schema={'external_key': {'identity': True}})
     assert len(entities) == 1
     assert len(set(remap.values())) == 1
-    assert calls['resolve_entities'] == calls['merge_entity_group'] == 1
+    assert calls['resolve_entities'] == calls['_merge_adjudicated_group'] == 1
     assert calls['detect_duplicate_groups'] == 1
 
 

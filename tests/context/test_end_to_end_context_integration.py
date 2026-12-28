@@ -25,11 +25,14 @@ from semantica.kg.path_finder import PathFinder
 from semantica.kg.centrality_calculator import CentralityCalculator
 from semantica.kg.community_detector import CommunityDetector
 
+pytestmark = pytest.mark.usefixtures("offline_decision_embeddings")
+
 
 class TestEndToEndContextIntegration:
     """End-to-end tests for context integration."""
     
-    def setup_method(self):
+    @pytest.fixture(autouse=True)
+    def setup_context(self, offline_decision_embeddings):
         """Set up test environment with realistic data."""
         self.vector_store = VectorStore(backend="inmemory", dimension=384)
         self.mock_kg = Mock()
@@ -514,7 +517,8 @@ class TestEndToEndContextIntegration:
 class TestRealWorldContextScenarios:
     """Test real-world context scenarios."""
     
-    def setup_method(self):
+    @pytest.fixture(autouse=True)
+    def setup_context(self, offline_decision_embeddings):
         """Set up real-world test environment."""
         self.vector_store = VectorStore(backend="inmemory", dimension=384)
         self.mock_kg = Mock()

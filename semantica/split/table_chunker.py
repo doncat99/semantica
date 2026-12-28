@@ -33,7 +33,7 @@ from typing import Any, Dict, List, Optional, Union
 from ..utils.exceptions import ProcessingError, ValidationError
 from ..utils.logging import get_logger
 from ..utils.progress_tracker import get_progress_tracker
-from .semantic_chunker import Chunk
+from .types import Chunk
 
 
 @dataclass

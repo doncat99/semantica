@@ -125,7 +125,7 @@ def test_store_vectors_dispatch_resolves(backend):
     store = _construct(backend)
 
     try:
-        store.store_vectors([np.zeros(3)], [{}], ids=["a"])
+        store.store_vectors([np.ones(3)], [{}], ids=["a"])
     except NotImplementedError as exc:
         pytest.fail(f"no write dispatch for {backend}: {exc}")
     except Exception:

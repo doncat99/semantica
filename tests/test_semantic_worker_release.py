@@ -197,6 +197,7 @@ def test_offline_acceptance_sets_model_environment_before_dependency_imports(tmp
     import sys
 
     monkeypatch.setattr(sys, "argv", ["acceptance.py", str(tmp_path), str(tmp_path / "receipt.json")])
+    (tmp_path / "release.json").write_text(json.dumps({"accelerationProfile": "cpu"}))
     monkeypatch.setattr(sys, "platform", platform)
     keys = ("DOCLING_ARTIFACTS_PATH", "HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "DOCLING_DEVICE", "ORT_DISABLE_TELEMETRY")
     for key in keys:
@@ -352,7 +353,7 @@ def test_single_platform_qualification_keeps_exact_target_and_rejects_unknown():
 @pytest.mark.parametrize("include_gpu", [False, True])
 def test_linux_arm64_qualification_uses_cuda_and_arm_runner(include_gpu):
     assert module.release_matrix(include_gpu, "linux-arm64")["include"] == [{
-        "runner": "ubuntu-24.04-arm", "target": "linux-arm64",
+        "runner": '["self-hosted", "linux", "arm64", "dgx-spark"]', "target": "linux-arm64",
         "python": "python/bin/python3", "acceleration": "cuda",
     }]
 
@@ -360,7 +361,11 @@ def test_linux_arm64_qualification_uses_cuda_and_arm_runner(include_gpu):
 def test_single_platform_qualification_cannot_publish():
     import yaml
     workflow = yaml.safe_load((SCRIPT.parent.parent / "workflows/semantic-worker-native.yml").read_text())
-    assert workflow["jobs"]["publish"]["if"] == "${{ !inputs.qualification_target || inputs.qualification_target == 'all' }}"
+    assert workflow["jobs"]["publish"]["if"] == (
+        "${{ (!inputs.qualification_target || inputs.qualification_target == 'all') && "
+        "(!inputs.target_group || inputs.target_group == 'desktop' || "
+        "inputs.target_group == 'spark-arm64' || inputs.target_group == 'all') }}"
+    )
 
 
 def test_macos_cache_keys_track_artifact_inputs_not_workflow_layout():

@@ -80,20 +80,10 @@ tests/semantic_extract/test_cache_backends.py::test_sqlite_rejects_symlinked_db 
 tests/ingest/test_ingestors.py::TestUnifiedIngest::test_ingest_web_dispatch
 tests/ingest/test_ingestors.py::TestWebIngestor::test_ingest_url
 
-# --- Progress tracking is forced off for the whole process --------------------
-# `semantica_mcp/mcp/__init__.py` sets `SEMANTICA_DISABLE_PROGRESS=1` at import
-# and `tests/test_mcp_package_export_graphml_parquet.py` sets it at module scope
-# as well, so the variable is already set while pytest collects the suite.
-# `ProgressTracker.enabled` then latches disabled for the process
-# (`progress_tracker.py:1140`) and the re-enable in `arrow_exporter.py:205` is a
-# no-op. Both pass alone and fail in every full-suite run — collection of the
-# MCP modules decides it, not the order — so they stay strict: fixing the
-# isolation makes them pass and the XPASS forces these lines out.
-tests/test_arrow_exporter.py::TestArrowExporter::test_progress_tracking
-tests/vector_store/test_backward_compatibility.py::TestVectorStoreBackwardCompatibility::test_progress_tracking_unchanged
+# Progress-tracking collection pollution is resolved by the full-suite runner's
+# process boundaries. Arrow and vector-store progress tests now gate normally.
 
 # --- Assertion drift in the test or its expectation ---------------------------
-tests/export/test_distance_exporter.py::test_hop_distance_no_warning_when_kg_unavailable
 tests/ingest/test_repo_ingestor_security.py::TestIsReservedNAT64Regression::test_nat64_local_prefix_not_blocked  # windows-only
 tests/integrations/agno/test_context_store.py::TestAgnoContextStoreUpsertNERAttributes::test_upsert_indexes_entity_label_as_type
 tests/integrations/agno/test_context_store.py::TestAgnoContextStoreUpsertNERAttributes::test_upsert_indexes_entity_text_not_repr
@@ -127,14 +117,8 @@ tests/test_semantic_extract_deepdive_part2.py::TestSemanticExtractDeepDivePart2:
 # here is caused by wiring the suite into CI.
 # -----------------------------------------------------------------------------
 
-# --- The CLI wraps the paths it reports mid-token -----------------------------
-# `test_reports_the_files_it_wrote` looks for the written filename in the
-# command's output, but the reporter hard-wraps that output every ~44 columns,
-# so a path is split mid-token (`graph_entities.ar\nrow`). The assertion is a
-# substring check, so the wrap decides whether it passes.
-tests/test_cli_commands.py::TestExportMultiFileFormats::test_reports_the_files_it_wrote[arrow-.arrow]
-tests/test_cli_commands.py::TestExportMultiFileFormats::test_reports_the_files_it_wrote[csv-.csv]
-tests/test_cli_commands.py::TestExportMultiFileFormats::test_reports_the_files_it_wrote[parquet-.parquet]
+# CLI multi-format path reporting now passes and gates normally. Its three
+# stale expected-failure entries were removed after strict-mode reproduction.
 
 # --- faiss PQ training hits a SIMD constraint in this environment -------------
 # `'ksub % 8 == 0' failed` inside `faiss::compute_PQ_dis_tables_dsub2` on the

@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 import sqlite3
 from contextlib import nullcontext
-from itertools import batched
+from itertools import islice
 
 
 def source_bindings(store, project, source, recipe, *, classification=False):
@@ -129,7 +129,8 @@ def migrate(request, old_recipe, *, apply=False, old_classification_recipe=None,
             for source in request.sources:
                 parsed = None
                 for recipe in dict.fromkeys((current, old_recipe)):
-                    for batch in batched(source_bindings(store, request.project_id, source.source_id, recipe), 128):
+                    bindings = source_bindings(store, request.project_id, source.source_id, recipe)
+                    while batch := tuple(islice(bindings, 128)):
                         with store.batch_writes() if apply else nullcontext():
                             for previous, stage, physical in batch:
                                 codec = ExtractionRecords(store, previous, stage)
@@ -155,7 +156,8 @@ def migrate(request, old_recipe, *, apply=False, old_classification_recipe=None,
                 target_recipe = _classification_recipe(request.relays['model'])
                 for source in request.sources:
                     for recipe in dict.fromkeys((target_recipe, old_classification_recipe)):
-                        for batch in batched(source_bindings(store, request.project_id, source.source_id, recipe, classification=True), 128):
+                        bindings = source_bindings(store, request.project_id, source.source_id, recipe, classification=True)
+                        while batch := tuple(islice(bindings, 128)):
                             with store.batch_writes() if apply else nullcontext():
                                 for previous, _, physical in batch:
                                     codec = ClassificationRecords(store, previous)

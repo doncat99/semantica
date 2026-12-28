@@ -64,7 +64,8 @@ def test_topic_publication_fails_closed_on_unmapped_citations(tmp_path, missing)
 
 def test_actual_model_build_publishes_ready_native_references_without_aggregate(tmp_path):
     result = build_child(tmp_path, stop_before_publication=False)
-    assert set(result) == {'publication', 'semantic_store', 'model_receipts', 'native_indexes'}
+    assert set(result) == {'publication', 'semantic_store', 'model_receipts', 'native_indexes', 'completion_input'}
+    assert result['completion_input'].startswith('sha256:')
     assert result['publication']['state'] == 'ready'
     assert set(result['native_indexes']) == {'keyword','semantic'}
     assert result['native_indexes']['keyword']['receipt'] == result['publication']['indexes']['keyword']
@@ -94,6 +95,7 @@ def test_actual_model_build_publishes_ready_native_references_without_aggregate(
         store.close()
     calls = (tmp_path / 'build-calls.jsonl').read_bytes()
     next_result = build_child(tmp_path, stop_before_publication=False)
+    assert next_result['completion_input'] == result['completion_input']
     assert (tmp_path / 'build-calls.jsonl').read_bytes() == calls
     assert next_result['publication']['generation'] == result['publication']['generation']
     store = OxigraphStore(result['semantic_store']['path'])

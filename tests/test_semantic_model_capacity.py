@@ -20,7 +20,7 @@ def test_large_valid_request_passes_old_byte_ceiling(monkeypatch):
     monkeypatch.setattr(builder.urllib.request, 'urlopen', send)
     with pytest.raises(Sent):
         builder._relay_uncached(relay(), {'messages': [{'role': 'user', 'content': '汉' * 30_000}]},
-                                'structured_extraction', None, None)
+                                'structured_extraction')
 
 
 def test_output_reserve_and_complete_payload_are_counted_before_send(monkeypatch):
@@ -29,7 +29,7 @@ def test_output_reserve_and_complete_payload_are_counted_before_send(monkeypatch
     payload = {'messages': [{'role': 'user', 'content': '汉' * 200}],
                'response_format': {'schema': {'description': 'schema' * 100}}}
     with pytest.raises(builder.SemanticArtifactError) as failure:
-        builder._relay_uncached(relay(2000, 1000), payload, 'structured_extraction', None, None)
+        builder._relay_uncached(relay(2000, 1000), payload, 'structured_extraction')
     assert failure.value.code == 'MODEL_CONTEXT_BUDGET_EXCEEDED'
     assert failure.value.diagnostic['inputTokenBudget'] == 1000
     assert failure.value.diagnostic['upstreamRequestSent'] is False
@@ -43,4 +43,4 @@ def test_embedding_is_not_subject_to_generation_output_budget(monkeypatch):
     monkeypatch.setattr(builder.urllib.request, 'urlopen', send)
     with pytest.raises(Sent):
         builder._relay_uncached(SimpleNamespace(authorization_env='TEST_CAPACITY_TOKEN', base_url='http://localhost/embed'),
-                                {'input': ['x' * 81_000]}, 'embedding', None, None)
+                                {'input': ['x' * 81_000]}, 'embedding')

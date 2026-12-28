@@ -181,11 +181,17 @@ def test_source_range_hydrates_exact_arbitrary_unicode_span(tmp_path, format):
     for start, end in ((-1, 2), (1, 1), (0, 12289), (len(text)-1, len(text)+1)):
         with pytest.raises(ValueError):
             read_source_text_range(reader, start=start, end=end)
+    budget = reader.selection.max_bytes
     reader.selection.max_bytes = 1
     with pytest.raises(DocumentReaderBudgetError, match='physical byte budget'):
         read_source_text_range(reader, start=1, end=3)
     path.touch()
-    with pytest.raises(ValueError, match='installation changed'):
+    reader.selection.max_bytes = budget
+    assert read_source_text_range(reader, start=1, end=3)['item']['text'] == text[1:3]
+    encoded = path.read_bytes()
+    assert b'Heading' in encoded
+    path.write_bytes(encoded.replace(b'Heading', b'Changed'))
+    with pytest.raises(ValueError, match='digest'):
         read_source_text_range(reader, start=1, end=3)
 
 
@@ -414,13 +420,17 @@ def test_builder_preserves_readable_dense_windows_and_splits_oversized_addresses
         assert ''.join(item[2] for item in windows) == text
 
 
-def test_builder_window_planning_rejects_changed_installed_index(tmp_path):
+def test_builder_window_planning_preserves_timestamp_changes_and_rejects_invalid_extents(tmp_path):
     from semantica.semantic_publication_builder import _source_window_addresses
     path = tmp_path / 'changed-addresses.json'
     digests = write_reader_artifact(path, payload(make_document('pdf-text')))
     selected = request(path, digests, 'source_windows')
+    expected = list(_source_window_addresses(selected))
     iterator = _source_window_addresses(selected)
-    next(iterator)
+    first = next(iterator)
     path.with_suffix('.reader.sqlite').touch()
-    with pytest.raises(ValueError, match='installation changed'):
-        list(iterator)
+    assert [first, *iterator] == expected
+    with sqlite3.connect(path.with_suffix('.reader.sqlite')) as db:
+        db.execute('UPDATE source_windows SET end=-1 WHERE ordinal=0')
+    with pytest.raises(ValueError, match='extent is invalid'):
+        list(_source_window_addresses(selected))
