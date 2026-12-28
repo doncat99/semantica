@@ -1301,7 +1301,7 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
             with lock:
                 row = sources[source_index]
                 active_unit_ids.add(unit_id)
-                row["inFlightChunks"] += len(item) if stage == "embedding" else 1
+                row["inFlightChunks"] += 1
                 row["state"] = source_state(row)
                 if not completed:
                     wake.set()
@@ -1341,8 +1341,8 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
                 if not interrupted and not adaptive_extraction and BaseProvider._is_permanent_failure(error):
                     drain.stop(error)
                 with lock:
-                    row["inFlightChunks"] -= len(item) if stage == "embedding" else 1
-                    row["interruptedChunks" if interrupted else "failedChunks"] += len(item) if stage == "embedding" else 1
+                    row["inFlightChunks"] -= 1
+                    row["interruptedChunks" if interrupted else "failedChunks"] += 1
                     active_unit_ids.discard(unit_id)
                     row["state"] = source_state(row)
                     wake.set()
@@ -1355,7 +1355,7 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
         def done(_index, value):
             nonlocal completed, restored
             source_index, item_index, item = jobs[_index]
-            count = len(item) if stage == "embedding" else 1
+            count = 1
             reused = getattr(value[1], "_native_reused", False) if stage == "embedding" else value[2]
             with lock:
                 destination[source_index][item_index] = (
@@ -1379,7 +1379,7 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
                 last_retry = {"taskId": str(index), "attempt": attempt, "delayMs": delay}
                 row = sources[source_index]
                 row['retryCount'] += 1
-                row["failedChunks"] -= len(item) if stage == "embedding" else 1
+                row["failedChunks"] -= 1
                 row["state"] = source_state(row)
                 wake.set()
 
@@ -1447,10 +1447,9 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
         finally:
             _native_source_binding.reset(binding_token)
     embedded = [[None] * len(items) for items in embedding_windows]
-    batches = [[[item] for item in items.ranges] for items in embedding_windows]
-    jobs = [(source_index, index, items[index])
-            for index in range(max(map(len, batches), default=0))
-            for source_index, items in enumerate(batches) if index < len(items)]
+    jobs = [(source_index, index, items.ranges[index])
+            for index in range(max(map(len, embedding_windows), default=0))
+            for source_index, items in enumerate(embedding_windows) if index < len(items)]
     try:
         with _embedding_phase():
             phase("embedding", jobs,

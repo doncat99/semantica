@@ -45,3 +45,20 @@ or persisted identities.
 
 ## Dated follow-ups
 
+### 2026-12-28 / Codex — native release regression correction
+
+- Status correction: the earlier extraction progress change exposed a release-only
+  defect in the embedding phase. `work_unit_id` received a single-element batch
+  wrapper while the extraction phase passed a source range, so all relocated
+  native workers failed with `ValueError: not enough values to unpack`.
+- Repair: embedding jobs now pass the canonical source range directly and all
+  phase counters count one range per embedding work unit.
+- Verification: `python -m py_compile semantica/semantic_publication_builder.py`
+  passed. `pytest -q tests/test_native_extraction_handoff.py` produced 14 passed
+  and 2 failed because the local environment lacks the required `sqlite-vec`
+  package; the failures occur after the repaired work-unit dispatch and do not
+  reproduce the unpacking error.
+- Native Release run `52330164922` was inspected. Linux, Windows and macOS all
+  failed at relocated model acceptance with the same unpacking error; the
+  release publish job was skipped. A new native release remains required.
+
