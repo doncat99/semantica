@@ -7903,6 +7903,7 @@ watch = [
 [package.dev-dependencies]
 dev = [
     { name = "black" },
+    { name = "blake3" },
     { name = "flake8" },
     { name = "ipykernel" },
     { name = "isort" },
@@ -8073,6 +8074,7 @@ provides-extras = ["llm-openai", "llm-groq", "llm-gemini", "llm-anthropic", "llm
 [package.metadata.requires-dev]
 dev = [
     { name = "black", specifier = ">=22.6.0" },
+    { name = "blake3", specifier = "==1.0.8" },
     { name = "flake8", specifier = ">=4.0.0" },
     { name = "ipykernel", specifier = ">=6.15.0" },
     { name = "isort", specifier = ">=6.1.0" },

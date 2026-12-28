@@ -285,6 +285,32 @@ These are unresolved findings, not waived or fixed by the fixture corrections.
 The two custom Docling distributions are not auditable by PyPI name; their
 immutable artifact qualification remains separate.
 
+## Full-suite collection corrections (2026-12-28)
+
+Remote CI `52294393482` passed the previous frontend and core-only gates, then
+stopped on three full-suite collection errors. Native owners inspected:
+`DocumentParser` lazy format properties, each standalone format parser,
+`source.source_content_revision`, and the offline paid-result rebind script.
+The parser regression imported format classes from a module which deliberately
+does not re-export them; imports now refer directly to their canonical owners.
+The rebind script used Python-3.12-only `itertools.batched` despite the declared
+3.11 floor; its two loops now use the existing bounded `islice` pattern with
+the same 128-operation transaction bound. No migration is executed on customer
+data and no migration revision changes. Finally, the no-extras dev/CI test
+environment needs `blake3==1.0.8` for source-identity tests; this existing worker
+dependency is declared in the dev group rather than adding it to the slim core
+or skipping the tests. Matching lockfiles must be regenerated and verified.
+
+Red evidence: the parser module failed collection locally with the same import
+error; remote Python 3.11 independently demonstrated the unsupported stdlib
+import and missing test dependency. Acceptance results follow after fixes.
+
+Verified after the corrections: the four focused modules (parser, paid-result
+rebind, source-hash cancellation and lock integrity) pass all 30 tests. The
+regenerated CI requirements add only blake3 and its hashes; uv.lock adds only
+the matching dev dependency. These are supporting checks, not full-suite or
+security acceptance. No customer data or persisted revision was changed.
+
 ## Commit inventory
 
 | Upstream commit | Subject | Disposition |

@@ -345,6 +345,7 @@ all = [
 #   pip: `pip install -e . --group dev` (pip 25.1+)
 [dependency-groups]
 dev = [
+  "blake3==1.0.8",
   "pytest>=7.1.0",
   "pytest-cov>=7.1.0",
   "pytest-asyncio>=0.19.0",
