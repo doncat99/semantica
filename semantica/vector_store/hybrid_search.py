@@ -403,14 +403,24 @@ class HybridSearch:
                     self.progress_tracker.update_tracking(
                         tracking_id, message="Performing vector similarity search..."
                     )
-                    fetch_k = k * (4 if metadata_filter else 2)
+                    native_filter = (
+                        metadata_filter is not None
+                        and getattr(self.vector_store, "backend", None) == "sqlite"
+                    )
+                    if native_filter:
+                        options["metadata_filter"] = metadata_filter
+                        fetch_k = k
+                    elif metadata_filter:
+                        fetch_k = min(k * 4, _MAX_FILTERED_FETCH_K)
+                    else:
+                        fetch_k = k * 2
                     while True:
                         backend_results = self.vector_store.search_vectors(
                             query_vector=query_vector, k=fetch_k, **options
                         )
                         fetched_count = len(backend_results)
 
-                        if metadata_filter:
+                        if metadata_filter and not native_filter:
                             self.progress_tracker.update_tracking(
                                 tracking_id, message="Filtering by metadata..."
                             )
@@ -423,12 +433,19 @@ class HybridSearch:
                         # Matches can lie past any fixed candidate window, so
                         # widen it until k match or the store runs out.
                         if (
-                            not metadata_filter
+                            native_filter
+                            or not metadata_filter
                             or len(backend_results) >= k
                             or fetched_count < fetch_k
-                            or fetch_k >= _MAX_FILTERED_FETCH_K
                         ):
                             break
+                        if fetch_k >= _MAX_FILTERED_FETCH_K:
+                            raise ProcessingError(
+                                "Filtered hybrid search is incomplete: candidate limit reached",
+                                candidate_limit=_MAX_FILTERED_FETCH_K,
+                                matched_count=len(backend_results),
+                                requested_count=k,
+                            )
                         fetch_k = min(fetch_k * 2, _MAX_FILTERED_FETCH_K)
 
                     # Normalize to the same result schema the local search

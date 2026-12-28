@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from semantica.vector_store import HybridSearch, MetadataFilter, VectorStore
+from semantica.utils.exceptions import ProcessingError
 
 
 @pytest.fixture(params=["inmemory", "faiss", "sqlite", "qdrant"])
@@ -100,15 +101,64 @@ class _FullWindowStore:
         ]
 
 
-def test_filtered_hybrid_search_stops_widening_at_cap():
+def test_filtered_hybrid_search_reports_incomplete_at_cap():
     store = _FullWindowStore()
-    results = HybridSearch(vector_store=store).search(
-        np.array([1.0, 0.0], dtype=np.float32),
-        k=10,
-        metadata_filter=MetadataFilter().eq("category", "kept"),
-    )
+    with pytest.raises(ProcessingError, match="incomplete") as error:
+        HybridSearch(vector_store=store).search(
+            np.array([1.0, 0.0], dtype=np.float32),
+            k=10,
+            metadata_filter=MetadataFilter().eq("category", "kept"),
+        )
 
-    assert results == []
+    assert error.value.details["candidate_limit"] == 10_000
     assert store.requested[0] == 40
     assert store.requested[-1] == 10_000
     assert max(store.requested) == 10_000
+
+
+def test_filtered_hybrid_search_caps_initial_window():
+    store = _FullWindowStore()
+    with pytest.raises(ProcessingError, match="incomplete"):
+        HybridSearch(vector_store=store).search(
+            np.array([1.0, 0.0], dtype=np.float32),
+            k=3_000,
+            metadata_filter=MetadataFilter().eq("category", "kept"),
+        )
+    assert store.requested == [10_000]
+
+
+@pytest.mark.parametrize("operator", ["eq", "contains", "gte"])
+def test_sqlite_filtered_hybrid_search_finds_match_beyond_candidate_limits(
+    tmp_path, monkeypatch, operator
+):
+    pytest.importorskip("sqlite_vec")
+    monkeypatch.setattr(
+        "semantica.vector_store.vector_store.EmbeddingGenerator", lambda: None
+    )
+    config = {"dimension": 2, "db_path": str(tmp_path / "vectors.db")}
+    store = VectorStore(backend="sqlite", config=config)
+    count = 10_001
+    store.store_vectors(
+        [np.array([1.0, 0.0], dtype=np.float32)] * count
+        + [np.array([0.0, 1.0], dtype=np.float32)],
+        [{"category": "other", "tags": [], "count": 0}] * count
+        + [{"category": "kept", "tags": ["chosen"], "count": 1}],
+    )
+    condition = {
+        "eq": ("category", "eq", "kept"),
+        "contains": ("tags", "contains", "chosen"),
+        "gte": ("count", "gte", 1),
+    }[operator]
+    # Reopening also proves the query uses persisted rows, not the facade mirror.
+    store._backend_store.close()
+    store = VectorStore(backend="sqlite", config=config)
+    try:
+        results = HybridSearch(vector_store=store).search(
+            np.array([1.0, 0.0], dtype=np.float32),
+            k=1,
+            metadata_filter=MetadataFilter().add_condition(*condition),
+        )
+        assert len(results) == 1
+        assert results[0]["metadata"]["category"] == "kept"
+    finally:
+        store._backend_store.close()

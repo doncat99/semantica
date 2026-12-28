@@ -37,6 +37,64 @@
   review found an unchanged Explorer theme assertion, a CI dependency hash
   installation failure, and CodeQL findings; those are outside these two fixes.
 
+## Continued PR acceptance corrections (2026-12-28)
+
+- Inspected revision: `139abdab0ca1fd98dfd270e067a2c4aaf2ffe7ca`.
+- Native owners: `HybridSearch.search`, `MetadataFilter.matches`, and
+  `SQLiteVecStore.search`. SQLite now applies hybrid predicates in its existing
+  candidate-ID subquery before KNN. A connection-local SQLite callback delegates
+  to `MetadataFilter.matches`; it does not introduce a second filter evaluator.
+  The callback runs under the store lock and is removed on success or failure.
+  Only metadata for the candidate predicate is decoded one row at a time;
+  Python does not retain the corpus vectors or a full metadata list. Existing
+  dictionary filters intersect with hybrid predicates. This does not add a
+  metadata index: unindexed metadata filtering still traverses scoped metadata.
+- Hybrid SQLite queries request the actual top-k, avoiding the widening window
+  that previously requested 8192 results against sqlite-vec's 4096 limit.
+  Unsupported SQLite top-k values now raise `ValidationError` explicitly.
+- Other persistent backends retain their current bounded candidate-search path.
+  Its initial window is capped; exhausting the candidate limit without enough
+  matches now raises `ProcessingError` with candidate, match and requested counts
+  rather than reporting an incomplete search as a complete empty/partial result.
+  Native predicate pushdown for those other backends is not claimed here.
+- Red evidence: all five added hybrid regressions failed before source repair.
+  Isolated SQLite regression data places the match at rank 10002, then closes
+  and reopens the database before searching. Tests cover scalar, list, null,
+  object, literal-key, range and conjunction semantics, read-only reopen and
+  connection reuse after a predicate exception.
+- CI dependency installation: corrected stale hashes for the existing pins
+  `opentelemetry-api==1.45.2`, `opentelemetry-sdk==1.45.2` and `tornado==6.6.1`.
+  Hashes were checked against official PyPI release JSON and existing uv.lock
+  artifacts, without downloading distributions or disabling hash enforcement.
+  Added an offline cross-lock source-distribution integrity regression; it failed
+  on exactly those three packages before correction. Package versions are unchanged.
+- Explorer's minimap regression now asserts the current workspace theme tokens
+  instead of retired hardcoded dark colors. Product UI is unchanged.
+- Added type-only declarations for lazy withdrawal exports, preserving runtime
+  lazy loading while making their public types visible to static analysis.
+  The intentional invalid-call regression uses pytest's callable form, preserving
+  its TypeError expectation without a statically invalid direct call.
+- A broader vector regression exposed a fixture using two-dimensional vectors
+  with the default store dimension. The fixture now declares dimension 2, as its
+  sibling tests do; production dimension validation remains enforced.
+- Focused evidence: 141 Python tests passed, 11 skipped; Explorer graph-workspace
+  suite passed all 162 tests. Explorer TypeScript/Vite production build passed.
+  The 61 changed Python test files passed: 1966 passed, 21 skipped, 3 xpassed,
+  24 subtests passed. Three non-strict XPASS remain visible rather than being
+  counted as ordinary passes.
+- The full vector directory run initially reported 26 failures. One was an
+  import-scope regression from this correction: fixed by importing the predicate
+  type only during hybrid queries, preserving a scoped SQLite backend import.
+  The import-scope and SQLite owner rerun passed all 68 tests.
+  The remaining 25 failures were reproduced using source modules loaded directly
+  from the pre-correction `139abdab` HEAD: 25 failed, 62 passed, 4 xfailed across
+  the five affected files. They involve existing default/decision embedding
+  dimension mismatches, zero-vector fixtures and strict-XPASS dispatch tests.
+  These are still acceptance gaps; no full-suite or remote CI pass is claimed.
+- No product/schema/profile version changes, real-profile writes, model calls,
+  host pins, release or merge are part of these corrections. Official metadata
+  reads and PR CI inspection are the only external reads used for verification.
+
 ## Reason and scope
 
 The user requested a new branch from current fork main and synchronization using

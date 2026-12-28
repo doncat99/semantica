@@ -107,6 +107,15 @@ Production Examples:
 """
 
 from importlib import import_module
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .withdrawal_check import (
+        RestoreRefusedError,
+        RestoreUncertainError,
+        SourceVersion,
+        WithdrawalPolicy,
+    )
 
 # Load the same-named submodule before binding the public function alias.
 from .methods import drift_search, global_search, retrieve_context, retrieve_drift, retrieve_global
