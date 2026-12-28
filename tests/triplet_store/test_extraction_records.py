@@ -598,3 +598,26 @@ def test_batch_admission_streams_receipts_within_per_record_byte_budget(tmp_path
             ExtractionRecords.from_operations(store, identities, 'p', audit=True)
     finally:
         store.close()
+
+
+def test_work_plan_survives_restart_and_rejects_identity_change(tmp_path):
+    bound = {key: value for key, value in binding().items() if key != 'grounding'}
+    plan = {'units': [{'id': 'sha256:' + 'a' * 64, 'start': 100, 'end': 124,
+        'contextDigest': 'sha256:' + 'b' * 64,
+        'status': 'queued', 'attempts': 0, 'depth': 0}]}
+    store = OxigraphStore(tmp_path / 'ledger')
+    assert ExtractionRecords.work_plan(store, bound, False) is None
+    ExtractionRecords.work_plan(store, bound, False, plan)
+    store.close()
+    store = OxigraphStore(tmp_path / 'ledger')
+    assert ExtractionRecords.work_plan(store, bound, False) == plan
+    plan['units'][0]['status'] = 'running'
+    plan['units'][0]['attempts'] = 1
+    ExtractionRecords.work_plan(store, bound, False, plan)
+    assert ExtractionRecords.work_plan(store, bound, False) == plan
+    changed = {**bound, 'material': 'different'}
+    assert ExtractionRecords.work_plan(store, changed, False) is None
+    plan['units'][0]['context'] = ['private quote']
+    with pytest.raises(ProcessingError):
+        ExtractionRecords.work_plan(store, bound, False, plan)
+    store.close()

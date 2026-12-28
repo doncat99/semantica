@@ -25,6 +25,7 @@ MAX_QUADS = 32768
 MAX_BYTES = 2 * 1024 * 1024
 MAX_PAGE_ROWS = 128
 MAX_PAGE_BYTES = 262144
+MAX_WORK_PLAN_UNITS = 8192
 
 
 class ExtractionIdentityStaleError(ProcessingError):
@@ -62,6 +63,125 @@ def _range(text, start, end):
 
 class ExtractionRecords:
     binding_fields = BINDING
+
+    @staticmethod
+    def _work_plan_node(owner, binding, formula):
+        required = BINDING - {'grounding', 'window_start', 'window_end'}
+        if (not isinstance(binding, dict) or
+                set(binding) - required - {'window_start', 'window_end'} or
+                not required.issubset(binding)):
+            raise ProcessingError('Native extraction work plan identity is invalid')
+        if any(not isinstance(binding[key], str) or not binding[key] for key in required):
+            raise ProcessingError('Native extraction work plan identity is invalid')
+        identity = {key: binding[key] for key in sorted(required)}
+        identity['formula'] = formula
+        return owner._oxigraph.NamedNode('urn:semantica:extraction-plan:' +
+            hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(',', ':')).encode()).hexdigest())
+
+    @classmethod
+    def work_plan(cls, owner, binding, formula, plan=None):
+        """Read or atomically replace the bounded extraction work ledger.
+
+        The ledger contains identities, ranges and state only. Source text and
+        model output remain in their native stores and are never copied into
+        the recovery record.
+        """
+        if type(formula) is not bool:
+            raise ProcessingError('Native extraction work plan formula is invalid')
+        node = cls._work_plan_node(owner, binding, formula)
+        graph = owner._oxigraph.NamedNode('urn:semantica:project:' + hashlib.sha256(
+            binding['project'].encode()).hexdigest() + ':extraction-index')
+        predicate = owner._oxigraph.NamedNode(F + 'workPlan')
+        with owner._publication_lock:
+            values = list(islice(owner.store.quads_for_pattern(node, predicate, None, graph), 2))
+            if len(values) > 1:
+                raise ProcessingError('Native extraction work plan is duplicated')
+            if plan is None:
+                if not values:
+                    return None
+                value = values[0].object
+                if not isinstance(value, owner._oxigraph.Literal) or len(value.value.encode()) > MAX_PAGE_BYTES:
+                    raise ProcessingError('Native extraction work plan exceeds budget')
+                try:
+                    return json.loads(value.value)
+                except ValueError as exc:
+                    raise ProcessingError('Native extraction work plan is corrupt') from exc
+            if not isinstance(plan, dict) or set(plan) != {'units'} or not isinstance(plan['units'], list) or not plan['units']:
+                raise ProcessingError('Native extraction work plan is incomplete')
+            if len(plan['units']) > MAX_WORK_PLAN_UNITS:
+                raise ProcessingError('Native extraction work plan exceeds unit budget')
+            allowed = {'id', 'start', 'end', 'contextDigest', 'status', 'attempts', 'depth',
+                       'parentId', 'grounding', 'children'}
+            clean = []
+            seen = set()
+            for unit in plan['units']:
+                required = {'id', 'start', 'end', 'contextDigest', 'status', 'attempts', 'depth'}
+                if not isinstance(unit, dict) or set(unit) - allowed or required - set(unit):
+                    raise ProcessingError('Native extraction work unit has invalid fields')
+                if (not isinstance(unit['id'], str) or re.fullmatch('sha256:[0-9a-f]{64}', unit['id']) is None
+                        or unit['id'] in seen or type(unit['start']) is not int or type(unit['end']) is not int
+                        or unit['start'] < 0 or unit['end'] <= unit['start']
+                        or not isinstance(unit['contextDigest'], str)
+                        or re.fullmatch('sha256:[0-9a-f]{64}', unit['contextDigest']) is None
+                        or unit['status'] not in {'queued', 'running', 'retrying', 'failed', 'interrupted', 'succeeded'}
+                        or type(unit['attempts']) is not int or unit['attempts'] < 0
+                        or type(unit['depth']) is not int or unit['depth'] < 0
+                        or (unit.get('parentId') is not None and
+                            (not isinstance(unit['parentId'], str) or re.fullmatch('sha256:[0-9a-f]{64}', unit['parentId']) is None))
+                        or (unit.get('grounding') is not None and
+                            (not isinstance(unit['grounding'], str) or re.fullmatch('sha256:[0-9a-f]{64}', unit['grounding']) is None))
+                        or not isinstance(unit.get('children', []), list) or len(unit.get('children', [])) > MAX_RECORDS):
+                    raise ProcessingError('Native extraction work unit identity is invalid')
+                children = []
+                for child in unit.get('children', []):
+                    if (not isinstance(child, dict) or set(child) != {'id', 'start', 'end', 'grounding', 'contextDigest'}
+                            or not isinstance(child['id'], str)
+                            or re.fullmatch('sha256:[0-9a-f]{64}', child['id']) is None
+                            or type(child['start']) is not int or type(child['end']) is not int
+                            or child['start'] < 0 or child['end'] <= child['start']
+                            or not isinstance(child['grounding'], str)
+                            or re.fullmatch('sha256:[0-9a-f]{64}', child['grounding']) is None
+                            or not isinstance(child['contextDigest'], str)
+                            or re.fullmatch('sha256:[0-9a-f]{64}', child['contextDigest']) is None):
+                        raise ProcessingError('Native extraction work unit child identity is invalid')
+                    children.append(dict(child))
+                seen.add(unit['id'])
+                normalized = dict(unit)
+                if 'children' in unit:
+                    normalized['children'] = children
+                clean.append(normalized)
+            canonical = {'units': clean}
+            if values:
+                current = json.loads(values[0].object.value)
+                current_units = {item['id']: item for item in current.get('units', [])}
+                incoming_units = {item['id']: item for item in clean}
+                merged_units = dict(current_units)
+                for unit_id, incoming in incoming_units.items():
+                    prior = current_units.get(unit_id)
+                    if prior is not None:
+                        if any(prior.get(key) != incoming.get(key) for key in ('start', 'end', 'contextDigest', 'depth', 'parentId')):
+                            raise ProcessingError('Native extraction work unit identity changed')
+                        if prior['status'] == 'succeeded':
+                            incoming = {**incoming, 'status': 'succeeded'}
+                        incoming = {**incoming, 'attempts': max(prior['attempts'], incoming['attempts'])}
+                        if prior.get('grounding') and not incoming.get('grounding'):
+                            incoming = {**incoming, 'grounding': prior['grounding']}
+                        if 'children' in prior or 'children' in incoming:
+                            incoming['children'] = list({json.dumps(child, sort_keys=True): child
+                                for child in [*prior.get('children', []), *incoming.get('children', [])]}.values())
+                    merged_units[unit_id] = incoming
+                clean = list(merged_units.values())
+                if len(clean) > MAX_WORK_PLAN_UNITS:
+                    raise ProcessingError('Native extraction work plan exceeds unit budget')
+                canonical = {'units': clean}
+                owner.store.remove(values[0])
+            encoded = json.dumps(canonical, sort_keys=True, separators=(',', ':'))
+            if len(encoded.encode()) > MAX_PAGE_BYTES:
+                raise ProcessingError('Native extraction work plan exceeds byte budget')
+            owner.store.add(owner._oxigraph.Quad(node, predicate,
+                owner._oxigraph.Literal(encoded), graph))
+            owner.flush()
+            return canonical
 
     @staticmethod
     def source_projection_identity(*, project, source, material, mime_type, representation,

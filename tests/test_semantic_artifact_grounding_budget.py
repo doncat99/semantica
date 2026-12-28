@@ -343,10 +343,18 @@ def test_adaptively_split_native_windows_restore_without_repeating_paid_calls(tm
     args = (text, SimpleNamespace(model_id='test', context_window_tokens=1000, max_output_tokens=100),
             None, [], (0, len(text), text))
 
-    with native_extraction_owner(tmp_path / 'native', text=text):
+    with native_extraction_owner(tmp_path / 'native', text=text) as store:
         first = pipeline._extract_window(*args)
         paid_call_count = len(provider_calls)
         assert paid_call_count > 0
+        from semantica.triplet_store.extraction_records import ExtractionRecords
+        plan = ExtractionRecords.work_plan(store, {
+            'project': 'fixture-project', 'source': 'source', 'material': 'material',
+            'representation': 'representation', 'recipe': 'recipe', 'model': 'test',
+            'specification': 'none', 'parser': 'parser'}, False)
+        assert plan is not None
+        assert any(unit['status'] == 'succeeded' and unit.get('grounding') for unit in plan['units'])
+        assert all('private' not in str(unit) for unit in plan['units'])
         second = pipeline._extract_window(*args)
         assert len(provider_calls) == paid_call_count
         assert second[2] is True

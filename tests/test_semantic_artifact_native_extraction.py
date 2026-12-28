@@ -459,3 +459,19 @@ def test_identity_remap_preserves_collapsed_facts_through_native_graph(monkeypat
     assert kept_relations[0].source_entity_id == kept_relations[0].target_entity_id == 'canonical'
     assert kept_assertions[0].subject_id == kept_assertions[0].object_entity_id == 'canonical'
     assert calls
+
+
+def test_planned_extraction_windows_are_stable_and_bounded():
+    from semantica.semantic_source_artifact import _NativeSourceWindows
+    windows = _NativeSourceWindows('alpha ' * 2000,
+        semantic_publication_builder._SourceWindowAddresses())
+    windows.ranges.append(0, len(windows.text))
+    first = semantic_publication_builder._planned_extraction_windows(windows)
+    second = semantic_publication_builder._planned_extraction_windows(windows)
+    first_ranges = [first.ranges[index] for index in range(len(first))]
+    second_ranges = [second.ranges[index] for index in range(len(second))]
+    assert first_ranges == second_ranges
+    assert first_ranges[0][0] == 0 and first_ranges[-1][1] == len(windows.text)
+    assert all(0 < end - start <= semantic_publication_builder.EXTRACTION_PLAN_WINDOW_CHARS
+        for start, end in first_ranges)
+    assert all(left[1] == right[0] for left, right in zip(first_ranges, first_ranges[1:]))
