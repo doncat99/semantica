@@ -743,3 +743,36 @@ pass 511 with 9 optional skips; build/query/projection callers pass 79 tests.
 Additional specifications cover first-use loading and missing runtime errors.
 These are local macOS results; clean pinned Linux CI remains required. The
 security advisories remain unresolved. No App pin, version or user data changes.
+
+### Isolate vector API imports from embedding model runtimes
+
+Pinned Linux at `20f770e5` passes root shard 1, including the previously failing
+projection lifecycle and worker release paths. Root shard 2 exposes one more
+eager import through the vector API: `vector_store` -> `EmbeddingGenerator` ->
+`TextEmbedder` -> Sentence Transformers. Extend the cold regression to import
+the real vector API before executing community detection; it fails on that
+exact runtime import before repair.
+
+Keep `TextEmbedder` as the native model owner and defer Sentence Transformers
+and FastEmbed imports to the corresponding existing model initialization branch.
+Preserve model selection, switching, injected constructors and error handling.
+This changes import timing, not embedding algorithms or production budgets.
+The expanded cold regression rejects Torch, spaCy, Transformers, Sentence
+Transformers and FastEmbed during vector API import and community execution.
+
+The same shard also exposes `test_import.py` as an import-time script with no
+test functions, which returns pytest exit code 5 in isolation and swallows
+import exceptions. Convert it to a real test asserting both public imports.
+Do not accept exit code 5 or omit the module in the suite runner.
+
+Cold imports, embedding/model-switching, kernel owner, import smoke and suite
+runner verification pass 70 tests locally. Linux acceptance remains pending;
+the latest security report still contains five unresolved orjson/Pillow
+advisories with no listed fixed versions. No security waiver is introduced.
+
+The Linux root shard 0 also passes. Root shard 3 now passes the 10,000-node
+community capacity and native lifecycle/body-budget paths; its only errors
+occur after the native-query module imports the same eager vector API. Native
+query plus capacity replay passes 18 tests locally after the embedding import
+repair. Extend the cold regression to cover the actual context-retrieval and
+hybrid-ranker imports as well, before executing community detection.

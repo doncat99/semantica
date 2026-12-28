@@ -126,15 +126,18 @@ def test_native_community_does_not_load_optional_model_runtimes():
                 raise AssertionError('native community imported ' + module.__name__)
         class RejectModels(importlib.abc.MetaPathFinder):
             def find_spec(self, fullname, path=None, target=None):
-                if fullname.split('.')[0] in {'torch', 'spacy', 'sentence_transformers', 'transformers'}:
+                if fullname.split('.')[0] in {'torch', 'spacy', 'sentence_transformers', 'transformers', 'fastembed'}:
                     return importlib.machinery.ModuleSpec(fullname, RejectLoader())
         sys.meta_path.insert(0, RejectModels())
+        from semantica.vector_store.vector_store import VectorIndexer, VectorRetriever
+        from semantica.vector_store.hybrid_search import SearchRanker
+        from semantica.context.context_retriever import ContextRetriever
         from semantica.semantic_publication_builder import _native_community_operation
         graph = {'entities': [{'id': 'a'}, {'id': 'b'}],
                  'relationships': [{'id': 'ab', 'source': 'a', 'target': 'b'}]}
         result = _native_community_operation(graph)
         assert sorted(node for group in result['communities'] for node in group) == ['a', 'b']
-        assert not {'torch', 'spacy', 'sentence_transformers', 'transformers'} & sys.modules.keys()
+        assert not {'torch', 'spacy', 'sentence_transformers', 'transformers', 'fastembed'} & sys.modules.keys()
     ''')
     result = subprocess.run([sys.executable, '-c', code],
                             cwd=Path(__file__).resolve().parents[1],
