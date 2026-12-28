@@ -127,10 +127,10 @@ _active_build_drain: ContextVar[Any] = ContextVar('active_build_drain', default=
 _active_build_activity: ContextVar[Any] = ContextVar('active_build_activity', default=None)
 
 
-def _build_activity(key, delta=1):
+def _build_activity(key, delta=1, unit_id=None):
     activity = _active_build_activity.get()
     if activity is not None:
-        activity(key, delta)
+        activity(key, delta, unit_id)
 
 
 class _RelayCooldown:
@@ -1211,6 +1211,8 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
         settled = False
         phase_failure = None
         completed = restored = 0
+        completed_unit_ids = set()
+        active_unit_ids = set()
         warning_count = skipped = 0
         retry_count = 0
         last_retry = None
@@ -1218,6 +1220,13 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
         warning_ready = threading.Condition(lock)
         started_at_ms = int(time.time() * 1000)
         started = time.monotonic()
+        def work_unit_id(source_index, item):
+            source = parsed_sources[source_index][0]
+            start, end = item[:2]
+            return stable_digest({"stage": stage, "project": request.project_id,
+                "source": source.source_id, "material": source.material_revision,
+                "recipe": recipe, "start": start, "end": end})
+
         sources = [{"sourceId": source.source_id, "stage": stage,
                     "completedChunks": 0, "restoredChunks": 0, "failedChunks": 0,
                     "totalChunks": len(active_windows[index]), "inFlightChunks": 0,
@@ -1257,7 +1266,12 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
                                        **({"lastRetry": last_retry} if last_retry is not None else {}),
                                        "warningCount": warning_count, "skippedExtractionChunks": skipped,
                                        **({"warnings": warnings} if warnings else {}),
-                                       "totalChunks": total, "sourceProgress": [dict(row,
+                                       "totalChunks": total,
+                                       "totalWorkUnits": total,
+                                       "completedWorkUnits": len(completed_unit_ids),
+                                       "activeWorkUnits": len(active_unit_ids),
+                                       "completedWorkUnitIds": sorted(completed_unit_ids),
+                                       "sourceProgress": [dict(row,
                                            executionState='completed' if row['state'] == 'completed' else
                                                'failed' if row['state'] == 'failed' else 'interrupted' if settled and phase_failure else
                                                'draining' if drain.failure else 'running')
@@ -1272,17 +1286,22 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
             source = parsed_sources[source_index][0]
             binding_token = _native_source_binding.set(bindings[source_index])
             ranges_token = _native_source_ranges.set(scalar_ranges[source_index])
-            def activity(key, delta):
+            unit_id = work_unit_id(source_index, item)
+            def activity(key, delta, activity_unit_id=None):
                 nonlocal retry_count
                 with lock:
                     sources[source_index][key] += delta
                     if key == 'retryCount':
                         retry_count += delta
+                    if key == 'completedBatches' and delta > 0:
+                        # Batch completions are diagnostic; a work unit is committed only after its full adaptive drain succeeds.
+                        pass
                     wake.set()
             activity_token = _active_build_activity.set(activity)
             with lock:
                 row = sources[source_index]
-                row["inFlightChunks"] += len(item) if stage == "embedding" else 1
+                active_unit_ids.add(unit_id)
+                row["inFlightChunks"] += 1
                 row["state"] = source_state(row)
                 if not completed:
                     wake.set()
@@ -1322,8 +1341,9 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
                 if not interrupted and not adaptive_extraction and BaseProvider._is_permanent_failure(error):
                     drain.stop(error)
                 with lock:
-                    row["inFlightChunks"] -= len(item) if stage == "embedding" else 1
-                    row["interruptedChunks" if interrupted else "failedChunks"] += len(item) if stage == "embedding" else 1
+                    row["inFlightChunks"] -= 1
+                    row["interruptedChunks" if interrupted else "failedChunks"] += 1
+                    active_unit_ids.discard(unit_id)
                     row["state"] = source_state(row)
                     wake.set()
                 raise
@@ -1335,13 +1355,15 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
         def done(_index, value):
             nonlocal completed, restored
             source_index, item_index, item = jobs[_index]
-            count = len(item) if stage == "embedding" else 1
+            count = 1
             reused = getattr(value[1], "_native_reused", False) if stage == "embedding" else value[2]
             with lock:
                 destination[source_index][item_index] = (
                     (value[0], [], value[2]) if stage == "extracting" and isinstance(value[0], _AcceptedExtractionWindow) else value)
                 completed += count
                 restored += count if reused else 0
+                active_unit_ids.discard(work_unit_id(source_index, item))
+                completed_unit_ids.add(work_unit_id(source_index, item))
                 row = sources[source_index]
                 row["completedChunks"] += count
                 row["restoredChunks"] += count if reused else 0
@@ -1352,11 +1374,12 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
             nonlocal retry_count, last_retry
             source_index, _, item = jobs[index]
             with lock:
+                active_unit_ids.discard(work_unit_id(source_index, item))
                 retry_count += 1
                 last_retry = {"taskId": str(index), "attempt": attempt, "delayMs": delay}
                 row = sources[source_index]
                 row['retryCount'] += 1
-                row["failedChunks"] -= len(item) if stage == "embedding" else 1
+                row["failedChunks"] -= 1
                 row["state"] = source_state(row)
                 wake.set()
 
@@ -1424,10 +1447,9 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
         finally:
             _native_source_binding.reset(binding_token)
     embedded = [[None] * len(items) for items in embedding_windows]
-    batches = [[[item] for item in items.ranges] for items in embedding_windows]
-    jobs = [(source_index, index, items[index])
-            for index in range(max(map(len, batches), default=0))
-            for source_index, items in enumerate(batches) if index < len(items)]
+    jobs = [(source_index, index, items.ranges[index])
+            for index in range(max(map(len, embedding_windows), default=0))
+            for source_index, items in enumerate(embedding_windows) if index < len(items)]
     try:
         with _embedding_phase():
             phase("embedding", jobs,
