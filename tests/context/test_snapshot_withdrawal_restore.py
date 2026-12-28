@@ -155,7 +155,6 @@ def test_edge_entity_withdrawal_is_screened_too(tmp_path):
     stored = json.loads(path.read_text(encoding="utf-8"))
     edge_id = stored["edges"][0]["id"]
     storage = InMemoryStorage()
-    bind_entities(storage, "docA", "1")
     storage.store(provenance_entry(edge_id, "docA", "1"))
     withdraw(storage, "docA", "1")
 
@@ -164,7 +163,54 @@ def test_edge_entity_withdrawal_is_screened_too(tmp_path):
             str(path), check_withdrawals=True, provenance_store=storage
         )
 
+    assert refused.value.details["entity_kind"] == "edge"
     assert edge_id in refused.value.details["withdrawals"][0]["entity_ids"]
+
+
+@pytest.mark.parametrize("withdrawn_kind", ["node", "edge"])
+@pytest.mark.parametrize("declare_withdrawn", [True, False])
+def test_same_id_node_and_edge_are_screened_independently(
+    tmp_path, withdrawn_kind, declare_withdrawn
+):
+    storage = InMemoryStorage()
+    storage.store(provenance_entry("a", "docA", "1"))
+    withdraw(storage, "docA", "1")
+    withdrawn = (
+        {"source_document": "docA", "source_version": "1"} if declare_withdrawn else {}
+    )
+    safe = {"source_document": "docB", "source_version": "2"}
+    nodes = snapshot_nodes()
+    nodes[0]["metadata"] = withdrawn if withdrawn_kind == "node" else safe
+    edges = snapshot_edges()
+    edges[0].update(id="a", metadata=withdrawn if withdrawn_kind == "edge" else safe)
+    path = write_snapshot(tmp_path / "graph.json", nodes, edges)
+    graph = live_graph()
+    graph.retract_node("kept", reason="reviewed")
+    retractions = dict(graph._retractions)
+
+    with pytest.raises(RestoreRefusedError) as refused:
+        graph.load_from_file(path, check_withdrawals=True, provenance_store=storage)
+
+    assert refused.value.reason == "withdrawn_source_version"
+    assert refused.value.details["entity_kind"] == withdrawn_kind
+    assert "a" in refused.value.details["withdrawals"][0]["entity_ids"]
+    assert set(graph.nodes) == {"live", "kept"}
+    assert graph._retractions == retractions
+
+
+def test_same_id_node_and_edge_with_safe_declarations_are_admitted(tmp_path):
+    storage = revised_store()
+    nodes = declared_nodes("docB", "2")
+    edges = snapshot_edges()
+    edges[0].update(id="a", metadata={"source_document": "docC", "source_version": "3"})
+    path = write_snapshot(tmp_path / "graph.json", nodes, edges)
+    graph = live_graph()
+
+    graph.load_from_file(path, check_withdrawals=True, provenance_store=storage)
+
+    assert graph.nodes["a"].metadata["source_document"] == "docB"
+    assert graph.edges[0].edge_id == "a"
+    assert graph.edges[0].metadata["source_document"] == "docC"
 
 
 def test_unrelated_source_version_is_admitted(tmp_path):

@@ -1573,73 +1573,83 @@ class ContextGraph:
         candidate = ContextGraph(advanced_analytics=False)
         candidate._replace_from_snapshot_data(data)
 
-        declared: Dict[str, Any] = {}
+        node_declarations: Dict[str, Any] = {}
         for node in candidate.nodes.values():
             binding = declared_source_version(node.metadata, node.properties)
             if binding is not None:
-                declared[str(node.node_id)] = binding
+                node_declarations[str(node.node_id)] = binding
+        edge_declarations: Dict[str, Any] = {}
         for edge in candidate.edges:
             if not edge.edge_id:
                 continue
             binding = declared_source_version(edge.metadata)
             if binding is not None:
-                declared[str(edge.edge_id)] = binding
+                edge_declarations[str(edge.edge_id)] = binding
 
         revision = policy.revision()
-        candidate_ids = list(candidate.nodes)
-        candidate_ids.extend(
-            edge.edge_id for edge in candidate.edges if edge.edge_id
-        )
-        conflicts = policy.find_withdrawn(candidate_ids, declared=declared)
-        if conflicts.withdrawals:
-            details = [
-                {
-                    "source": str(source_version.source),
-                    "version": source_version.version,
-                    "entity_ids": sorted(entity_ids),
-                }
-                for source_version, entity_ids in sorted(
-                    conflicts.withdrawals.items(),
-                    key=lambda item: (item[0].source, item[0].version or ""),
+        # Nodes and edges have separate ID namespaces, including declarations.
+        for entity_kind, candidate_ids, declared in (
+            ("node", list(candidate.nodes), node_declarations),
+            (
+                "edge",
+                [edge.edge_id for edge in candidate.edges if edge.edge_id],
+                edge_declarations,
+            ),
+        ):
+            conflicts = policy.find_withdrawn(candidate_ids, declared=declared)
+            if conflicts.withdrawals:
+                details = [
+                    {
+                        "source": str(source_version.source),
+                        "version": source_version.version,
+                        "entity_ids": sorted(entity_ids),
+                    }
+                    for source_version, entity_ids in sorted(
+                        conflicts.withdrawals.items(),
+                        key=lambda item: (item[0].source, item[0].version or ""),
+                    )
+                ]
+                rendered = ", ".join(
+                    (
+                        f"{item['source']}@{item['version']}"
+                        if item["version"] is not None
+                        else item["source"]
+                    )
+                    for item in details
                 )
-            ]
-            rendered = ", ".join(
-                f"{item['source']}@{item['version']}"
-                if item["version"] is not None
-                else item["source"]
-                for item in details
-            )
-            raise RestoreRefusedError(
-                "Refusing to restore snapshot: the provenance store records "
-                f"withdrawn source version(s) {rendered}",
-                reason="withdrawn_source_version",
-                path=str(path),
-                input_identity=identity,
-                withdrawals=details,
-                ambiguous=conflicts.ambiguous,
-            )
-        if conflicts.ambiguous:
-            details = [
-                {
-                    "entity_id": entity_id,
-                    "recorded_bindings": [
-                        {"source": binding.source, "version": binding.version}
-                        for binding in bindings
-                    ],
-                }
-                for entity_id, bindings in sorted(conflicts.ambiguous.items())
-            ]
-            raise RestoreRefusedError(
-                "Refusing to restore snapshot: the provenance history of "
-                f"{len(details)} candidate entity id(s) records a withdrawal "
-                "as well as a non-withdrawn binding, and the snapshot does not "
-                "say which revision it contains. Declare source_document and "
-                "source_version on those nodes or edges to disambiguate.",
-                reason="ambiguous_source_version",
-                path=str(path),
-                input_identity=identity,
-                entities=details,
-            )
+                raise RestoreRefusedError(
+                    "Refusing to restore snapshot: the provenance store records "
+                    f"withdrawn source version(s) {rendered}",
+                    reason="withdrawn_source_version",
+                    path=str(path),
+                    input_identity=identity,
+                    entity_kind=entity_kind,
+                    withdrawals=details,
+                    ambiguous=conflicts.ambiguous,
+                )
+            if conflicts.ambiguous:
+                details = [
+                    {
+                        "entity_id": entity_id,
+                        "recorded_bindings": [
+                            {"source": binding.source, "version": binding.version}
+                            for binding in bindings
+                        ],
+                    }
+                    for entity_id, bindings in sorted(conflicts.ambiguous.items())
+                ]
+                raise RestoreRefusedError(
+                    "Refusing to restore snapshot: the provenance history of "
+                    f"{len(details)} candidate entity id(s) records a withdrawal "
+                    "as well as a non-withdrawn binding, and the snapshot does not "
+                    "say which revision it contains. Declare source_document and "
+                    "source_version on those nodes or edges to disambiguate.",
+                    reason="ambiguous_source_version",
+                    path=str(path),
+                    input_identity=identity,
+                    entity_kind=entity_kind,
+                    entities=details,
+                )
 
         with self._lock:
             current = _read_snapshot_bytes(path)

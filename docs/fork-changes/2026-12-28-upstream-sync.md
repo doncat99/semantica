@@ -9,6 +9,34 @@
 - Related records: [previous bugfix batch](2026-12-01-upstream-bugfix-sync.md), [current-path assessment](2026-12-01-upstream-current-path-bugfixes.md), [security batch](2026-12-01-upstream-security-upgrades.md)
 - PR base: `codex/upstream-sync-20261228`; PR head: `codex/upstream-sync-20261228-changes`
 
+## PR review corrections (2026-12-28)
+
+- Inspected revision: `380a3d31303c6aa9186f25d8eb018ef2b11148bd`.
+- Repaired native `ContextGraph._load_json_checked`: node and edge source
+  declarations are screened in separate ID namespaces through the existing
+  `WithdrawalPolicy.find_withdrawn` owner. A safe declaration cannot overwrite
+  another kind's withdrawn declaration or hide its provenance history.
+  Refusal details identify `entity_kind`; graph state and retractions remain
+  unchanged on refusal. File digest and provenance revision checks still run
+  before installation under the graph lock.
+- Repaired native `ConflictResolver._resolve_by_recency`: only parsed timestamps
+  participate in selection, including epoch zero. Removed raw/string comparison;
+  entirely missing or invalid timestamps produce an unresolved result.
+- Updated the existing snapshot and temporal-resolution regression owners.
+  The edge-only withdrawal test now withdraws only the edge, proving that the
+  edge check itself refuses restoration rather than relying on withdrawn nodes.
+- Red evidence: 17 failed, 29 passed across the two regression files before
+  source fixes. Focused verification after fixes: 118 tests and 31 subtests
+  passed across snapshot withdrawal, conflict resolution, native relation access,
+  native snapshot/context, artifact recovery and snapshot retirement tests.
+- No public persistence/schema/product version changes, user-profile writes,
+  network/model calls, host dependency updates, release or merge are included.
+- Upstream assessment: these are corrections to the selectively ported snapshot
+  withdrawal and recency changes; no alternative owner or legacy path is added.
+- Limitations: this focused run does not establish full PR CI health. The prior
+  review found an unchanged Explorer theme assertion, a CI dependency hash
+  installation failure, and CodeQL findings; those are outside these two fixes.
+
 ## Reason and scope
 
 The user requested a new branch from current fork main and synchronization using

@@ -73,8 +73,8 @@ def test_most_recent_handles_mixed_iso_strings_and_datetimes():
     assert result.sources_used == ["feed_aware"]
 
 
-def test_most_recent_falls_back_to_raw_comparison_for_unparsable_timestamps():
-    """A timestamp the parser cannot read must not hand the result to the first source."""
+def test_most_recent_refuses_unparsable_timestamps():
+    """Lexical ordering is not evidence that an unparseable timestamp is newer."""
     conflict = Conflict(
         conflict_id="c_non_iso_ts",
         conflict_type=ConflictType.VALUE_CONFLICT,
@@ -88,9 +88,76 @@ def test_most_recent_falls_back_to_raw_comparison_for_unparsable_timestamps():
     )
 
     result = resolve_conflicts(conflict, method="most_recent")
+    assert result.resolved is False
+    assert result.resolved_value is None
+    assert result.sources_used == []
+
+
+@pytest.mark.parametrize("bad_timestamp", [None, "", "not-a-date", False])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_most_recent_skips_missing_and_invalid_timestamps(bad_timestamp, reverse):
+    records = [
+        (100, {"document": "valid", "metadata": {"timestamp": "2026-12-01T00:00:00Z"}}),
+        (200, {"document": "invalid", "metadata": {"timestamp": bad_timestamp}}),
+        (300, {"document": "missing", "metadata": {}}),
+    ]
+    if reverse:
+        records.reverse()
+    conflict = Conflict(
+        conflict_id="c_missing_ts",
+        conflict_type=ConflictType.VALUE_CONFLICT,
+        entity_id="e",
+        property_name="value",
+        conflicting_values=[value for value, _ in records],
+        sources=[source for _, source in records],
+    )
+
+    result = resolve_conflicts(conflict, method="most_recent")
+
     assert result.resolved is True
-    assert result.resolved_value == 115000
-    assert result.sources_used == ["hr_new"]
+    assert result.resolved_value == 100
+    assert result.sources_used == ["valid"]
+
+
+@pytest.mark.parametrize("timestamps", [[None, None], ["", "bad"], [False, None]])
+def test_most_recent_is_unresolved_without_usable_timestamps(timestamps):
+    conflict = Conflict(
+        conflict_id="c_no_usable_ts",
+        conflict_type=ConflictType.VALUE_CONFLICT,
+        entity_id="e",
+        property_name="value",
+        conflicting_values=[100, 200],
+        sources=[
+            {"document": str(i), "metadata": {"timestamp": timestamp}}
+            for i, timestamp in enumerate(timestamps)
+        ],
+    )
+
+    result = resolve_conflicts(conflict, method="most_recent")
+
+    assert result.resolved is False
+    assert result.resolved_value is None
+    assert result.sources_used == []
+
+
+def test_most_recent_accepts_epoch_zero():
+    conflict = Conflict(
+        conflict_id="c_epoch_zero",
+        conflict_type=ConflictType.VALUE_CONFLICT,
+        entity_id="e",
+        property_name="value",
+        conflicting_values=[100, 200],
+        sources=[
+            {"document": "epoch", "metadata": {"timestamp": 0}},
+            {"document": "missing", "metadata": {}},
+        ],
+    )
+
+    result = resolve_conflicts(conflict, method="most_recent")
+
+    assert result.resolved is True
+    assert result.resolved_value == 100
+    assert result.sources_used == ["epoch"]
 
 
 def test_most_recent_skips_a_timestamp_outside_the_utc_range():

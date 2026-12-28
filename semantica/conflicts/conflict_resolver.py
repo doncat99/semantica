@@ -546,32 +546,23 @@ class ConflictResolver:
                 resolution_notes="No source timestamps available",
             )
 
-        # Find most recent source (by timestamp if available)
-        raw_timestamps = [
-            source.get("metadata", {}).get("timestamp") for source in conflict.sources
+        timestamps = [
+            (index, timestamp)
+            for index, source in enumerate(conflict.sources)
+            if (
+                timestamp := _parse_timestamp(
+                    source.get("metadata", {}).get("timestamp")
+                )
+            )
+            is not None
         ]
-        parsed_timestamps = [_parse_timestamp(raw) for raw in raw_timestamps]
-
-        if all(timestamp is not None for timestamp in parsed_timestamps):
-            most_recent_idx = 0
-            for i, timestamp in enumerate(parsed_timestamps):
-                if timestamp > parsed_timestamps[most_recent_idx]:
-                    most_recent_idx = i
-        else:
-            # Some timestamps do not parse, for example "2025/02/01 10:00" or a
-            # value with an offset datetime cannot represent. Comparing only the
-            # values that do parse would silently hand the result to the first
-            # source, so fall back to comparing the raw values in that case.
-            most_recent_idx = 0
-            for i, raw in enumerate(raw_timestamps):
-                if i == 0:
-                    continue
-                try:
-                    is_newer = raw > raw_timestamps[most_recent_idx]
-                except TypeError:
-                    is_newer = str(raw) > str(raw_timestamps[most_recent_idx])
-                if is_newer:
-                    most_recent_idx = i
+        if not timestamps:
+            return ResolutionResult(
+                conflict_id=conflict.conflict_id,
+                resolved=False,
+                resolution_notes="No valid source timestamps available",
+            )
+        most_recent_idx, _ = max(timestamps, key=lambda item: item[1])
 
         resolved_value = conflict.conflicting_values[most_recent_idx]
         sources_used = [conflict.sources[most_recent_idx].get("document", "unknown")]
