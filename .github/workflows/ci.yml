@@ -145,6 +145,7 @@ jobs:
         run: |
           pytest -q tests/explorer/test_explorer_deterministic_rendering_e2e.py
       - name: Install pinned Python dependencies
+        id: pinned-python
         run: |
           pip install -r requirements-ci.txt --require-hashes
       # The steps around this one each cover a slice: the reasoning suite above,
@@ -178,7 +179,7 @@ jobs:
         timeout-minutes: 20
         run: python .github/scripts/run_full_suite.py --scope root
       - name: Run full-suite package modules
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.pinned-python.outcome == 'success' }}
         timeout-minutes: 20
         run: |
           python .github/scripts/run_full_suite.py --scope packages

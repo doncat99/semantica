@@ -21,6 +21,7 @@ def test_native_schema_without_semantic_fallback(failure):
     def respond(request):
         body = json.loads(request.content)
         calls.append(body)
+        assert body['stream'] is False
         assert body["response_format"] == {
             "type": "json_schema", "json_schema": {
                 "name": "Answer", "strict": True,
@@ -44,7 +45,8 @@ def test_native_schema_without_semantic_fallback(failure):
         provider.client = client
         if failure:
             with pytest.raises(Exception):
-                provider.generate_typed("Return the answer", Answer)
+                provider.generate_typed("Return the answer", Answer, stream=True, extra_body={'stream': True})
         else:
-            assert provider.generate_typed("Return the answer", Answer) == Answer(results=["verified"])
+            assert provider.generate_typed("Return the answer", Answer, stream=True,
+                extra_body={'stream': True}) == Answer(results=["verified"])
     assert len(calls) == 1

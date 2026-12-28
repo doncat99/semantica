@@ -67,7 +67,7 @@ def test_generate_typed_forwards_extra_body(monkeypatch):
 
     call_kwargs = provider.client.chat.completions.parse.call_args.kwargs
     assert call_kwargs["extra_body"] == {"custom": 1}
-    assert call_kwargs["stream"] is False
+    assert "stream" not in call_kwargs
 
 
 def test_extra_body_cannot_downgrade_typed_output():

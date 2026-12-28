@@ -608,3 +608,43 @@ Arrow and vector-store progress plus three CLI multi-format output checks now
 pass. Remove those entries so they gate normally; retain every other existing
 expected failure. Add explicit failure/error/xpass summaries to each runner
 group. The complete bounded replay and clean Linux results remain pending.
+
+### Reload readiness, native SDK consumers and parser-process cleanup
+
+At inspected revision `02b933bf`, Explorer's native
+`GraphWorkspace.applyGraphReadySummary` deduplicated successful graph loads by
+counts, layout flags and rounded elapsed milliseconds. A later load with the
+same values was discarded after readiness had been reset, leaving search
+suggestions disabled. Deduplicate the same summary object only, and avoid
+restoring a cached summary while a new fetch is active. The existing browser
+lifecycle regression fixes `performance.now()` to make equal durations
+deterministic: it fails before the source fix, then passes after it. All 162
+workspace tests and the production Explorer build pass locally. No alternate
+graph owner or UI redesign is introduced.
+
+Update the remaining typed OpenAI test doubles to the SDK's actual parse
+signature (no `stream` argument). Strengthen the real SDK/MockTransport
+regression to check that the wire request still has `stream: false`, even when
+the caller requests streaming through either option. The semantic extraction
+selection passes 512 tests with nine skips. CI's package-suite diagnostic step
+now requires a successful pinned dependency installation, so an earlier frontend
+failure cannot launch pytest in an unprepared environment.
+
+The bounded local replay completed all root groups with zero process failures;
+package replay found the three stale typed-SDK assertions above and a native
+parser-process exit crash. All 196 parser assertions passed before the latter
+SIGSEGV. File/individual-test bisection isolated
+`test_pillow_warning_does_not_escape`: its unrestricted warnings-as-errors
+filter interacts with loaded PyMuPDF SWIG state and crashes at Python
+finalization. This is reproducible with native module state, not a failed PDF
+result assertion. Scope that test's filter to the actual contract,
+`Image.DecompressionBombWarning`; do not change PDF dependencies, suppress exit
+codes, or weaken parser bounds. The complete parse group plus reader-ownership
+gate now passes 218 tests and 50 subtests and exits normally. This local probe
+uses the locked PyMuPDF 1.28.2, not the unrelated base-environment 2.0 install.
+
+The two other local non-strict xpasses (export and optional Weaviate) are not
+removed merely because this macOS environment differs from pinned Linux CI.
+Clean Linux full-suite acceptance and the unresolved dependency security scan
+remain outstanding. Keep the PR draft, targeting the review branch; no main
+merge, App pin, product version or user-data change is authorized by this work.
