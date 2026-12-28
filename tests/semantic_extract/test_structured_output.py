@@ -1,4 +1,5 @@
 
+import json
 import pytest
 from unittest.mock import MagicMock, patch
 from typing import List, Type, Union
@@ -183,9 +184,9 @@ def test_base_provider_repairs_typed_output_with_schema_and_previous_response(mo
         items: List[LocatedItem]
 
     provider = BaseProvider()
-    provider.generate_structured = MagicMock(side_effect=[
-        {"items": [{"text": "Alpha"}]},
-        {"items": [{"text": "Alpha", "occurrence": 0}]},
+    provider.generate = MagicMock(side_effect=[
+        '{"items": [{"text": "Alpha"}]}',
+        '{"items": [{"text": "Alpha", "occurrence": 0}]}',
     ])
     monkeypatch.setattr("semantica.semantic_extract.providers.instructor", None)
     monkeypatch.setattr("semantica.semantic_extract.providers.time.sleep", lambda _seconds: None)
@@ -193,11 +194,11 @@ def test_base_provider_repairs_typed_output_with_schema_and_previous_response(mo
     result = provider.generate_typed("Locate each item.", LocatedItems, max_retries=2)
 
     assert result.items[0].occurrence == 0
-    retry_prompt = provider.generate_structured.call_args_list[1].args[0]
+    retry_prompt = provider.generate.call_args_list[1].args[0]
     assert '"occurrence"' in retry_prompt
-    assert '"required":["text","occurrence"]' in retry_prompt.replace(" ", "")
-    assert '"text":"Alpha"' in retry_prompt.replace(" ", "")
-    assert "Field required" in retry_prompt
+    assert provider.generate.call_args.kwargs['response_schema'] == LocatedItems.model_json_schema()
+    assert json.dumps('{"items": [{"text": "Alpha"}]}') in retry_prompt
+    assert '"missing"' in retry_prompt
 
 
 def test_base_provider_does_not_duplicate_transport_failure_with_plain_request(monkeypatch):
@@ -205,15 +206,16 @@ def test_base_provider_does_not_duplicate_transport_failure_with_plain_request(m
         status_code = 503
 
     provider = BaseProvider()
-    provider.generate_structured = MagicMock(side_effect=GatewayError("overloaded"))
-    provider.generate = MagicMock(side_effect=AssertionError("transport failure must not fall back to plain generate"))
+    provider.generate = MagicMock(side_effect=GatewayError("overloaded"))
+    provider.generate_structured = MagicMock(side_effect=AssertionError("transport failure must not switch request paths"))
     monkeypatch.setattr("semantica.semantic_extract.providers.instructor", None)
 
     with pytest.raises(Exception) as failure:
         provider.generate_typed("Return JSON.", EntitiesResponse, max_retries=1)
 
     assert isinstance(failure.value.__cause__, GatewayError)
-    provider.generate.assert_not_called()
+    provider.generate.assert_called_once()
+    provider.generate_structured.assert_not_called()
 
 if __name__ == "__main__":
     pytest.main([__file__])

@@ -10,6 +10,7 @@ from unittest.mock import patch
 from semantica import mcp_server
 from semantica.context import ContextGraph
 from semantica.context._graph_cache import _PersistedGraphCache
+from semantica.context._graph_file_lock import graph_file_lock
 
 
 class TestLinkDecisionsPersistence(unittest.TestCase):
@@ -36,7 +37,10 @@ class TestLinkDecisionsPersistence(unittest.TestCase):
         cache = _PersistedGraphCache()
         cache.graph = self.graph
         cache.path = str(self.path)
-        cache.revision = cache._revision(str(self.path))
+        # Native sessions create their permanent lock before observing the
+        # directory revision. Seed this cache in the same transaction order.
+        with graph_file_lock(self.path):
+            cache.revision = cache._revision(str(self.path))
         self.cache_patch = patch.object(mcp_server, "_graph_cache", cache)
         self.cache_patch.start()
         self.addCleanup(self.cache_patch.stop)

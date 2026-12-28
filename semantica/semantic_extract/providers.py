@@ -955,6 +955,10 @@ class OpenAIProvider(BaseProvider):
         choice = response.choices[0]
         if choice.finish_reason != "stop" or choice.message.refusal or choice.message.parsed is None:
             raise ProcessingError("Structured output refused or incomplete")
+        if kwargs.get("verbose", False) or self.config.get("verbose", False):
+            self.logger.debug(
+                "[OpenAIProvider.generate_typed] Typed response received via native parse."
+            )
         return choice.message.parsed
 
     def generate_structured(self, prompt: str, **kwargs) -> Union[dict, list]:

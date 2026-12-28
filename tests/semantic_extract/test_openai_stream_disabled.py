@@ -11,7 +11,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 from pydantic import BaseModel
 
-from semantica.semantic_extract import providers
 from semantica.semantic_extract.providers import OpenAIProvider
 
 
@@ -53,16 +52,15 @@ def test_generate_structured_sends_stream_false(caller_stream, base_url):
 
 
 @pytest.mark.parametrize("caller_stream", [None, True])
-def test_generate_typed_sends_stream_false(monkeypatch, caller_stream):
+def test_generate_typed_sends_stream_false(caller_stream):
     provider = _provider("unused", base_url="https://gateway.example/v1")
-    typed_client = MagicMock()
-    typed_client.chat.completions.create.return_value = _Point(x=1, y=2)
-    fake_instructor = MagicMock()
-    fake_instructor.from_openai.return_value = typed_client
-    monkeypatch.setattr(providers, "instructor", fake_instructor)
+    choice = MagicMock(finish_reason="stop")
+    choice.message.refusal = None
+    choice.message.parsed = _Point(x=1, y=2)
+    provider.client.chat.completions.parse.return_value.choices = [choice]
     kwargs = {} if caller_stream is None else {"stream": caller_stream}
 
     assert provider.generate_typed("prompt", _Point, **kwargs) == _Point(x=1, y=2)
 
-    call_kwargs = typed_client.chat.completions.create.call_args.kwargs
+    call_kwargs = provider.client.chat.completions.parse.call_args.kwargs
     assert call_kwargs["stream"] is False

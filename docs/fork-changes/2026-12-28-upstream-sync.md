@@ -428,3 +428,102 @@ security acceptance. No customer data or persisted revision was changed.
 | `ee3bb932` | fix(security): clear open code scanning and Dependabot alerts (#2242) | Already addressed/adapted in fork; see prior batch assessment below. |
 | `c9ac9c6f` | chore(security): drop the opentelemetry-api advisory acceptance | Already addressed/adapted in fork; see prior batch assessment below. |
 | `d0f1dd8f` | fix(security): clear open code scanning and Dependabot alerts | Already addressed/adapted in fork; see prior batch assessment below. |
+
+## 2026-12-28: Hub 2 dependency qualification and native test alignment
+
+The native owners inspected at af4344b2 were `OpenAIProvider.generate_typed`,
+`VectorStore.store_vectors`, `AgentMemory.store`, and `DoclingParser`.
+OpenAI uses the SDK strict `parse` method, not Instructor; vector admission
+requires matching dimensions and positive finite norms. Preserve those owners.
+
+The user approved exactly two fork package increments: IBM models
+4.0.4+ontoscience.3 to .4 and docling-slim 2.149.0+ontoscience.1 to .2.
+Published immutable GitHub wheels:
+
+- IBM source 82a9e6d5caa0b21372273cd9f8aabac1726ad4b2;
+  SHA256 e11b98a2bba97b1a84aaa57664f35fa676333fec7e1c0c312a619f6b6eb99e76.
+- Docling source ef390ba0a199eba6c933eb7d63895c004a273a50;
+  SHA256 df686f3a8e0000a9f795d08e4b04164c6788a0370b8d47225496053f4c19bf79.
+
+Correcting the earlier pending Transformers assessment: these artifacts remove
+the old Hub <2 constraints. Both Semantica extras now bind those same wheels.
+Embeddings and the native worker require Transformers >=5.25.0,<6. CI and all
+seven worker locks must resolve that version with Hub 2.4.0 and Tokenizers
+0.23.3. CI/universal locks also update Sentence Transformers and Fastembed to
+versions that support Hub 2. No resolver override or security waiver is added.
+The upstream Docling meta-package version, App and persisted data do not change.
+
+Tests now share one opt-in offline embedding fixture at `tests/conftest.py`.
+Context and erasure tests use valid 384-dimensional nonzero embeddings. Typed
+OpenAI tests exercise successful SDK parse responses and actual transport
+failures; exception-swallowing assertions and obsolete Instructor mocks are
+removed. The native typed owner restores the existing verbose confirmation
+contract without logging prompts, model output or credentials.
+
+Focused evidence: 100 tests and 3 subtests passed across typed OpenAI, context
+retrieval and erasure. IBM wheel passed 30 offline native tests under
+Transformers 5.25.0/Hub 2.4.0; all 25 Python modules match source. Docling wheel
+passed 7 native PDF cases; all 331 Python modules match source. Docling
+`make validate` passed. Semantica `uv lock --check` also passed using the native
+release's uv 0.10.10. These are supporting checks, not full native bundle,
+cross-platform execution or complete security acceptance. No host consumer pin,
+customer data or paid model call was changed. Product Acceptance Case delta:
+no-case (dependency qualification and existing regression repair).
+
+### Continued acceptance and corrections
+
+The first broader local replay stopped at 20 failures after 9,501 passes,
+178 skips, 8 expected failures and 3 unexpected passes. It used the published
+Docling/IBM wheels and a probe path carrying the new Transformers/Hub stack;
+it was not a clean installation of the complete Linux CI environment.
+
+Additional native owners inspected: `BaseProvider.generate_typed`,
+`split.methods.split_by_tokens`, `_PersistedGraphCache`, `graph_file_lock`,
+`semantic_document_reader` and `_publish_native_topics`. The corrections are:
+
+- Remove collection-time dependency mocks from retry tests. Restoring
+  `sys.modules` did not undo mocked objects already retained by native modules.
+- Exercise BaseProvider's raw JSON/schema repair and OpenAI's native SDK parse
+  independently. Replace retired structured/plain fallback assertions with
+  successful parse, refusal, truncation, invalid schema and no-second-path
+  regressions. Keep transport failures observable.
+- Give relation, warning, structural evidence and graph-cache fixtures their
+  current required fields. Seed graph caches after the permanent file lock
+  exists, matching the real transaction order. Keep persistence rollback and
+  unrelated-edge preservation assertions.
+- Explicitly distinguish bounded selected-evidence verification from complete
+  carrier admission: unrelated carrier appends leave accepted ranges readable,
+  while explicit digest admission rejects the changed carrier. Selected-body
+  mutation and relocation/restart regressions remain mandatory.
+- Fix `split_by_tokens` referencing an uninitialized tokenizer after loading
+  failed. Use the requested native encoding/tokenizer for both encode and
+  decode. Remove silent word approximations and unrelated default encodings;
+  unsupported or unavailable tokenizers raise `ProcessingError`. The new
+  regression first reproduced two failures before the source correction.
+- Restore the native release publication condition requiring complete
+  qualification, in addition to the target-group condition. A single-platform
+  qualification must not publish a complete release. Retain the actual
+  self-hosted ARM64 CUDA runner and add missing release metadata to its fixture.
+- Align the existing CI Typesafe SDK pin with uv's 0.7.2 and regenerate its
+  hashes. All seven platform locks resolve; ARM64 CUDA is independently
+  resolved without a self-constraint, as its contract requires.
+
+Focused results at this checkpoint: release/import/lock integrity selection
+37 passed; token splitting, lock/Typesafe integrity and extraction warning
+selection 16 passed; fatal Python lint and `uv lock --check` passed. An earlier
+combined regression run had 134 passes, 6 skips and one warning-fixture failure;
+that fixture now consumes the current `warnings` batch, and its focused rerun
+passes. A complete replay and current advisory scan are still running.
+
+PyMuPDF investigation: the repository declares >=1.28.2,<1.29 and its generated
+CI/native locks specify 1.28.2. GitHub does not impose that version. The local
+unconstrained environment has 2.0: on the same synthetic line-grid PDF, its
+default layout mode finds no table, while `use_layout=False` extracts all four
+cells. This proves a changed default, not that 2.0 is unusable. The declared
+dependency remains unchanged in this PR; adopting 2.0 needs its own complete
+PDFParser/Docling/native qualification. No version-dispatched parser is added.
+
+Evidence is under the ignored developer-runtime run
+`runs/semantica-pr-acceptance/2026-12-28T12-29-35.119Z-1886e1b5/`.
+These checks do not establish complete PR, cross-platform bundle, security or
+packaged App acceptance. No main merge, host pin or customer-data write occurs.

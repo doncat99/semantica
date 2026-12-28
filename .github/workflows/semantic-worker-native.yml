@@ -201,7 +201,7 @@ jobs:
           retention-days: 30
 
   publish:
-    if: ${{ !inputs.target_group || inputs.target_group == 'desktop' || inputs.target_group == 'spark-arm64' || inputs.target_group == 'all' }}
+    if: ${{ (!inputs.qualification_target || inputs.qualification_target == 'all') && (!inputs.target_group || inputs.target_group == 'desktop' || inputs.target_group == 'spark-arm64' || inputs.target_group == 'all') }}
     needs: [wheel, native]
     runs-on: ubuntu-24.04
     permissions:

@@ -31,6 +31,7 @@ ids used to fail in a full-suite run (#1913).
 from __future__ import annotations
 
 import copy
+import hashlib
 import importlib
 import os
 import re
@@ -43,6 +44,27 @@ import pytest
 # has the real module to put back.
 _CONFIG_MODULE_NAME = "semantica.semantic_extract.config"
 _config_module = importlib.import_module(_CONFIG_MODULE_NAME)
+
+
+@pytest.fixture
+def offline_decision_embeddings(monkeypatch):
+    """Use a model-free 384-dimensional double in storage workflow tests."""
+    import numpy as np
+
+    class FixtureEmbedder:
+        def generate_embeddings(self, data, **options):
+            if not isinstance(data, str):
+                return np.array([self.generate_embeddings(text) for text in data])
+            digest = hashlib.sha256(data.encode()).digest()
+            vector = np.tile(np.frombuffer(digest, dtype=np.uint8), 12).astype(np.float32)
+            return (vector + 1) / np.linalg.norm(vector + 1)
+
+    monkeypatch.setattr(
+        "semantica.vector_store.vector_store.EmbeddingGenerator", FixtureEmbedder
+    )
+    monkeypatch.setattr(
+        "semantica.vector_store.decision_vector_methods._global_vector_store", None
+    )
 
 
 @pytest.fixture(autouse=True)

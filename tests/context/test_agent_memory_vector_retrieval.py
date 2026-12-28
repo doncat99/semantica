@@ -9,10 +9,12 @@ REACTOR = "The reactor coolant pump tripped on Tuesday"
 REVENUE = "Quarterly revenue grew by twelve percent"
 QUERY = "nuclear plant outage"
 
+pytestmark = pytest.mark.usefixtures("offline_decision_embeddings")
+
 
 @pytest.fixture
-def vector_store():
-    return VectorStore(backend="inmemory")
+def vector_store(offline_decision_embeddings):
+    return VectorStore(backend="inmemory", dimension=384)
 
 
 @pytest.fixture

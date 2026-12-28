@@ -494,5 +494,5 @@ def test_file_state_owners_only_require_size_and_times(monkeypatch):
     from semantica.explorer.search_index import _file_identity
     value = SimpleNamespace(st_mode=stat.S_IFREG, st_size=512, st_mtime_ns=10, st_ctime_ns=20)
     assert _file_identity(SimpleNamespace(stat=lambda: value)) == (512, 10, 20)
-    monkeypatch.setattr(_graph_cache, 'os', SimpleNamespace(stat=lambda path: value))
-    assert tuple(_graph_cache._PersistedGraphCache._revision('graph.json')) == (512, 10, 20)
+    monkeypatch.setattr(_graph_cache, 'os', SimpleNamespace(stat=lambda path: value, path=os.path))
+    assert tuple(_graph_cache._PersistedGraphCache._revision('graph.json')) == (512, 10, 20, 10, 20)

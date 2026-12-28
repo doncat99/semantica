@@ -115,7 +115,7 @@ documents = [
   "lxml>=6.1.1",
   "beautifulsoup4>=4.15.0"
 ]
-parse-docling = ["docling==2.149.0", "docling-slim @ https://github.com/doncat99/docling/releases/download/ontoscience-docling-21a44bd669e4/docling_slim-2.149.0+ontoscience.1-py3-none-any.whl#sha256=2ec6d709d0bc9c35158e33d6af7a6448c0f9f9ae5253c4916cf87f526119e6ec", "docling-ibm-models @ https://github.com/doncat99/docling-ibm-models/releases/download/ontoscience-models-4.0.4.3/docling_ibm_models-4.0.4+ontoscience.3-py3-none-any.whl#sha256=fad09be297a3c9152ba801931b1d76a201e5a6abd7a8a81220e0402b2a5f8d87"]
+parse-docling = ["docling==2.149.0", "docling-slim @ https://github.com/doncat99/docling/releases/download/ontoscience-docling-2.149.0.2/docling_slim-2.149.0+ontoscience.2-py3-none-any.whl#sha256=df686f3a8e0000a9f795d08e4b04164c6788a0370b8d47225496053f4c19bf79", "docling-ibm-models @ https://github.com/doncat99/docling-ibm-models/releases/download/ontoscience-models-4.0.4.4/docling_ibm_models-4.0.4+ontoscience.4-py3-none-any.whl#sha256=e11b98a2bba97b1a84aaa57664f35fa676333fec7e1c0c312a619f6b6eb99e76"]
 # PyMuPDF powers the single native PDFParser (AGPL/commercial dependency).
 parse-pdf = ["pymupdf>=1.28.2,<1.29"]
 
@@ -138,13 +138,14 @@ semantic-worker-common = [
   "sqlite-vec==0.1.9",
   "openai==3.37.0",
   "blake3==1.0.8",
+  "transformers>=5.25.0,<6",
   "python-docx>=1.2.0",
   "openpyxl>=3.1.5",
   "lxml>=6.1.1",
   "beautifulsoup4>=4.15.0",
   "docling==2.149.0; python_version >= '3.10'",
-  "docling-slim @ https://github.com/doncat99/docling/releases/download/ontoscience-docling-21a44bd669e4/docling_slim-2.149.0+ontoscience.1-py3-none-any.whl#sha256=2ec6d709d0bc9c35158e33d6af7a6448c0f9f9ae5253c4916cf87f526119e6ec ; python_version >= '3.10'",
-  "docling-ibm-models @ https://github.com/doncat99/docling-ibm-models/releases/download/ontoscience-models-4.0.4.3/docling_ibm_models-4.0.4+ontoscience.3-py3-none-any.whl#sha256=fad09be297a3c9152ba801931b1d76a201e5a6abd7a8a81220e0402b2a5f8d87 ; python_version >= '3.10'",
+  "docling-slim @ https://github.com/doncat99/docling/releases/download/ontoscience-docling-2.149.0.2/docling_slim-2.149.0+ontoscience.2-py3-none-any.whl#sha256=df686f3a8e0000a9f795d08e4b04164c6788a0370b8d47225496053f4c19bf79 ; python_version >= '3.10'",
+  "docling-ibm-models @ https://github.com/doncat99/docling-ibm-models/releases/download/ontoscience-models-4.0.4.4/docling_ibm_models-4.0.4+ontoscience.4-py3-none-any.whl#sha256=e11b98a2bba97b1a84aaa57664f35fa676333fec7e1c0c312a619f6b6eb99e76 ; python_version >= '3.10'",
   "pymupdf>=1.28.2,<1.29",
   # RapidOCR 3.10 uses the headless OpenCV distribution on every worker target.
   "rapidocr==3.10.0",
@@ -182,7 +183,7 @@ db-all = [
 
 # ---- Embedding / Models ----
 models-huggingface = [
-  "transformers>=4.20.0",
+  "transformers>=5.25.0,<6",
   "torch>=1.13.1"
 ]
 embeddings-local = [
