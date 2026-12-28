@@ -111,7 +111,8 @@ class ExtractionRecords:
             if len(plan['units']) > MAX_WORK_PLAN_UNITS:
                 raise ProcessingError('Native extraction work plan exceeds unit budget')
             allowed = {'id', 'start', 'end', 'contextDigest', 'status', 'attempts', 'depth',
-                       'parentId', 'grounding', 'children'}
+                       'parentId', 'grounding', 'children', 'sequence', 'contextBudget',
+                       'baseContextDigest'}
             clean = []
             seen = set()
             for unit in plan['units']:
@@ -123,9 +124,13 @@ class ExtractionRecords:
                         or unit['start'] < 0 or unit['end'] <= unit['start']
                         or not isinstance(unit['contextDigest'], str)
                         or re.fullmatch('sha256:[0-9a-f]{64}', unit['contextDigest']) is None
-                        or unit['status'] not in {'queued', 'running', 'retrying', 'failed', 'interrupted', 'succeeded'}
+                        or unit['status'] not in {'queued', 'running', 'retrying', 'expanded', 'failed', 'interrupted', 'succeeded'}
                         or type(unit['attempts']) is not int or unit['attempts'] < 0
                         or type(unit['depth']) is not int or unit['depth'] < 0
+                        or ('sequence' in unit and (type(unit['sequence']) is not int or unit['sequence'] < 0))
+                        or ('contextBudget' in unit and (type(unit['contextBudget']) is not int or unit['contextBudget'] <= 0))
+                        or ('baseContextDigest' in unit and (not isinstance(unit['baseContextDigest'], str)
+                            or re.fullmatch('sha256:[0-9a-f]{64}', unit['baseContextDigest']) is None))
                         or (unit.get('parentId') is not None and
                             (not isinstance(unit['parentId'], str) or re.fullmatch('sha256:[0-9a-f]{64}', unit['parentId']) is None))
                         or (unit.get('grounding') is not None and
@@ -159,7 +164,7 @@ class ExtractionRecords:
                 for unit_id, incoming in incoming_units.items():
                     prior = current_units.get(unit_id)
                     if prior is not None:
-                        if any(prior.get(key) != incoming.get(key) for key in ('start', 'end', 'contextDigest', 'depth', 'parentId')):
+                        if any(prior.get(key) != incoming.get(key) for key in ('start', 'end', 'contextDigest', 'depth', 'parentId', 'sequence', 'contextBudget', 'baseContextDigest')):
                             raise ProcessingError('Native extraction work unit identity changed')
                         if prior['status'] == 'succeeded':
                             incoming = {**incoming, 'status': 'succeeded'}
@@ -174,12 +179,16 @@ class ExtractionRecords:
                 if len(clean) > MAX_WORK_PLAN_UNITS:
                     raise ProcessingError('Native extraction work plan exceeds unit budget')
                 canonical = {'units': clean}
-                owner.store.remove(values[0])
             encoded = json.dumps(canonical, sort_keys=True, separators=(',', ':'))
             if len(encoded.encode()) > MAX_PAGE_BYTES:
                 raise ProcessingError('Native extraction work plan exceeds byte budget')
-            owner.store.add(owner._oxigraph.Quad(node, predicate,
-                owner._oxigraph.Literal(encoded), graph))
+            literal = str(owner._oxigraph.Literal(encoded))
+            # Validate the fully merged replacement before touching the prior
+            # durable plan. A rejected growth update must never erase accepted
+            # work or the last recoverable checkpoint.
+            owner.store.update(f'''DELETE {{ GRAPH {graph} {{ {node} {predicate} ?old }} }}
+                INSERT {{ GRAPH {graph} {{ {node} {predicate} {literal} }} }}
+                WHERE {{ OPTIONAL {{ GRAPH {graph} {{ {node} {predicate} ?old }} }} }}''')
             owner.flush()
             return canonical
 

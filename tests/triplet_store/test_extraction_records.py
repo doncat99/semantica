@@ -621,3 +621,24 @@ def test_work_plan_survives_restart_and_rejects_identity_change(tmp_path):
     with pytest.raises(ProcessingError):
         ExtractionRecords.work_plan(store, bound, False, plan)
     store.close()
+
+
+def test_oversized_work_plan_replacement_preserves_last_recoverable_plan(tmp_path):
+    bound = {key: value for key, value in binding().items() if key != 'grounding'}
+    unit = {'id': 'sha256:' + 'a' * 64, 'start': 100, 'end': 124,
+        'contextDigest': 'sha256:' + 'b' * 64, 'status': 'succeeded',
+        'attempts': 1, 'depth': 0}
+    store = OxigraphStore(tmp_path / 'bounded-ledger')
+    ExtractionRecords.work_plan(store, bound, False, {'units': [unit]})
+    oversized = {**unit, 'children': [
+        {'id': 'sha256:' + format(index, '064x'), 'start': 100 + index,
+         'end': 124 + index, 'grounding': 'sha256:' + 'c' * 64,
+         'contextDigest': 'sha256:' + 'd' * 64}
+        for index in range(1, 2049)]}
+    with pytest.raises(ProcessingError, match='byte budget'):
+        ExtractionRecords.work_plan(store, bound, False, {'units': [oversized]})
+    store.close()
+
+    store = OxigraphStore(tmp_path / 'bounded-ledger')
+    assert ExtractionRecords.work_plan(store, bound, False) == {'units': [unit]}
+    store.close()

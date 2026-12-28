@@ -44,6 +44,7 @@ def native_extraction_owner(root, *, request=None, text=None):
         pipeline._native_source_ranges.reset(ranges)
         pipeline._native_source_binding.reset(binding)
         pipeline._native_build.reset(token)
+        store.close()
         backend.close()
 
 

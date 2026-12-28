@@ -354,6 +354,10 @@ def test_adaptively_split_native_windows_restore_without_repeating_paid_calls(tm
             'specification': 'none', 'parser': 'parser'}, False)
         assert plan is not None
         assert any(unit['status'] == 'succeeded' and unit.get('grounding') for unit in plan['units'])
+        parents = {unit.get('parentId') for unit in plan['units'] if unit.get('parentId')}
+        leaves = [unit for unit in plan['units'] if unit['id'] not in parents]
+        assert any(unit['status'] == 'expanded' for unit in plan['units'])
+        assert leaves and all(unit['status'] == 'succeeded' for unit in leaves)
         assert all('private' not in str(unit) for unit in plan['units'])
         second = pipeline._extract_window(*args)
         assert len(provider_calls) == paid_call_count
@@ -362,6 +366,132 @@ def test_adaptively_split_native_windows_restore_without_repeating_paid_calls(tm
         assert len(provider_calls) == paid_call_count
         assert third[2] is True
         assert first[0].contributions == second[0].contributions == third[0].contributions
+
+
+def test_interrupted_adaptive_ledger_resumes_only_unfinished_children(tmp_path, monkeypatch):
+    from tests.artifact_helpers import native_extraction_owner, stub_native_provider
+
+    text = 'First fact. Second fact.'
+    monkeypatch.setattr(pipeline, '_window_grounding_context', lambda *_: [])
+    monkeypatch.setattr(pipeline, '_extraction_context_batches', lambda *_: iter([[]]))
+    provider_calls = []
+
+    def respond(stage, prompt):
+        provider_calls.append((stage, prompt))
+        return {'entities': []} if stage == 'entities' else {'relations': []}
+
+    stub_native_provider(monkeypatch, respond)
+    actual = pipeline._extract_window_context
+    drain = pipeline._BuildDrain()
+
+    def interrupt_after_first_child(source, relay, spec, item, context, formula, *, references_only=False):
+        if len(item[2]) == len(text):
+            raise pipeline.ModelOutputError('response reached output cap', code='MODEL_OUTPUT_TRUNCATED',
+                diagnostic={'finishReason': 'length'})
+        result = actual(source, relay, spec, item, context, formula, references_only=references_only)
+        if not drain.stopped.is_set():
+            drain.stop(pipeline.SemanticArtifactError('test interruption', code='BUILD_DRAINING'))
+        return result
+
+    monkeypatch.setattr(pipeline, '_extract_window_context', interrupt_after_first_child)
+    args = (text, SimpleNamespace(model_id='test', context_window_tokens=1000, max_output_tokens=100),
+            None, [], (0, len(text), text))
+    with native_extraction_owner(tmp_path / 'native-recovery', text=text) as store:
+        token = pipeline._active_build_drain.set(drain)
+        try:
+            with pytest.raises(pipeline.SemanticArtifactError, match='draining'):
+                pipeline._extract_window(*args)
+        finally:
+            pipeline._active_build_drain.reset(token)
+        calls_after_interrupt = len(provider_calls)
+        assert calls_after_interrupt > 0
+
+    # Reopen both durable owners to prove this is process recovery, not reuse
+    # of an in-memory scheduler or accepted-result cache.
+    with native_extraction_owner(tmp_path / 'native-recovery', text=text) as store:
+        resumed = pipeline._extract_window(*args)
+        assert resumed[0].contributions
+        assert len(provider_calls) > calls_after_interrupt
+        assert len(provider_calls) == len(set(provider_calls))
+
+        from semantica.triplet_store.extraction_records import ExtractionRecords
+        plan = ExtractionRecords.work_plan(store, {
+            'project': 'fixture-project', 'source': 'source', 'material': 'material',
+            'representation': 'representation', 'recipe': 'recipe', 'model': 'test',
+            'specification': 'none', 'parser': 'parser'}, False)
+        parents = {unit.get('parentId') for unit in plan['units'] if unit.get('parentId')}
+        leaves = [unit for unit in plan['units'] if unit['id'] not in parents]
+        assert leaves and all(unit['status'] == 'succeeded' for unit in leaves)
+
+
+def test_recovers_parent_completion_when_all_children_succeeded_before_window_commit(tmp_path, monkeypatch):
+    from semantica.triplet_store.extraction_records import ExtractionRecords
+    from tests.artifact_helpers import native_extraction_owner, stub_native_provider
+
+    text = 'First fact. Second fact.'
+    monkeypatch.setattr(pipeline, '_window_grounding_context', lambda *_: [])
+    monkeypatch.setattr(pipeline, '_extraction_context_batches', lambda *_: iter([[]]))
+    provider_calls = []
+
+    def respond(stage, prompt):
+        provider_calls.append((stage, prompt))
+        return {'entities': []} if stage == 'entities' else {'relations': []}
+
+    stub_native_provider(monkeypatch, respond)
+    actual_extract = pipeline._extract_window_context
+
+    def truncate_parent(source, relay, spec, item, context, formula, *, references_only=False):
+        if len(item[2]) == len(text):
+            raise pipeline.ModelOutputError('response reached output cap', code='MODEL_OUTPUT_TRUNCATED',
+                diagnostic={'finishReason': 'length'})
+        return actual_extract(source, relay, spec, item, context, formula, references_only=references_only)
+
+    monkeypatch.setattr(pipeline, '_extract_window_context', truncate_parent)
+    actual_work_plan = ExtractionRecords.work_plan
+    interrupt_after_leaf_commit = True
+
+    def commit_then_interrupt(owner, binding, formula, plan=None):
+        nonlocal interrupt_after_leaf_commit
+        saved = actual_work_plan(owner, binding, formula, plan)
+        if plan is not None and interrupt_after_leaf_commit and saved:
+            roots = [unit for unit in saved['units'] if not unit.get('parentId')]
+            parents = {unit.get('parentId') for unit in saved['units'] if unit.get('parentId')}
+            leaves = [unit for unit in saved['units'] if unit.get('parentId') and unit['id'] not in parents]
+            if roots and roots[0]['status'] != 'succeeded' and leaves and all(
+                    unit['status'] == 'succeeded' and unit.get('grounding') for unit in leaves):
+                interrupt_after_leaf_commit = False
+                raise pipeline.SemanticArtifactError('simulated process stop after leaf commit', code='BUILD_DRAINING')
+        return saved
+
+    monkeypatch.setattr(ExtractionRecords, 'work_plan', commit_then_interrupt)
+    args = (text, SimpleNamespace(model_id='test', context_window_tokens=1000, max_output_tokens=100),
+            None, [], (0, len(text), text))
+
+    with native_extraction_owner(tmp_path / 'native-parent-recovery', text=text) as store:
+        with pytest.raises(pipeline.SemanticArtifactError, match='after leaf commit'):
+            pipeline._extract_window(*args)
+        paid_call_count = len(provider_calls)
+        assert paid_call_count > 0
+        plan = actual_work_plan(store, {
+            'project': 'fixture-project', 'source': 'source', 'material': 'material',
+            'representation': 'representation', 'recipe': 'recipe', 'model': 'test',
+            'specification': 'none', 'parser': 'parser'}, False)
+        parent = next(unit for unit in plan['units'] if not unit.get('parentId'))
+        assert parent['status'] != 'succeeded'
+        assert all(unit['status'] == 'succeeded' for unit in plan['units']
+            if unit.get('parentId') and unit['id'] not in {item.get('parentId') for item in plan['units']})
+
+    with native_extraction_owner(tmp_path / 'native-parent-recovery', text=text) as store:
+        resumed = pipeline._extract_window(*args)
+        assert resumed[0].contributions
+        assert len(provider_calls) == paid_call_count
+        plan = actual_work_plan(store, {
+            'project': 'fixture-project', 'source': 'source', 'material': 'material',
+            'representation': 'representation', 'recipe': 'recipe', 'model': 'test',
+            'specification': 'none', 'parser': 'parser'}, False)
+        parent = next(unit for unit in plan['units'] if not unit.get('parentId'))
+        assert parent['status'] == 'succeeded'
+        assert len(parent['children']) == 2
 
 
 def test_indivisible_input_budget_failure_stays_typed(monkeypatch):

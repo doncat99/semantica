@@ -834,7 +834,9 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
 
     def save_plan():
         if native is not None and native_plan is not None:
-            ExtractionRecords.work_plan(native[1], plan_binding, formula_semantics, native_plan)
+            saved = ExtractionRecords.work_plan(native[1], plan_binding, formula_semantics, native_plan)
+            if work_event is not None:
+                work_event("ledger", item, ledger=saved["units"])
 
     if native_plan is not None:
         parent = next((unit for unit in native_plan["units"] if unit["id"] == parent_id), None)
@@ -853,7 +855,8 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
 
     accepted_units = []
 
-    def mark_plan_unit(active_item, status, *, batch=None, increment_attempt=False, grounding=None):
+    def mark_plan_unit(active_item, status, *, batch=None, increment_attempt=False, grounding=None,
+                       context_budget=None):
         if native_plan is None:
             return
         active_start, active_end = active_item[:2]
@@ -866,11 +869,18 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
                        "contextDigest": context_digest}))
         unit = next((item for item in native_plan["units"] if item["id"] == unit_id), None)
         if unit is None:
+            window_id = stable_digest({"stage": "extracting", **plan_binding,
+                "start": active_start, "end": active_end,
+                "contextDigest": stable_digest({"start": active_start, "end": active_end})})
+            siblings = [item for item in native_plan["units"]
+                if item.get("parentId") == parent_id]
             unit = {"id": unit_id, "start": active_start, "end": active_end,
                 "contextDigest": context_digest, "status": status, "attempts": 0,
                 "depth": next((item["depth"] for item in native_plan["units"]
-                    if item["id"] == parent_id), 0),
-                **({"parentId": parent_id} if batch is not None and unit_id != parent_id else {}),
+                    if item["id"] == window_id), 0),
+                "sequence": len(siblings),
+                **({"parentId": window_id} if unit_id != window_id else {}),
+                **({"contextBudget": context_budget} if context_budget is not None else {}),
                 **({"grounding": grounding} if grounding is not None else {})}
             native_plan["units"].append(unit)
         else:
@@ -881,45 +891,184 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
             unit["attempts"] += 1
         save_plan()
 
-    def register_children(active_item, children):
+    def register_children(active_item, children, *, batch=None):
         if native_plan is None:
             return
-        current_unit = next((unit for unit in native_plan["units"]
-            if unit["id"] == stable_digest({"stage": "extracting", **plan_binding,
+        window_id = stable_digest({"stage": "extracting", **plan_binding,
                 "start": active_item[0], "end": active_item[1],
-                "contextDigest": stable_digest({"start": active_item[0], "end": active_item[1]})})), None)
+                "contextDigest": stable_digest({"start": active_item[0], "end": active_item[1]})})
+        active_id = (_extraction_work_unit_id(plan_binding, active_item[0], active_item[1], stable_digest(batch))
+            if batch is not None else window_id)
+        current_unit = next((unit for unit in native_plan["units"] if unit["id"] == active_id), None)
         depth = (current_unit or {}).get("depth", 0) + 1
-        for child_start, child_end, _ in children:
+        if current_unit is not None:
+            current_unit["status"] = "expanded"
+        parent_unit = current_unit
+        for sequence, (child_start, child_end, _) in enumerate(children):
             child_digest = stable_digest({"start": child_start, "end": child_end})
             child_id = stable_digest({"stage": "extracting", **plan_binding,
                 "start": child_start, "end": child_end, "contextDigest": child_digest})
             if not any(unit["id"] == child_id for unit in native_plan["units"]):
                 native_plan["units"].append({"id": child_id, "start": child_start,
                     "end": child_end, "contextDigest": child_digest, "status": "queued",
-                    "attempts": 0, "depth": depth, "parentId": parent_id})
+                    "attempts": 0, "depth": depth, "parentId": active_id,
+                    "sequence": sequence,
+                    **({"baseContextDigest": stable_digest(batch)} if batch is not None else {}),
+                    **({"contextBudget": parent_unit["contextBudget"]}
+                        if batch is not None and parent_unit and parent_unit.get("contextBudget") else {})})
         save_plan()
 
-    def batch_work(active_item, active_context=None):
+    def register_batch_children(active_item, batch, children, *, context_budget=None):
+        if native_plan is None:
+            return
+        parent_id_for_batch = _extraction_work_unit_id(plan_binding, active_item[0],
+            active_item[1], stable_digest(batch))
+        parent = next((unit for unit in native_plan["units"]
+            if unit["id"] == parent_id_for_batch), None)
+        if parent is None:
+            parent = {"id": parent_id_for_batch, "start": active_item[0],
+                "end": active_item[1], "contextDigest": stable_digest(batch),
+                "status": "expanded", "attempts": 0, "depth": 0,
+                "parentId": stable_digest({"stage": "extracting", **plan_binding,
+                    "start": active_item[0], "end": active_item[1],
+                    "contextDigest": stable_digest({"start": active_item[0], "end": active_item[1]})})}
+            native_plan["units"].append(parent)
+        parent["status"] = "expanded"
+        depth = parent["depth"] + 1
+        for sequence, child_batch in enumerate(children):
+            digest = stable_digest(child_batch)
+            child_id = _extraction_work_unit_id(plan_binding, active_item[0], active_item[1], digest)
+            if not any(unit["id"] == child_id for unit in native_plan["units"]):
+                native_plan["units"].append({"id": child_id, "start": active_item[0],
+                    "end": active_item[1], "contextDigest": digest, "status": "queued",
+                    "attempts": 0, "depth": depth, "parentId": parent_id_for_batch,
+                    "sequence": sequence,
+                    **({"contextBudget": context_budget} if context_budget is not None else {})})
+        save_plan()
+
+    def batch_work(active_item, active_context=None, *, context_budget=None):
         selected_context = active_context if active_context is not None else _window_grounding_context(
             locations, active_item[0], active_item[1])
         try:
             yield from ((active_item, batch) for batch in _extraction_context_batches(
-                active_item[2], selected_context, _effective_extraction_context_budget(
-                    model_relay, extraction_spec, formula_semantics)))
+                active_item[2], selected_context, context_budget if context_budget is not None
+                else _effective_extraction_context_budget(model_relay, extraction_spec, formula_semantics)))
         except SemanticArtifactError as error:
             yield active_item, error
 
-    resume_items = []
+    resume_work = []
+    leaves = []
     if native_plan is not None:
         parent = next((unit for unit in native_plan["units"] if unit["id"] == parent_id), None)
-        if parent and parent.get("status") in {"retrying", "failed", "interrupted"}:
-            for unit in native_plan["units"]:
-                if (unit.get("parentId") == parent_id and unit.get("grounding") is None
-                        and unit.get("contextDigest") == stable_digest({
-                            "start": unit["start"], "end": unit["end"]})
-                        and unit.get("status") != "failed"):
-                    resume_items.append((unit["start"], unit["end"], text[unit["start"]:unit["end"]]))
-    pending = [iter(chain.from_iterable(batch_work(item) for item in resume_items))] if resume_items else [iter(batch_work(item, context))]
+        if parent:
+            descendants = {parent_id}
+            changed = True
+            while changed:
+                changed = False
+                for unit in native_plan["units"]:
+                    if unit.get("parentId") in descendants and unit["id"] not in descendants:
+                        descendants.add(unit["id"])
+                        changed = True
+            child_parent_ids = {unit.get("parentId") for unit in native_plan["units"]
+                if unit.get("parentId") in descendants}
+            leaf_units = [unit for unit in native_plan["units"]
+                if unit["id"] in descendants and unit["id"] != parent_id
+                and unit["id"] not in child_parent_ids]
+            leaves = [unit for unit in leaf_units if unit.get("status") != "succeeded"]
+            by_id = {unit["id"]: unit for unit in native_plan["units"]}
+            context_cache = {}
+
+            def order_path(unit):
+                path = []
+                current = unit
+                while current is not None:
+                    path.append((current.get("sequence", 0), current["start"], current["end"]))
+                    current = by_id.get(current.get("parentId"))
+                return tuple(reversed(path))
+
+            def resolve_batch(unit):
+                cached = context_cache.get(unit["id"])
+                if cached is not None:
+                    return cached
+                range_item = (unit["start"], unit["end"], text[unit["start"]:unit["end"]])
+                range_digest = stable_digest({"start": unit["start"], "end": unit["end"]})
+                if unit["contextDigest"] == range_digest:
+                    if unit.get("baseContextDigest"):
+                        base = resolve_batch(by_id[unit["parentId"]])
+                        if stable_digest(base) != unit["baseContextDigest"]:
+                            raise SemanticArtifactError('durable extraction child context changed',
+                                code='EXTRACTION_WORK_PLAN_UNRESOLVABLE', retryable=False)
+                        context_cache[unit["id"]] = base
+                        return base
+                    raise SemanticArtifactError('source range is not an evidence batch',
+                        code='EXTRACTION_WORK_PLAN_UNRESOLVABLE', retryable=False)
+                parent_unit = by_id.get(unit.get("parentId"))
+                if parent_unit is None:
+                    candidates = list(batch_work(range_item))
+                else:
+                    parent_digest = stable_digest({"start": parent_unit["start"], "end": parent_unit["end"]})
+                    if parent_unit["contextDigest"] == parent_digest and not parent_unit.get("baseContextDigest"):
+                        parent_range = (parent_unit["start"], parent_unit["end"],
+                            text[parent_unit["start"]:parent_unit["end"]])
+                        candidates = list(batch_work(parent_range,
+                            context_budget=unit.get("contextBudget")))
+                    else:
+                        parent_batch = resolve_batch(parent_unit)
+                        candidates = list(batch_work(range_item, parent_batch,
+                            context_budget=unit.get("contextBudget")))
+                matches = [(candidate_item, candidate_batch) for candidate_item, candidate_batch in candidates
+                    if not isinstance(candidate_batch, SemanticArtifactError)
+                    and stable_digest(candidate_batch) == unit["contextDigest"]]
+                if len(matches) != 1:
+                    raise SemanticArtifactError('durable extraction evidence batch no longer resolves',
+                        code='EXTRACTION_WORK_PLAN_UNRESOLVABLE', retryable=False)
+                context_cache[unit["id"]] = matches[0][1]
+                return matches[0][1]
+
+            for unit in sorted(leaves, key=lambda value: (order_path(value), value["id"])):
+                range_item = (unit["start"], unit["end"], text[unit["start"]:unit["end"]])
+                range_digest = stable_digest({"start": unit["start"], "end": unit["end"]})
+                if unit.get("baseContextDigest"):
+                    resume_work.append((range_item, resolve_batch(by_id[unit["parentId"]])))
+                elif unit["contextDigest"] == range_digest:
+                    resume_work.extend(batch_work(range_item))
+                else:
+                    resume_work.append((range_item, resolve_batch(unit)))
+            if leaf_units and all(unit.get("status") == "succeeded" and unit.get("grounding")
+                                  for unit in leaf_units):
+                ordered = sorted(leaf_units, key=lambda value: (order_path(value), value["id"]))
+                batches_by_range = {}
+                for unit in ordered:
+                    batches_by_range.setdefault((unit["start"], unit["end"]), []).append(unit["grounding"])
+                restored_bindings = []
+                for (child_start, child_end), groundings in batches_by_range.items():
+                    child_binding = {**plan_binding, "window_start": child_start, "window_end": child_end}
+                    restored_bindings.extend(ExtractionRecords.window_completion(
+                        native[1], child_binding, formula_semantics, groundings))
+                parent["status"] = "succeeded"
+                parent["children"] = [{"id": unit["id"], "start": unit["start"],
+                    "end": unit["end"], "grounding": unit["grounding"],
+                    "contextDigest": unit["contextDigest"]} for unit in ordered]
+                save_plan()
+                return _AcceptedExtractionWindow(tuple((binding, None) for binding in restored_bindings),
+                    extraction_spec, _native_source_ranges.get()), [], True
+    if resume_work:
+        pending = [iter(resume_work)]
+    elif native_plan is not None and leaves:
+        raise SemanticArtifactError('unfinished extraction work cannot be rebuilt from its durable ledger',
+            code='EXTRACTION_WORK_PLAN_UNRESOLVABLE', retryable=False)
+    else:
+        # Resolve the initial structural batches before the first paid call.
+        # Their identities become the durable execution plan and therefore the
+        # denominator shown to the host; adaptive descendants are added only
+        # when a response actually requires them.
+        initial_work = list(batch_work(item, context))
+        for planned_item, planned_batch in initial_work:
+            if not isinstance(planned_batch, SemanticArtifactError):
+                mark_plan_unit(planned_item, "queued", batch=planned_batch,
+                    context_budget=_effective_extraction_context_budget(
+                        model_relay, extraction_spec, formula_semantics))
+        pending = [iter(initial_work)]
 
     def next_work():
         while pending:
@@ -998,8 +1147,12 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
                     first = second = None
                     refined = iter(())
                 if second is not None:
+                    remaining = list(refined)
+                    children = [first[1], second[1], *remaining]
+                    register_batch_children(active_item, batch, children,
+                        context_budget=size - max(1, estimated - budget))
                     pending.append(iter(chain(((active_item, first), (active_item, second)),
-                                              ((active_item, child) for child in refined))))
+                                              ((active_item, child) for child in remaining))))
                     continue
             # The fixed text or an indivisible evidence record can still exceed
             # input capacity. For output truncation/incomplete responses, first
@@ -1021,6 +1174,7 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
                 ]
                 if len(refined) > 1 and any(size < current_bytes for size in refined_sizes):
                     mark_plan_unit(active_item, "retrying", batch=batch, increment_attempt=True)
+                    register_batch_children(active_item, batch, refined, context_budget=refined_budget)
                     pending.append(iter((active_item, child) for child in refined))
                     continue
             # The fixed text or an indivisible evidence group can still exceed
@@ -1036,7 +1190,7 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
             if work_event is not None:
                 work_event("expanded", active_item, children, batch=batch)
             mark_plan_unit(active_item, "retrying", batch=batch, increment_attempt=True)
-            register_children(active_item, children)
+            register_children(active_item, children, batch=batch)
             pending.append(iter(((children[0], batch), (children[1], batch))))
             continue
         if _native_build.get() is not None:
@@ -1414,6 +1568,9 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
         completed_unit_ids = set()
         active_unit_ids = set()
         unit_states = {}
+        unit_sources = {}
+        source_ledger_unit_ids = {}
+        root_unit_ids_by_source = {}
         warning_count = skipped = 0
         retry_count = 0
         last_retry = None
@@ -1428,14 +1585,102 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
                 "source": source.source_id, "material": source.material_revision,
                 "recipe": recipe, "start": start, "end": end})
 
-        unit_states.update({work_unit_id(source_index, item): "queued"
-            for source_index, _, item in jobs})
+        native = _native_build.get()
+        if stage == "extracting" and native is not None:
+            from .triplet_store.extraction_records import ExtractionRecords
+            model_id = request.relays["model"].model_id
+            for source_index, items in enumerate(active_windows):
+                source = parsed_sources[source_index][0]
+                formula = source.source_id in getattr(request.recipe, "formula_semantics_source_ids", ())
+                plan_binding = {**bindings[source_index], "model": model_id}
+                plan = ExtractionRecords.work_plan(native[1], plan_binding, formula) or {"units": []}
+                known = {unit["id"] for unit in plan["units"]}
+                for start, end in items.ranges:
+                    context_digest = stable_digest({"start": start, "end": end})
+                    identity = stable_digest({"stage": "extracting", **plan_binding,
+                        "start": start, "end": end, "contextDigest": context_digest})
+                    if identity not in known:
+                        plan["units"].append({"id": identity, "start": start, "end": end,
+                            "contextDigest": context_digest, "status": "queued",
+                            "attempts": 0, "depth": 0})
+                        known.add(identity)
+                # A process-local running/retrying status cannot prove an active
+                # request after recovery. Requeue those exact units; successful
+                # receipts and successful ledger entries remain reusable.
+                changed = False
+                for unit in plan["units"]:
+                    if unit["status"] in {"running", "retrying", "interrupted", "failed"}:
+                        unit["status"] = "queued"
+                        changed = True
+                if changed or plan["units"]:
+                    plan = ExtractionRecords.work_plan(native[1], plan_binding, formula, plan)
+                source_ledger_unit_ids[source_index] = set()
+                root_unit_ids_by_source[source_index] = set()
+                for unit in plan["units"]:
+                    unit_states[unit["id"]] = unit["status"]
+                    unit_sources[unit["id"]] = source.source_id
+                    source_ledger_unit_ids[source_index].add(unit["id"])
+                    if not unit.get("parentId"):
+                        root_unit_ids_by_source[source_index].add(unit["id"])
+        else:
+            for source_index, _, item in jobs:
+                unit_id = work_unit_id(source_index, item)
+                unit_states[unit_id] = "queued"
+                unit_sources[unit_id] = parsed_sources[source_index][0].source_id
+                root_unit_ids_by_source.setdefault(source_index, set()).add(unit_id)
+
+        durable_units = {}
+        if stage == "extracting" and native is not None:
+            for source_index, unit_ids in source_ledger_unit_ids.items():
+                source = parsed_sources[source_index][0]
+                formula = source.source_id in getattr(request.recipe, "formula_semantics_source_ids", ())
+                durable_units[source.source_id] = ExtractionRecords.work_plan(native[1],
+                    {**bindings[source_index], "model": request.relays["model"].model_id}, formula)["units"]
+
+        def progress_snapshot(source_id=None):
+            units = [unit for current_source, source_units in durable_units.items()
+                if source_id is None or current_source == source_id for unit in source_units]
+            known = {unit["id"] for unit in units}
+            if not units:
+                units = [{"id": unit_id, "status": status}
+                    for unit_id, status in unit_states.items()
+                    if source_id is None or unit_sources.get(unit_id) == source_id]
+                known = {unit["id"] for unit in units}
+            children = {}
+            for unit in units:
+                parent_id = unit.get("parentId")
+                if parent_id in known:
+                    children.setdefault(parent_id, []).append(unit["id"])
+            roots = [unit["id"] for unit in units if unit.get("parentId") not in known]
+            leaves = {}
+            weighted_completed = 0.0
+            root_count = len(roots)
+
+            def visit(unit_id, weight):
+                nonlocal weighted_completed
+                descendants = children.get(unit_id, ())
+                if descendants:
+                    child_weight = weight / len(descendants)
+                    for child_id in descendants:
+                        visit(child_id, child_weight)
+                    return
+                status = unit_states.get(unit_id, "queued")
+                leaves[unit_id] = status
+                if status == "succeeded":
+                    weighted_completed += weight
+
+            for unit_id in roots:
+                visit(unit_id, 1.0)
+            return {"leaves": leaves, "completed": sum(status == "succeeded" for status in leaves.values()),
+                "total": len(leaves), "active": sum(status in {"running", "retrying"} for status in leaves.values()),
+                "percent": round(weighted_completed / root_count * 100) if root_count else 0}
 
         sources = [{"sourceId": source.source_id, "stage": stage,
                     "completedChunks": 0, "restoredChunks": 0, "failedChunks": 0,
                     "totalChunks": len(active_windows[index]), "inFlightChunks": 0,
                     "interruptedChunks": 0, "inFlightRequests": 0, "waitingRequests": 0,
                     "completedRequests": 0, "completedBatches": 0, "retryCount": 0,
+                    "completedWorkUnits": 0, "totalWorkUnits": 0, "activeWorkUnits": 0,
                     "state": "queued" if active_windows[index] else "completed"}
                    for index, (source, _, _) in enumerate(parsed_sources)]
 
@@ -1456,10 +1701,18 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
                     warnings = pending_warnings[:]
                     pending_warnings.clear()
                     warning_ready.notify_all()
-                    visible_states = [status for status in unit_states.values() if status != "expanded"]
-                    ledger_total = max(1, len(visible_states))
-                    ledger_completed = sum(status == "succeeded" for status in visible_states)
-                    event = {"stage": stage, "percent": base + round(ledger_completed / ledger_total * span),
+                    overall = progress_snapshot()
+                    visible = overall["leaves"]
+                    ledger_total = max(1, overall["total"])
+                    ledger_completed = overall["completed"]
+                    for row in sources:
+                        source_snapshot = progress_snapshot(row["sourceId"])
+                        row["completedWorkUnits"] = source_snapshot["completed"]
+                        row["totalWorkUnits"] = source_snapshot["total"]
+                        row["activeWorkUnits"] = source_snapshot["active"]
+                        row["workUnitPercent"] = source_snapshot["percent"]
+                        row["workUnitPercent"] = source_snapshot["percent"]
+                    event = {"stage": stage, "percent": base + round(overall["percent"] / 100 * span),
                           "detail": f"{stage.capitalize()} {ledger_completed} / {ledger_total} work units",
                           "metadata": {"completedChunks": completed, "restoredChunks": restored,
                                        "retryCount": retry_count,
@@ -1477,10 +1730,10 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
                                        "totalWorkUnits": ledger_total,
                                        "completedWorkUnits": ledger_completed,
                                        "activeWorkUnits": len(active_unit_ids),
-                                       "completedWorkUnitIds": sorted(unit_id for unit_id, status in unit_states.items() if status == "succeeded"),
-                                       "plannedWorkUnitIds": sorted(unit_states),
-                                       "workUnitLedger": [{"id": unit_id, "status": unit_states[unit_id]}
-                                           for unit_id in sorted(unit_states)],
+                                       "completedWorkUnitIds": sorted(unit_id for unit_id, status in visible.items() if status == "succeeded"),
+                                       "plannedWorkUnitIds": sorted(visible),
+                                       "workUnitLedger": [{"id": unit_id, "status": visible[unit_id]}
+                                           for unit_id in sorted(visible)],
                                        "sourceProgress": [dict(row,
                                            executionState='completed' if row['state'] == 'completed' else
                                                'failed' if row['state'] == 'failed' else 'interrupted' if settled and phase_failure else
@@ -1508,7 +1761,30 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
                         pass
                     wake.set()
             activity_token = _active_build_activity.set(activity)
-            def work_event(status, value, children=None, *, batch=None):
+            def work_event(status, value, children=None, *, batch=None, ledger=None):
+                if status == "ledger" and isinstance(ledger, list):
+                    with lock:
+                        previous_ids = source_ledger_unit_ids.setdefault(source_index, set())
+                        for previous_id in previous_ids:
+                            unit_states.pop(previous_id, None)
+                            unit_sources.pop(previous_id, None)
+                        source_id = source.source_id
+                        source_ledger_unit_ids[source_index] = set()
+                        root_unit_ids_by_source[source_index] = set()
+                        durable_units[source_id] = [dict(unit) for unit in ledger]
+                        for unit in ledger:
+                            unit_id = unit["id"]
+                            unit_states[unit_id] = unit["status"]
+                            unit_sources[unit_id] = source_id
+                            source_ledger_unit_ids[source_index].add(unit_id)
+                            if not unit.get("parentId"):
+                                root_unit_ids_by_source[source_index].add(unit_id)
+                        wake.set()
+                    return
+                if stage == "extracting" and native is not None:
+                    # The durable native plan is the only progress owner for
+                    # adaptive extraction. Never merge a second ephemeral tree.
+                    return
                 start, end = value[:2]
                 context_digest = stable_digest(batch) if batch is not None else stable_digest({
                     "start": start, "end": end})
@@ -1519,10 +1795,13 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
                     if batch is not None:
                         unit_states[work_unit_id(source_index, (start, end))] = "expanded"
                     unit_states[identity] = status
+                    unit_sources[identity] = source.source_id
                     if children:
                         for child in children:
                             child_start, child_end = child[:2]
-                            unit_states[work_unit_id(source_index, (child_start, child_end))] = "queued"
+                            child_id = work_unit_id(source_index, (child_start, child_end))
+                            unit_states[child_id] = "queued"
+                            unit_sources[child_id] = source.source_id
                     wake.set()
             work_event_token = _active_work_unit_event.set(work_event)
             with lock:
