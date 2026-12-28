@@ -110,6 +110,7 @@ class _BuildDrain:
 _ADAPTIVE_EXTRACTION_FAILURE_CODES = frozenset({
     "MODEL_CONTEXT_BUDGET_EXCEEDED",
     "MODEL_OUTPUT_TRUNCATED",
+    "MODEL_OUTPUT_INCOMPLETE",
 })
 
 
@@ -300,15 +301,10 @@ def _effective_extraction_context_budget(relay, extraction_spec=None, formula_se
     repeatedly starting at the directory's potentially overstated capacity.
     """
     configured = _input_token_budget(relay)
-    # Large structured responses need room for the JSON payload itself.  With
-    # the default 4k response reservation, using the whole remaining context
-    # for source text makes the first request predictably truncate and forces
-    # expensive recursive bisection.  Keep production sized response budgets
-    # bounded by their reservation up front; tiny synthetic budgets retain the
-    # existing exact test behavior and are already covered by the splitter.
-    output_reservation = getattr(relay, 'max_output_tokens', None)
-    if type(output_reservation) is int and output_reservation >= 2048:
-        configured = min(configured, output_reservation)
+    # The model's output reservation is already removed by _input_token_budget.
+    # Do not use it as a second input ceiling: a 16k context with a 4k output
+    # reservation has 12k input capacity, not 4k.  Output truncation is learned
+    # from actual responses and handled by the bounded splitter below.
     state = _adaptive_budget_state(relay, extraction_spec, formula_semantics)
     if not isinstance(state, dict):
         return configured
@@ -633,27 +629,52 @@ def _extraction_context_batches(window, context, max_bytes):
             diagnostic={"contextBytes": value, "limitBytes": max_bytes,
                         "upstreamRequestSent": False})
 
+    def unit_fragments(unit):
+        """Stream a structural unit, splitting only between complete records.
+
+        Most units (including ordinary table rows) stay intact. Once a unit
+        crosses the budget, the admitted prefix is emitted and the remaining
+        cells/records are packed greedily one at a time. This keeps memory
+        bounded and avoids hydrating an oversized unit's complete tail.
+        """
+        current, current_size = [], fixed_size
+        splitting = False
+        seen = set()
+        for value in unit:
+            key, address = (value['sourceLocationOrdinal'], value) if native else value
+            if key in seen:
+                continue
+            seen.add(key)
+            record = hydrate(address)
+            record_size = _context_size(record)
+            candidate_size = current_size + record_size + (2 if current else 0)
+            if not splitting and candidate_size <= max_bytes:
+                current.append((key, record, record_size))
+                current_size = candidate_size
+                continue
+            if not splitting:
+                if not current and candidate_size > max_bytes:
+                    raise failure(candidate_size)
+                if current:
+                    yield current
+                current, current_size = [], fixed_size
+                splitting = True
+            candidate_size = current_size + record_size + (2 if current else 0)
+            if candidate_size > max_bytes:
+                if not current:
+                    raise failure(candidate_size)
+                yield current
+                current, current_size = [(key, record, record_size)], fixed_size + record_size
+            else:
+                current.append((key, record, record_size))
+                current_size = candidate_size
+        if current:
+            yield current
+
     native = isinstance(context, _GroundingContext)
-    addresses = context.addresses if native else lambda: iter(context)
     hydrate = context.locations.hydrate if native else lambda record: record
-    current = []
-    current_size = fixed_size
-    for address in addresses():
-        record = hydrate(address)
-        record_size = _context_size(record)
-        candidate_size = current_size + record_size + (2 if current else 0)
-        if candidate_size > max_bytes:
-            break
-        current.append(record)
-        current_size = candidate_size
-    else:
-        if current_size > max_bytes:
-            raise failure(current_size)
-        yield current
-        return
-    # Release the bounded prefix; the existing native index supplies one
-    # complete row/header/note unit at a time, in original producer order.
-    del current, record
+    if fixed_size > max_bytes:
+        raise failure(fixed_size)
 
     def units():
         if native:
@@ -685,25 +706,22 @@ def _extraction_context_batches(window, context, max_bytes):
                 yield ((index, item) for index, item in enumerate(context) if item['ref'] in refs)
 
     current = {}
+    saw_unit = False
     for unit in units():
-        group = {}
-        for value in unit:
-            key, address = (value['sourceLocationOrdinal'], value) if native else value
-            if key in current:
-                group[key] = current[key]
+        saw_unit = True
+        for fragment in unit_fragments(unit):
+            group = {key: (record, record_size) for key, record, record_size in fragment}
+            candidate = current | group
+            if size(candidate.values()) > max_bytes:
+                if current:
+                    yield [current[key][0] for key in sorted(current)]
+                current = group
             else:
-                record = hydrate(address)
-                group[key] = (record, _context_size(record))
-            if size(group.values()) > max_bytes:
-                raise failure(size(group.values()))
-        candidate = current | group
-        if size(candidate.values()) > max_bytes:
-            yield [current[key][0] for key in sorted(current)]
-            current = group
-        else:
-            current = candidate
+                current = candidate
     if current:
         yield [current[key][0] for key in sorted(current)]
+    elif not saw_unit:
+        yield []
 
 
 @dataclass(frozen=True)
@@ -822,7 +840,8 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
                 references_only=_native_build.get() is not None)
         except (SemanticArtifactError, ProcessingError) as exc:
             error = _typed_extraction_error(exc) if isinstance(exc, ProcessingError) else exc
-            if error.code not in {"MODEL_CONTEXT_BUDGET_EXCEEDED", "MODEL_OUTPUT_TRUNCATED"}:
+            if error.code not in {"MODEL_CONTEXT_BUDGET_EXCEEDED", "MODEL_OUTPUT_TRUNCATED",
+                                  "MODEL_OUTPUT_INCOMPLETE"}:
                 raise
             _record_adaptive_budget_feedback(model_relay,
                 _context_size({"text": active_item[2], "structure": batch}), accepted=False,
@@ -852,6 +871,27 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
                 if second is not None:
                     pending.append(iter(chain(((active_item, first), (active_item, second)),
                                               ((active_item, child) for child in refined))))
+                    continue
+            # The fixed text or an indivisible evidence record can still exceed
+            # input capacity. For output truncation/incomplete responses, first
+            # split the evidence batch at record boundaries; only then split
+            # the source extent. This keeps structural evidence intact and
+            # avoids repeating a large table payload on every text child.
+            if error.code in {"MODEL_OUTPUT_TRUNCATED", "MODEL_OUTPUT_INCOMPLETE"}:
+                current_bytes = _context_size({"text": active_item[2], "structure": batch})
+                refined_budget = max(1, current_bytes // 2)
+                try:
+                    refined = list(_extraction_context_batches(active_item[2], batch, refined_budget))
+                except SemanticArtifactError as refine_error:
+                    if refine_error.code != "EXTRACTION_CONTEXT_BUDGET_EXCEEDED":
+                        raise
+                    refined = []
+                refined_sizes = [
+                    _context_size({"text": active_item[2], "structure": child})
+                    for child in refined
+                ]
+                if len(refined) > 1 and any(size < current_bytes for size in refined_sizes):
+                    pending.append(iter((active_item, child) for child in refined))
                     continue
             # The fixed text or an indivisible evidence group can still exceed
             # input capacity. A length-truncated response likewise needs less

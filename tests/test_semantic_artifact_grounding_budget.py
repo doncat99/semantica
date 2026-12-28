@@ -302,6 +302,26 @@ def test_output_truncation_splits_only_the_failing_batch_and_preserves_prior_acc
     assert [(start, end) for start, end, _ in retry_parts] == [(0, 2), (2, 5), (5, 7), (7, 10)]
 
 
+def test_output_incomplete_uses_the_same_bounded_window_split(monkeypatch):
+    calls = []
+    monkeypatch.setattr(pipeline, '_window_grounding_context', lambda *_: [])
+    monkeypatch.setattr(pipeline, '_extraction_context_batches', lambda *_: iter([[]]))
+
+    def extract(text, relay, spec, item, context, formula, *, references_only=False):
+        calls.append(item)
+        if len(item[2]) > 4:
+            raise pipeline.ModelOutputError('response ended before JSON was complete',
+                code='MODEL_OUTPUT_INCOMPLETE')
+        return {'entities': [], 'relations': []}, [], False
+
+    monkeypatch.setattr(pipeline, '_extract_window_context', extract)
+    pipeline._extract_window('abcdefghij', SimpleNamespace(model_id='test', context_window_tokens=100,
+        max_output_tokens=50), None, [], (0, 10, 'abcdefghij'))
+    accepted = [item for item in calls if len(item[2]) <= 4]
+    assert ''.join(item[2] for item in accepted) == 'abcdefghij'
+    assert [(start, end) for start, end, _ in accepted] == [(0, 2), (2, 5), (5, 7), (7, 10)]
+
+
 def test_adaptively_split_native_windows_restore_without_repeating_paid_calls(tmp_path, monkeypatch):
     from tests.artifact_helpers import native_extraction_owner, stub_native_provider
 
@@ -357,6 +377,21 @@ def test_generation_length_finish_reason_has_a_distinct_truncation_error():
         pipeline._generation_content(response, 'structured_extraction')
     assert failure.value.code == 'MODEL_OUTPUT_TRUNCATED'
     assert failure.value.diagnostic == {'finishReason': 'length'}
+
+
+def test_incomplete_generation_is_a_recoverable_extraction_failure():
+    response = {'choices': [{'finish_reason': None, 'message': {'content': '{"entities":'}}]}
+    with pytest.raises(pipeline.ModelOutputError) as failure:
+        pipeline._generation_content(response, 'structured_extraction')
+    assert failure.value.code == 'MODEL_OUTPUT_INCOMPLETE'
+    assert pipeline._is_adaptive_extraction_failure(failure.value)
+
+
+def test_input_budget_keeps_context_capacity_separate_from_output_reservation():
+    relay = SimpleNamespace(context_window_tokens=16_384, max_output_tokens=4_096,
+                            model_id='model', base_url='http://relay', binding_id='binding')
+    assert pipeline._input_token_budget(relay) == 12_288
+    assert pipeline._effective_extraction_context_budget(relay) == 12_288
 
 
 def test_learned_extraction_budget_persists_and_is_scoped_to_relay_binding(tmp_path):
@@ -459,7 +494,7 @@ def test_oversized_address_plan_streams_without_retaining_all_metadata():
     assert all(pipeline._context_size({'text': 'report', 'structure': batch}) <= 6000 for batch in batches)
 
 
-def test_oversized_indivisible_row_stops_hydration_before_its_tail():
+def test_oversized_row_splits_at_cell_boundaries_and_stops_hydrating_tail_for_first_batch():
     records = [cell(0, col) for col in range(100)]
     class Locations(NativeUnitFixture):
         reads = 0
@@ -469,7 +504,11 @@ def test_oversized_indivisible_row_stops_hydration_before_its_tail():
             self.reads += 1
             return records[int(address['cell'].split(':c')[1])]
     locations = Locations()
-    with pytest.raises(pipeline.SemanticArtifactError):
-        next(pipeline._extraction_context_batches('report',
-            pipeline._window_grounding_context(locations, 0, 10), 2000))
+    batches = iter(pipeline._extraction_context_batches('report',
+        pipeline._window_grounding_context(locations, 0, 10), 2000))
+    first = next(batches)
+    assert pipeline._context_size({'text': 'report', 'structure': first}) <= 2000
     assert locations.reads < len(records)
+    rest = list(batches)
+    refs = {item['ref'] for batch in [first, *rest] for item in batch}
+    assert refs == {item['ref'] for item in records}
