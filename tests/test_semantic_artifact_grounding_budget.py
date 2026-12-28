@@ -238,6 +238,29 @@ def test_fixed_context_planning_budget_adaptively_splits_before_model_call(monke
     assert [(start, end) for start, end, _ in calls] == [(20, 22), (22, 25), (25, 27), (27, 30)]
 
 
+def test_fixed_context_model_budget_failure_adaptively_splits_before_model_call(monkeypatch):
+    calls = []
+    monkeypatch.setattr(pipeline, '_window_grounding_context', lambda *_: [])
+
+    def batches(window, context, budget):
+        if len(window) > 4:
+            raise pipeline.SemanticArtifactError('fixed request context over budget',
+                code='MODEL_CONTEXT_BUDGET_EXCEEDED', retryable=False,
+                diagnostic={'upstreamRequestSent': False})
+        yield []
+
+    monkeypatch.setattr(pipeline, '_extraction_context_batches', batches)
+    def extract(text, relay, spec, item, context, formula, *, references_only=False):
+        calls.append((item[0], item[1], item[2]))
+        return {'entities': [], 'relations': []}, [], False
+    monkeypatch.setattr(pipeline, '_extract_window_context', extract)
+    pipeline._extract_window('abcdefghij', SimpleNamespace(model_id='test', context_window_tokens=100,
+        max_output_tokens=50), None, [], (20, 30, 'abcdefghij'))
+
+    assert ''.join(item[2] for item in calls) == 'abcdefghij'
+    assert all(len(item[2]) <= 4 for item in calls)
+
+
 def test_output_truncation_splits_only_the_failing_batch_and_preserves_prior_acceptance(monkeypatch):
     first, failing = {'ref': 'already-accepted'}, {'ref': 'truncated'}
     calls = []

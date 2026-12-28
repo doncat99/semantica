@@ -779,7 +779,11 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
         active_item, batch = work
         if isinstance(batch, SemanticArtifactError):
             error = batch
-            if error.code != "EXTRACTION_CONTEXT_BUDGET_EXCEEDED":
+            # A window can exceed the budget before any evidence batch is
+            # assembled: `_extraction_context_batches` rejects the fixed text
+            # itself with MODEL_CONTEXT_BUDGET_EXCEEDED. Route that planning
+            # failure through the existing window bisection as well.
+            if error.code not in {"EXTRACTION_CONTEXT_BUDGET_EXCEEDED", "MODEL_CONTEXT_BUDGET_EXCEEDED"}:
                 raise error
             children = _split_extraction_window(active_item)
             if children is None:
