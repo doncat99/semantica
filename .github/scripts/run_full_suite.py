@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 
-ROOT_BATCH_SIZE = 24
+ROOT_BATCH_SIZE = 1
 DEDICATED_INTEGRATIONS = ("google_adk", "open_ontologies")
 
 
@@ -18,9 +18,18 @@ def groups(root: Path, scope: str) -> list[tuple[str, list[str]]]:
         files = sorted(path.relative_to(root).as_posix() for path in tests.glob("test_*.py"))
         return [(f"root-{offset // ROOT_BATCH_SIZE + 1}", files[offset:offset + ROOT_BATCH_SIZE])
                 for offset in range(0, len(files), ROOT_BATCH_SIZE)]
-    return [(path.name, [path.relative_to(root).as_posix()])
-            for path in sorted(tests.iterdir())
-            if path.is_dir() and any(path.rglob("test_*.py"))]
+    result = []
+    for path in sorted(tests.iterdir()):
+        if not path.is_dir() or not any(path.rglob("test_*.py")):
+            continue
+        # Native projection budgets include the parent; optional backend test
+        # imports must not become part of that projection's process footprint.
+        if path.name == "triplet_store":
+            result.extend((f"{path.name}/{module.stem}", [module.relative_to(root).as_posix()])
+                          for module in sorted(path.rglob("test_*.py")))
+        else:
+            result.append((path.name, [path.relative_to(root).as_posix()]))
+    return result
 
 
 def windows_deselections(root: Path) -> list[str]:

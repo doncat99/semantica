@@ -84,7 +84,6 @@ tests/ingest/test_ingestors.py::TestWebIngestor::test_ingest_url
 # process boundaries. Arrow and vector-store progress tests now gate normally.
 
 # --- Assertion drift in the test or its expectation ---------------------------
-tests/export/test_distance_exporter.py::test_hop_distance_no_warning_when_kg_unavailable
 tests/ingest/test_repo_ingestor_security.py::TestIsReservedNAT64Regression::test_nat64_local_prefix_not_blocked  # windows-only
 tests/integrations/agno/test_context_store.py::TestAgnoContextStoreUpsertNERAttributes::test_upsert_indexes_entity_label_as_type
 tests/integrations/agno/test_context_store.py::TestAgnoContextStoreUpsertNERAttributes::test_upsert_indexes_entity_text_not_repr

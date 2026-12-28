@@ -648,3 +648,47 @@ removed merely because this macOS environment differs from pinned Linux CI.
 Clean Linux full-suite acceptance and the unresolved dependency security scan
 remain outstanding. Keep the PR draft, targeting the review branch; no main
 merge, App pin, product version or user-data change is authorized by this work.
+
+### Pinned Linux corrections and structural import ownership
+
+The pinned Linux runs at `02b933bf` and `92761cd4` failed acceptance. Inspecting
+their complete logs identified native memory failures, CLI filenames wrapped by
+Rich, a Darwin-only fixture invoking `otool` on Linux, current Docling table
+footnotes, and one obsolete strict export xfail. These failures supersede any
+earlier inference from local-only success; no complete Linux pass is claimed.
+
+The native structural path (`parse.document_reader.source_text_windows` through
+`split`) eagerly imported optional model chunkers and their spaCy/Transformers
+dependencies. A cold-process regression rejecting those imports fails before
+the repair. Reuse the parse package's lazy-export pattern in `split`; move the
+existing unchanged `Chunk` dataclass into its dependency-free `split.types`
+owner and update all internal consumers. Public exports and the splitter alias
+remain available, with one dataclass implementation. Explicit model chunker
+imports retain their dependencies. The cold-process regression now passes.
+
+The existing full-suite runner now isolates each root module and each native
+triplet-store projection module; optional backend tests must not pollute the
+parent RSS counted against a native task. Other package directories still run
+together. Exact-once collection and nonzero-exit propagation remain tested.
+Production memory accounting and the 1 GiB budget are unchanged, as are CI's
+step deadlines and strict known-failure policy.
+
+The native CLI `_ok` owner uses Rich soft wrapping to avoid inserting line
+breaks into exported filenames; its three output-format regressions now force
+a narrow 48-column terminal. Mock the native binary inspection in the Darwin
+fixture, and update the Docling 2.106.0 serializer probe to require its actual
+footnotes exactly once in full and subset output. Remove only the export xfail
+confirmed obsolete in pinned Linux; retain the environment-sensitive Weaviate
+marker. No alternate production implementation is introduced.
+
+Focused split/import/CLI/bundle/serializer/runner/export verification passes
+259 tests using the pinned Docling core in the local probe. Every module from
+the previous Linux memory-failure selection also passes in a fresh process,
+including worker/build and both triplet-store projections. Evidence is under
+the host runtime run `semantica-pr-acceptance/2026-12-28T12-29-35.119Z-1886e1b5`
+(`linux-owner-corrections.log`, `native-memory-isolation-recheck.log`, and
+`linux-92761cd4-failed.log`). These are macOS results, not clean Linux acceptance.
+
+Upstream integration remains review-branch-only. No App pin, product/schema
+version or customer data changes. The existing dependency advisories remain
+unresolved and the PR stays draft pending clean CI and security acceptance.

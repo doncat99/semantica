@@ -44,7 +44,7 @@ from uuid import uuid4
 from ..utils.exceptions import ProcessingError
 from ..utils.logging import get_logger
 from ..utils.progress_tracker import get_progress_tracker
-from .semantic_chunker import Chunk
+from .types import Chunk
 
 # Import unified provenance manager
 try:

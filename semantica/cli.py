@@ -2032,7 +2032,7 @@ def _jecho(data: Any) -> None:
 def _ok(cli_ctx: CLIContext, text: str) -> None:
     if not cli_ctx.quiet:
         elapsed = time.perf_counter() - cli_ctx._start
-        console.print(f"[{_SUCCESS}] ✓[/{_SUCCESS}] {text}  [{_DIM}]{elapsed:.1f}s[/{_DIM}]")
+        console.print(f"[{_SUCCESS}] ✓[/{_SUCCESS}] {text}  [{_DIM}]{elapsed:.1f}s[/{_DIM}]", soft_wrap=True)
 
 
 def _info(cli_ctx: CLIContext, text: str) -> None:

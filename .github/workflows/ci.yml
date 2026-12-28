@@ -172,8 +172,9 @@ jobs:
       # It is kept LF-only (.gitattributes); the loop below trims whitespace
       # around each id, including a stray CR.
       # A single long-lived pytest process retains optional model libraries.
-      # Native task budgets include the parent RSS, so run bounded module
-      # batches and package directories in fresh exec processes. Both scopes
+      # Native task budgets include the parent RSS, so run each root module and
+      # native projection module in a fresh process; other packages run together.
+      # Both scopes
       # are exhaustive; the runner preserves failure codes and known markers.
       - name: Run full-suite root modules
         timeout-minutes: 20

@@ -17,6 +17,9 @@ def test_partition_covers_every_module_once():
     assert set(observed) == set((ROOT / 'tests').rglob('test_*.py'))
     assert all(len(selected) <= RUNNER['ROOT_BATCH_SIZE']
                for _, selected in RUNNER['groups'](ROOT, 'root'))
+    assert all(Path(selected[0]).suffix == '.py'
+               for name, selected in RUNNER['groups'](ROOT, 'packages')
+               if name.startswith('triplet_store/'))
 
 
 def test_failed_process_does_not_hide_remaining_groups(tmp_path, monkeypatch):

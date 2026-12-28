@@ -93,3 +93,24 @@ def test_publication_builder_is_the_only_current_builder_module():
     assert not (root / 'semantica' / ('semantic_' + 'artifact_builder.py')).exists()
     worker = (root / 'semantica' / 'semantic_worker.py').read_text()
     assert 'from .semantic_publication_builder import build_semantic_artifacts' in worker
+
+
+def test_structural_windows_do_not_load_optional_model_chunkers():
+    code = textwrap.dedent('''
+        import importlib.abc, sys
+        class RejectModels(importlib.abc.MetaPathFinder):
+            def find_spec(self, fullname, path=None, target=None):
+                if fullname.split('.')[0] in {'torch', 'spacy', 'sentence_transformers', 'transformers'}:
+                    raise AssertionError('structural windows imported ' + fullname)
+        sys.meta_path.insert(0, RejectModels())
+        from semantica.split import StructuralChunker, SlidingWindowChunker, Chunk
+        text = 'One sentence. Another sentence.'
+        structural = StructuralChunker().chunk(text)
+        sliding = SlidingWindowChunker(chunk_size=20).chunk(text)
+        assert structural and sliding
+        assert all(isinstance(chunk, Chunk) for chunk in [*structural, *sliding])
+    ''')
+    result = subprocess.run([sys.executable, '-c', code],
+                            cwd=Path(__file__).resolve().parents[1],
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr

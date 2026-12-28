@@ -3090,6 +3090,7 @@ class TestExportMultiFileFormats:
     @pytest.mark.parametrize("fmt,ext", sorted(MULTI_FILE_EXTENSIONS.items()))
     def test_reports_the_files_it_wrote(self, runner, tmp_path, monkeypatch, fmt, ext):
         _patch_graph_store(monkeypatch, [STORE_RELATIONSHIP])
+        monkeypatch.setattr(cli_module.console, "width", 48)
         target = tmp_path / f"graph{ext}"
 
         result = runner.invoke(

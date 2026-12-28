@@ -67,42 +67,38 @@ Author: Semantica Contributors
 License: MIT
 """
 
-from .config import SplitConfig, split_config
-from .kg_chunkers import (
-    EntityAwareChunker,
-    GraphBasedChunker,
-    HierarchicalChunker,
-    OntologyAwareChunker,
-    RelationAwareChunker,
-)
-from .methods import (
-    get_split_method,
-    list_available_methods,
-    split_by_characters,
-    split_by_paragraphs,
-    split_by_sentences,
-    split_by_tokens,
-    split_by_words,
-    split_entity_aware,
-    split_graph_based,
-    split_hierarchical,
-    split_llm,
-    split_ontology_aware,
-    split_recursive,
-    split_relation_aware,
-    split_semantic_transformer,
-)
-from .provenance_tracker import ProvenanceTracker
-from .registry import MethodRegistry, method_registry
-from .semantic_chunker import Chunk, SemanticChunker
-from .sliding_window_chunker import SlidingWindowChunker
-from .splitter import TextSplitter
+from importlib import import_module
 
-# Alias for backward compatibility
-Splitter = TextSplitter
+_MODULE_EXPORTS = {
+    'config': 'SplitConfig split_config',
+    'kg_chunkers': 'EntityAwareChunker GraphBasedChunker HierarchicalChunker OntologyAwareChunker RelationAwareChunker',
+    'methods': ('get_split_method list_available_methods split_by_characters split_by_paragraphs '
+                'split_by_sentences split_by_tokens split_by_words split_entity_aware split_graph_based '
+                'split_hierarchical split_llm split_ontology_aware split_recursive split_relation_aware '
+                'split_semantic_transformer'),
+    'provenance_tracker': 'ProvenanceTracker',
+    'registry': 'MethodRegistry method_registry',
+    'types': 'Chunk',
+    'semantic_chunker': 'SemanticChunker',
+    'sliding_window_chunker': 'SlidingWindowChunker',
+    'splitter': 'TextSplitter',
+    'structural_chunker': 'StructuralChunker',
+    'table_chunker': 'TableChunker',
+}
+_EXPORTS = {name: module for module, names in _MODULE_EXPORTS.items() for name in names.split()}
 
-from .structural_chunker import StructuralChunker
-from .table_chunker import TableChunker
+
+def __getattr__(name):
+    target = 'TextSplitter' if name == 'Splitter' else name
+    if target not in _EXPORTS:
+        raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
+    value = getattr(import_module('.' + _EXPORTS[target], __name__), target)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()) | set(__all__))
 
 __all__ = [
     # Unified splitter

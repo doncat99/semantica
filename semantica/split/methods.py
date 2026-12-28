@@ -93,7 +93,7 @@ from ..semantic_extract.providers import DEFAULT_OPENAI_MODEL
 from ..utils.exceptions import ProcessingError
 from ..utils.helpers import safe_import
 from ..utils.logging import get_logger
-from .semantic_chunker import Chunk
+from .types import Chunk
 
 logger = get_logger("split_methods")
 

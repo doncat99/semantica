@@ -112,6 +112,8 @@ def test_directml_bundle_requires_windows_and_real_provider():
 def test_macos_runtime_rejects_gui_python_and_forbidden_symbols(tmp_path, monkeypatch):
     import semantica.bundle as bundle
     monkeypatch.setattr(bundle.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(bundle.subprocess, 'run', lambda *args, **kwargs:
+                        SimpleNamespace(returncode=0, stdout='', stderr=''))
     (tmp_path / "python/lib/tk8.6").mkdir(parents=True)
     with pytest.raises(ValueError, match="headless Python"):
         validate_macos_headless_runtime(tmp_path)

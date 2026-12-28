@@ -28,26 +28,16 @@ License: MIT
 """
 
 import re
-from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..utils.exceptions import ProcessingError, ValidationError
 from ..utils.helpers import safe_import
 from ..utils.logging import get_logger
 from ..utils.progress_tracker import get_progress_tracker
+from .types import Chunk
 
 
 _, SPACY_AVAILABLE = safe_import("spacy")
-
-
-@dataclass
-class Chunk:
-    """Chunk representation."""
-    text: str
-    start_index: int
-    end_index: int
-    metadata: Dict[str, Any] = field(default_factory=dict)
-    id: Optional[str] = None
 
 
 class SemanticChunker:
