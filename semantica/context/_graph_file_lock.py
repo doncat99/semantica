@@ -126,14 +126,17 @@ def graph_file_lock(
     except GraphFileLockError:
         raise
     except OSError as exc:
+        if os_locked:
+            raise
         raise GraphFileLockError(
             f"Could not acquire graph lock {sidecar}: {exc}"
         ) from exc
     finally:
         held.pop(key, None)
-        if fd >= 0 and os_locked:
+        if fd >= 0:
             try:
-                _unlock(fd)
+                if os_locked:
+                    _unlock(fd)
             finally:
                 os.close(fd)
         local_lock.release()

@@ -1,5 +1,14 @@
 # Upstream synchronization through a branch-targeted PR
 
+## Ancestry correction (2026-12-28)
+
+PR #1 was merged into the isolation branch at `30d9c005`, but its patch-port
+approach did not include upstream ancestry. GitHub therefore still reported
+113 upstream commits missing. The [history correction](2026-12-28-upstream-history.md)
+records the real merge, conflict decisions, additional owner repairs and
+regressions. It supersedes the patch-only synchronization strategy, while
+preserving this earlier implementation and acceptance history.
+
 - Record ID: 2026-12-28-upstream-sync
 - Date / author: 2026-12-28 / Codex
 - Status: verified-in-stated-scope; draft PR pending the explicit limitations below

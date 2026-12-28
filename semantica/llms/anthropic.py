@@ -37,7 +37,7 @@ class Anthropic:
         Initialize Anthropic provider.
 
         Args:
-            model: Model name (default: claude-sonnet-4-6)
+            model: Model name (default: ``DEFAULT_ANTHROPIC_MODEL``)
             api_key: Anthropic API key (default: from ANTHROPIC_API_KEY env var)
             **kwargs: Additional provider options
         """
