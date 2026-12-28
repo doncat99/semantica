@@ -15,7 +15,7 @@ failure of an ordinary local run. The marker is therefore strict only when
 ``CI=true`` for every job) and non-strict everywhere else: locally a listed entry still runs and is still xfailed, but a
 pass is reported as XPASS without failing the run.
 
-The ``Run the full test suite`` step in ``.github/workflows/ci.yml`` deselects
+The full-suite runner in ``.github/workflows/ci.yml`` deselects
 the entries it must — the ones marked ``# windows-only``, on Windows alone — so
 those never reach this hook. The hook leaves a ``# windows-only`` entry out on
 Linux, where it runs and gates. (For the symlink-rejection test that is the only

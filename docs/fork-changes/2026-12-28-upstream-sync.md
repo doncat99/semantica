@@ -556,3 +556,48 @@ Python replay and remote CI are still pending at this checkpoint.
 The current source also passes the Bandit 1.9.4 HIGH-severity gate
 (`bandit -r semantica/ -lll -q`, exit 0). This does not waive the dependency
 advisories or establish complete security acceptance.
+
+### Full replay corrections and bounded test-process ownership
+
+The completed local replay produced 12,834 passes, 29 failures, 251 skips,
+20 xfails and 4 non-strict xpasses. The remote pinned Python 3.11 full-suite
+step reached 95% before its 20-minute deadline, without a complete summary.
+These are failures of acceptance, not a passing baseline.
+
+Inspection of the current native owners found one real SDK defect:
+`OpenAIProvider.generate_typed` passed `stream=False` to the native SDK's
+non-streaming `Completions.parse`, which rejects that argument before transport.
+The real SDK/MockTransport regression reproduced all five failures before the
+source repair; remove only that unsupported argument, retaining strict native
+schema validation, refusal/truncation handling and no semantic fallback.
+
+The canonical `build_child` test fixture also leaked OPENAI_API_KEY and
+urllib's global transport into subsequent tests. Scope both patches around the
+actual build with automatic exception restoration. New success/error lifecycle
+regressions verify restoration; actual paid-result restart tests still run.
+
+Update stale native regression consumers for lazy name hydration, current relay
+and extraction signatures, explicit completion input and adjudicated native
+merging. Repair the retirement fixture's grounding digest to match its actual
+producer. Preserve DTO weak-reference release, bounded topology, retirement
+protection, complete capacity accounting and paid-result reuse checks.
+Timestamp changes now explicitly preserve unchanged source reads; actual selected
+body mutations and invalid window extents still reject. No production validity
+check is relaxed. With the exact locked python-docx 1.2.0 installed in the local
+probe only, the corrected selection passes 166 tests; fresh-process fact and
+identity projection selection passes all 21 tests.
+
+The long-lived full-suite parent retains optional model libraries; production
+isolated-task accounting deliberately includes parent RSS. The four late
+projection failures disappear in a fresh process. Keep the production 1 GiB
+budget and memory accounting. The existing full-suite CI owner now executes
+root modules in batches of 24 and each package directory in a fresh exec
+process, with separate root/package steps. No suite is removed, windows-only
+deselections and strict known-failure markers are retained, nonzero process
+codes fail acceptance, and later groups still run for diagnostics. Two runner
+regressions verify exact module coverage without duplication and failure
+propagation. A complete replay of this process layout remains pending.
+
+These are source/tool/test corrections, with no product or persisted-contract
+version change and no customer-data writes. The prior dependency advisories
+remain unresolved; no security waiver or main merge is introduced.

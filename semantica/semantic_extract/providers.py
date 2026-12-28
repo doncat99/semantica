@@ -937,7 +937,6 @@ class OpenAIProvider(BaseProvider):
             "model": kwargs.get("model", self.model),
             "messages": [{"role": "user", "content": prompt}],
             "response_format": schema,
-            "stream": False,
         }
         self._add_if_set(
             request, kwargs, "temperature", "max_completion_tokens", "max_tokens",

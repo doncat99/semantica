@@ -170,63 +170,18 @@ jobs:
       # file is the record of the gap: fixing a defect means deleting its line.
       # It is kept LF-only (.gitattributes); the loop below trims whitespace
       # around each id, including a stray CR.
-      - name: Run the full test suite
+      # A single long-lived pytest process retains optional model libraries.
+      # Native task budgets include the parent RSS, so run bounded module
+      # batches and package directories in fresh exec processes. Both scopes
+      # are exhaustive; the runner preserves failure codes and known markers.
+      - name: Run full-suite root modules
+        timeout-minutes: 20
+        run: python .github/scripts/run_full_suite.py --scope root
+      - name: Run full-suite package modules
+        if: ${{ !cancelled() }}
         timeout-minutes: 20
         run: |
-          # A node id that no longer collects is a no-op for --deselect rather
-          # than an error, so a stale line cannot break the job. It is inert for
-          # the hook too, which only marks ids pytest actually collects: it
-          # neither runs nor reports XPASS, and the file's own review is what
-          # catches it.
-          #
-          # A line is deselected here only when it carries the `# windows-only`
-          # marker and this is a Windows runner. Every other line reaches the
-          # hook, which marks it xfail strictly here in CI.
-          #
-          # `# windows-only` is deselected on Windows alone — a symlink that
-          # needs a privilege, for instance. On Linux the line is left out, so
-          # the test runs, which is the only place the symlink rejection in
-          # tests/semantic_extract/test_cache_backends.py gets exercised at all;
-          # deselecting it unconditionally would drop a security check on the
-          # platform where it works. This job runs on ubuntu-latest, so the
-          # Windows branch never fires in CI today; it is kept for a Windows
-          # runner, where that id does fail, rather than dropped as dead weight.
-          deselect=()
-          known=0
-          deselected=0
-          while IFS= read -r line; do
-            case "$line" in
-              ''|'#'*) continue ;;
-            esac
-            known=$((known + 1))
-            case "$line" in
-              *'# windows-only'*)
-                if [ "${RUNNER_OS:-}" != "Windows" ]; then continue; fi
-                ;;
-              *) continue ;;
-            esac
-            node="${line%%#*}"
-            node="${node#"${node%%[![:space:]]*}"}"
-            node="${node%"${node##*[![:space:]]}"}"
-            deselect+=(--deselect "$node")
-            deselected=$((deselected + 1))
-          done < .github/full-suite-known-failures.txt
-          echo "known failures on the list: ${known}; deselected in this step: ${deselected}"
-
-          # The google_adk and open_ontologies directories have their own steps
-          # at the end of this job, each with its own dependency installation.
-          # Skipping them here keeps those assumptions intact and avoids
-          # running them twice.
-          #
-          # Everything else under tests/ runs here, integration marker or not:
-          # the integration tests outside those two directories need nothing
-          # beyond the pinned tree this step is measured against — they are
-          # offline and service-free — so leaving them unnamed would be the one
-          # slice that still had no gate.
-          pytest -q tests \
-            --ignore tests/integrations/google_adk/ \
-            --ignore tests/integrations/open_ontologies/ \
-            "${deselect[@]}"
+          python .github/scripts/run_full_suite.py --scope packages
       - name: Verify requirements-ci.txt is up to date
         run: |
           pip install -r .github/requirements/uv-tool.txt --require-hashes

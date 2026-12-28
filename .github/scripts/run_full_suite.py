@@ -1,0 +1,55 @@
+"""Run every full-suite module with bounded pytest process lifetimes."""
+from __future__ import annotations
+
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+
+ROOT_BATCH_SIZE = 24
+DEDICATED_INTEGRATIONS = ("google_adk", "open_ontologies")
+
+
+def groups(root: Path, scope: str) -> list[tuple[str, list[str]]]:
+    tests = root / "tests"
+    if scope == "root":
+        files = sorted(path.relative_to(root).as_posix() for path in tests.glob("test_*.py"))
+        return [(f"root-{offset // ROOT_BATCH_SIZE + 1}", files[offset:offset + ROOT_BATCH_SIZE])
+                for offset in range(0, len(files), ROOT_BATCH_SIZE)]
+    return [(path.name, [path.relative_to(root).as_posix()])
+            for path in sorted(tests.iterdir())
+            if path.is_dir() and any(path.rglob("test_*.py"))]
+
+
+def windows_deselections(root: Path) -> list[str]:
+    if os.environ.get("RUNNER_OS") != "Windows":
+        return []
+    return [line.split("#", 1)[0].strip() for line in
+            (root / ".github/full-suite-known-failures.txt").read_text().splitlines()
+            if not line.lstrip().startswith("#") and "# windows-only" in line]
+
+
+def run(root: Path, scope: str) -> int:
+    deselect = [argument for node in windows_deselections(root) for argument in ("--deselect", node)]
+    failed = []
+    for name, paths in groups(root, scope):
+        print(f"::group::Full suite: {name}", flush=True)
+        command = [sys.executable, "-m", "pytest", "-q", *paths, "--tb=short", "--durations=10",
+                   *[f"--ignore=tests/integrations/{name}" for name in DEDICATED_INTEGRATIONS],
+                   *deselect]
+        result = subprocess.run(command, cwd=root, check=False)
+        print("::endgroup::", flush=True)
+        if result.returncode:
+            failed.append((name, result.returncode))
+    if failed:
+        print(f"Failed full-suite groups: {failed}", flush=True)
+    return int(bool(failed))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--scope", choices=("root", "packages"), required=True)
+    arguments = parser.parse_args()
+    raise SystemExit(run(Path(__file__).resolve().parents[2], arguments.scope))

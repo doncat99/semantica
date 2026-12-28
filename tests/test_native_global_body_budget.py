@@ -84,10 +84,11 @@ def test_deterministic_global_organization_does_not_retain_all_quote_bodies(tmp_
     references = span_probe(monkeypatch)
     captured = []
 
-    def inspect(topology):
+    def inspect(topology, *, read_names):
         captured.append((len(references), sum(size for _ref, size, _fingerprint in references.values())))
         assert set(topology) == {'entities', 'relationships'}
-        assert all(set(row) == {'id', 'name'} for row in topology['entities'])
+        assert all(set(row) == {'id'} for row in topology['entities'])
+        assert callable(read_names)
         assert all(set(row) == {'id', 'source', 'target', 'type'} for row in topology['relationships'])
         assert_not_project_bodies_retained(references, 'deterministic semantic_organization input')
         raise ProbeComplete('organization boundary observed')

@@ -296,7 +296,7 @@ def test_rebound_operation_retirement_removes_only_its_logical_index(tmp_path):
     owner = OxigraphStore(tmp_path/'facts')
     old = dict(project='project-1', source='source-1', material='material-1',
         representation='representation-1', recipe='old-paid', model='model-1',
-        specification='specification-1', parser='parser-1', grounding='grounding-1',
+        specification='specification-1', parser='parser-1', grounding='sha256:' + '3' * 64,
         window_start=0, window_end=len(fixture['TEXT']))
     rebound = dict(old, recipe='obsolete-current-identity')
     for stage in ('entities', 'relations'):
