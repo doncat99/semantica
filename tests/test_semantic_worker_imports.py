@@ -93,3 +93,53 @@ def test_publication_builder_is_the_only_current_builder_module():
     assert not (root / 'semantica' / ('semantic_' + 'artifact_builder.py')).exists()
     worker = (root / 'semantica' / 'semantic_worker.py').read_text()
     assert 'from .semantic_publication_builder import build_semantic_artifacts' in worker
+
+
+def test_structural_windows_do_not_load_optional_model_chunkers():
+    code = textwrap.dedent('''
+        import importlib.abc, sys
+        class RejectModels(importlib.abc.MetaPathFinder):
+            def find_spec(self, fullname, path=None, target=None):
+                if fullname.split('.')[0] in {'torch', 'spacy', 'sentence_transformers', 'transformers'}:
+                    raise AssertionError('structural windows imported ' + fullname)
+        sys.meta_path.insert(0, RejectModels())
+        from semantica.split import StructuralChunker, SlidingWindowChunker, Chunk
+        text = 'One sentence. Another sentence.'
+        structural = StructuralChunker().chunk(text)
+        sliding = SlidingWindowChunker(chunk_size=20).chunk(text)
+        assert structural and sliding
+        assert all(isinstance(chunk, Chunk) for chunk in [*structural, *sliding])
+    ''')
+    result = subprocess.run([sys.executable, '-c', code],
+                            cwd=Path(__file__).resolve().parents[1],
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_native_community_does_not_load_optional_model_runtimes():
+    code = textwrap.dedent('''
+        import importlib.abc, importlib.machinery, sys
+        class RejectLoader(importlib.abc.Loader):
+            def create_module(self, spec):
+                return None
+            def exec_module(self, module):
+                raise AssertionError('native community imported ' + module.__name__)
+        class RejectModels(importlib.abc.MetaPathFinder):
+            def find_spec(self, fullname, path=None, target=None):
+                if fullname.split('.')[0] in {'torch', 'spacy', 'sentence_transformers', 'transformers', 'fastembed'}:
+                    return importlib.machinery.ModuleSpec(fullname, RejectLoader())
+        sys.meta_path.insert(0, RejectModels())
+        from semantica.vector_store.vector_store import VectorIndexer, VectorRetriever
+        from semantica.vector_store.hybrid_search import SearchRanker
+        from semantica.context.context_retriever import ContextRetriever
+        from semantica.semantic_publication_builder import _native_community_operation
+        graph = {'entities': [{'id': 'a'}, {'id': 'b'}],
+                 'relationships': [{'id': 'ab', 'source': 'a', 'target': 'b'}]}
+        result = _native_community_operation(graph)
+        assert sorted(node for group in result['communities'] for node in group) == ['a', 'b']
+        assert not {'torch', 'spacy', 'sentence_transformers', 'transformers', 'fastembed'} & sys.modules.keys()
+    ''')
+    result = subprocess.run([sys.executable, '-c', code],
+                            cwd=Path(__file__).resolve().parents[1],
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr

@@ -410,7 +410,7 @@ class TestImageParserLimits(unittest.TestCase):
         side = int((1.5 * Image.MAX_IMAGE_PIXELS) ** 0.5)
         path = self._bmp_header(side, side)
         with warnings.catch_warnings():
-            warnings.simplefilter("error")
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
             with self.assertRaises(ValidationError):
                 ImageParser().extract_metadata(path)
 

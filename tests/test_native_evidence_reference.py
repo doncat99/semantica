@@ -37,7 +37,7 @@ def test_structural_reference_replays_native_scalar_without_linear_coordinates(t
     assert 'quote' not in reference.fields and 'quote' not in reference.fields['locator']
     built = dict(source=SimpleNamespace(source_id='source:authorized'),
         representation=SimpleNamespace(id='representation:r', origin='native'),
-        evidence=[reference], source_locations=locations, native_scalar_ranges=[])
+        evidence=[reference], reader=reader, source_locations=locations, native_scalar_ranges=[])
     assert [item.id for item in builder._docling_cell_evidence(built)] == [span.id]
     from semantica.semantic_artifact_schema import KnowledgeTopic
     positions, published = [], []
@@ -111,14 +111,18 @@ def test_reference_hydrates_multiple_unicode_windows_and_separator_without_retai
 
 
 @pytest.mark.parametrize('target', ['artifact', 'reader-index'])
-def test_reference_rejects_installation_mutation_even_after_successful_hydration(tmp_path, target):
+def test_reference_reads_selected_evidence_after_unrelated_carrier_append(tmp_path, target):
     reference, span, path = reference_fixture(tmp_path)
     assert reference.quote == span.quote
     changed = path if target == 'artifact' else Path(reference.reader.reader_index.path)
     with changed.open('ab') as stream:
         stream.write(b' ')
-    with pytest.raises(ValueError, match='installation changed'):
-        _ = reference.quote
+    # Range reads validate selected segments, not whole-carrier digests.
+    # Whole-artifact integrity belongs to explicit installation admission.
+    assert reference.quote == span.quote
+    expected = reference.reader.artifact.digest if target == 'artifact' else reference.reader.reader_index.digest
+    with pytest.raises(ValueError, match='digest'):
+        native_reader.admit_content(changed, expected)
 
 
 def test_reference_rejects_same_length_quote_that_differs_from_accepted_digest(tmp_path):

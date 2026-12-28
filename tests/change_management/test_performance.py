@@ -11,7 +11,9 @@ import tempfile
 import os
 import threading
 import statistics
+import tracemalloc
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from itertools import count
 from typing import List, Dict, Any, Tuple
 
 import pytest
@@ -40,24 +42,58 @@ class PerformanceTestSuite:
         self.results = {}
         self.process = psutil.Process()
     
-    def measure_time(self, func, *args, **kwargs) -> Tuple[Any, float]:
-        """Measure execution time of a function.
+    def measure_time(
+        self, func, *args, warmup: int = 1, repeats: int = 5, **kwargs
+    ) -> Tuple[Any, float]:
+        """Measure execution time of a function, best-of-N after a warmup.
 
-        Garbage collection is paused for the timed call, as ``timeit`` does.
-        Late in the full suite the heap holds millions of objects, and a full
-        collection that happens to start inside the call added ~0.8s to one
-        snapshot and failed its 500ms bound on CI (#2167).
+        One untimed warmup call runs first, then ``repeats`` timed calls;
+        the smallest timed duration is reported, with the result of the
+        last timed call. A single sample of a sub-second operation largely
+        measures the runner -- one CI run saw a durable save take 80ms
+        against ~3.6ms locally while the in-memory side stayed normal --
+        so every bound measured through here gets the same warmup and
+        best-of treatment instead of only the two #2363 named
+        individually (#2363).
+
+        ``func`` must be safely repeatable. Read-only operations can be
+        passed directly, e.g. ``measure_time(storage.get, label)``.
+        Operations that reject duplicate labels (both storage backends'
+        ``save``, the version managers' ``create_snapshot``) must be
+        wrapped in a zero-argument callable that builds fresh state --
+        a new label -- on every call, as the storage and manager tests
+        below do.
+
+        Garbage collection is paused for the measurement, as ``timeit``
+        does. Late in the full suite the heap holds millions of objects,
+        and a full collection that happens to start inside the call added
+        ~0.8s to one snapshot and failed its 500ms bound on CI (#2167).
+
+        Pass ``warmup=0, repeats=1`` for the old single-sample behaviour.
         """
+        if warmup < 0:
+            raise ValueError(f"warmup must be >= 0, got {warmup}")
+        if repeats < 1:
+            raise ValueError(f"repeats must be >= 1, got {repeats}")
+
         gc_was_enabled = gc.isenabled()
         gc.disable()
         try:
-            start_time = time.perf_counter()
-            result = func(*args, **kwargs)
-            end_time = time.perf_counter()
+            for _ in range(warmup):
+                func(*args, **kwargs)
+
+            result = None
+            best_time = None
+            for _ in range(repeats):
+                start_time = time.perf_counter()
+                result = func(*args, **kwargs)
+                duration = time.perf_counter() - start_time
+                if best_time is None or duration < best_time:
+                    best_time = duration
         finally:
             if gc_was_enabled:
                 gc.enable()
-        return result, end_time - start_time
+        return result, best_time
     
     def measure_memory(self, func, *args, **kwargs) -> Tuple[Any, float]:
         """Measure memory usage of a function."""
@@ -66,6 +102,28 @@ class PerformanceTestSuite:
         final_memory = self.process.memory_info().rss / 1024 / 1024  # MB
         return result, final_memory - initial_memory
     
+    def measure_traced_memory(self, func, *args, **kwargs) -> Tuple[Any, float]:
+        """Measure the Python memory ``func`` retains, in megabytes.
+
+        ``measure_memory`` diffs whole-process RSS, which also counts what
+        earlier tests left on the heap and what the allocator kept, so its
+        delta moved with test order (#2363). ``tracemalloc`` scopes the
+        measurement to allocations made during this call instead. Tracing
+        is started and stopped here unless it was already running, in
+        which case the delta around the call is reported.
+        """
+        was_tracing = tracemalloc.is_tracing()
+        if not was_tracing:
+            tracemalloc.start()
+        try:
+            before = tracemalloc.get_traced_memory()[0]
+            result = func(*args, **kwargs)
+            after = tracemalloc.get_traced_memory()[0]
+        finally:
+            if not was_tracing:
+                tracemalloc.stop()
+        return result, (after - before) / 1024 / 1024
+
     def generate_test_graph(self, num_entities: int, num_relationships: int) -> Dict[str, Any]:
         """Generate test knowledge graph with specified size."""
         entities = []
@@ -123,7 +181,7 @@ class PerformanceTestSuite:
 
 
 class TestMeasureTime:
-    """measure_time keeps a garbage collection pause out of the timing (#2167)."""
+    """measure_time: GC pause (#2167) and warmup + best-of-N (#2363)."""
 
     def test_gc_is_paused_during_the_call_and_restored_after(self):
         suite = PerformanceTestSuite()
@@ -147,6 +205,43 @@ class TestMeasureTime:
         finally:
             gc.enable()
 
+    def test_warmup_is_untimed_and_the_best_timed_call_is_reported(self):
+        calls = []
+        delays = iter([0.20, 0.10, 0.02, 0.05])
+
+        def slow():
+            delay = next(delays)
+            calls.append(delay)
+            time.sleep(delay)
+            return len(calls)
+
+        result, elapsed = PerformanceTestSuite().measure_time(
+            slow, warmup=1, repeats=3
+        )
+
+        # The 0.20s warmup and the 0.10s first timed call are not reported;
+        # the result is the last timed call's.
+        assert len(calls) == 4
+        assert result == 4
+        assert 0.015 <= elapsed < 0.06
+        assert gc.isenabled()
+
+    def test_single_sample_mode_calls_once(self):
+        calls = []
+        result, _ = PerformanceTestSuite().measure_time(
+            lambda: calls.append(1), warmup=0, repeats=1
+        )
+
+        assert result is None
+        assert len(calls) == 1
+
+    def test_invalid_warmup_and_repeats_are_rejected(self):
+        suite = PerformanceTestSuite()
+        with pytest.raises(ValueError):
+            suite.measure_time(lambda: None, warmup=-1)
+        with pytest.raises(ValueError):
+            suite.measure_time(lambda: None, repeats=0)
+
 
 
 class TestVersionManagerPerformance:
@@ -156,7 +251,6 @@ class TestVersionManagerPerformance:
         """Set up test fixtures."""
         self.perf_suite = PerformanceTestSuite()
         self.test_sizes = [50, 100, 500, 1000, 2000]
-
 
     def test_ontology_version_manager_performance(self):
         """Test OntologyVersionManager performance with ontologies."""
@@ -170,13 +264,17 @@ class TestVersionManagerPerformance:
         for size in ontology_sizes:
             ontology = self.perf_suite.generate_test_ontology(size, size // 2)
             
-            # Test ontology snapshot creation
+            # Each repetition (warmup included) creates a fresh-labelled
+            # snapshot, so the timed calls measure creation rather than
+            # overwriting the warmup's entry.
+            create_counter = count()
             _, create_time = self.perf_suite.measure_time(
-                manager.create_snapshot,
-                ontology,
-                f"ont_v{size}",
-                "test@example.com",
-                f"Ontology with {size} classes"
+                lambda: manager.create_snapshot(
+                    ontology,
+                    f"ont_v{size}_{next(create_counter)}",
+                    "test@example.com",
+                    f"Ontology with {size} classes",
+                )
             )
             
             results[size] = {"create_time": create_time}

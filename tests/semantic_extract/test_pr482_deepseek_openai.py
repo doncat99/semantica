@@ -196,7 +196,7 @@ class TestDeepSeekInstructorPath(unittest.TestCase):
 
 
 class TestVerboseModeAssignment(unittest.TestCase):
-    """Tests for verbose_mode assignment fix in BaseProvider.generate_typed (commit eec3e88)."""
+    """Native OpenAI typed calls preserve verbose logging and transport errors."""
 
     def _make_openai_provider(self):
         from semantica.semantic_extract.providers import OpenAIProvider
@@ -205,27 +205,21 @@ class TestVerboseModeAssignment(unittest.TestCase):
         provider.client = MagicMock()
         return provider
 
+    def _typed_response(self, provider, value):
+        choice = MagicMock(finish_reason="stop")
+        choice.message.refusal = None
+        choice.message.parsed = value
+        provider.client.chat.completions.parse.return_value.choices = [choice]
+
     def test_generate_typed_no_verbose_no_name_error(self):
-        """generate_typed must not raise NameError for verbose_mode when verbose not passed."""
         provider = self._make_openai_provider()
 
         class Schema(BaseModel):
             value: str
 
-        mock_instructor = MagicMock()
-        mock_client = MagicMock()
-        mock_client.chat.completions.create.return_value = Schema(value="ok")
-        mock_instructor.from_openai.return_value = mock_client
-        mock_instructor.from_provider.side_effect = Exception("skip")
-        mock_instructor.Mode.TOOLS = "tools"
-
-        with patch("semantica.semantic_extract.providers.instructor", mock_instructor):
-            try:
-                result = provider.generate_typed("prompt", Schema)
-            except NameError as e:
-                self.fail(f"NameError for verbose_mode: {e}")
-            except Exception:
-                pass  # other errors are OK — we only care NameError is gone
+        expected = Schema(value="ok")
+        self._typed_response(provider, expected)
+        self.assertEqual(provider.generate_typed("prompt", Schema), expected)
 
     def test_transport_failure_is_not_retried_through_instructor_fallback(self):
         provider = self._make_openai_provider()
@@ -235,106 +229,62 @@ class TestVerboseModeAssignment(unittest.TestCase):
 
         error = RuntimeError("gateway cooldown")
         error.status_code = 429
-        mock_client = MagicMock()
-        mock_client.chat.completions.create.side_effect = error
-        mock_instructor = MagicMock()
-        mock_instructor.from_openai.return_value = mock_client
-        mock_instructor.from_provider.side_effect = Exception("unsupported provider registration")
-        mock_instructor.Mode.TOOLS = "tools"
-        provider.generate_structured = MagicMock(side_effect=AssertionError("must not retry transport failure"))
-        provider.generate = MagicMock(side_effect=AssertionError("must not retry transport failure"))
+        provider.client.chat.completions.parse.side_effect = error
+        provider.generate_structured = MagicMock()
+        provider.generate = MagicMock()
 
-        with patch("semantica.semantic_extract.providers.instructor", mock_instructor):
+        with patch("semantica.semantic_extract.providers.instructor") as instructor:
             with self.assertRaisesRegex(RuntimeError, "gateway cooldown"):
                 provider.generate_typed("prompt", Schema)
+            instructor.from_openai.assert_not_called()
+            instructor.from_provider.assert_not_called()
 
-        mock_client.chat.completions.create.assert_called_once()
+        provider.client.chat.completions.parse.assert_called_once()
         provider.generate_structured.assert_not_called()
         provider.generate.assert_not_called()
 
     def test_generate_typed_verbose_true_logs(self):
-        """When verbose=True, generate_typed must log the confirmation line."""
         provider = self._make_openai_provider()
 
         class Schema(BaseModel):
             value: str
 
-        mock_schema_instance = Schema(value="ok")
-        mock_instructor = MagicMock()
-        mock_ic_client = MagicMock()
-        mock_ic_client.chat.completions.create.return_value = mock_schema_instance
-        mock_instructor.from_openai.return_value = mock_ic_client
-        mock_instructor.from_provider.side_effect = Exception("skip")
-        mock_instructor.Mode.TOOLS = "tools"
-
-        with patch("semantica.semantic_extract.providers.instructor", mock_instructor):
-            with self.assertLogs(provider.logger.name, level="DEBUG") as captured:
-                try:
-                    provider.generate_typed("prompt", Schema, verbose=True)
-                except Exception:
-                    pass
-
-        # verbose_mode=True should trigger the debug log line
-        self.assertTrue(
-            any("generate_typed" in line for line in captured.output),
-            f"expected a generate_typed debug record, got {captured.output}",
-        )
+        expected = Schema(value="ok")
+        self._typed_response(provider, expected)
+        with self.assertLogs(provider.logger.name, level="DEBUG") as captured:
+            self.assertEqual(
+                provider.generate_typed("private prompt", Schema, verbose=True),
+                expected,
+            )
+        self.assertTrue(any("generate_typed" in line for line in captured.output))
+        self.assertFalse(any("private prompt" in line for line in captured.output))
 
     def test_generate_typed_verbose_false_no_log(self):
-        """When verbose=False (default), generate_typed must not log the line."""
         provider = self._make_openai_provider()
 
         class Schema(BaseModel):
             value: str
 
-        mock_schema_instance = Schema(value="ok")
-        mock_instructor = MagicMock()
-        mock_ic_client = MagicMock()
-        mock_ic_client.chat.completions.create.return_value = mock_schema_instance
-        mock_instructor.from_openai.return_value = mock_ic_client
-        mock_instructor.from_provider.side_effect = Exception("skip")
-        mock_instructor.Mode.TOOLS = "tools"
-
-        with patch("semantica.semantic_extract.providers.instructor", mock_instructor):
-            with patch.object(provider, "logger") as mock_logger:
-                try:
-                    provider.generate_typed("prompt", Schema)
-                except Exception:
-                    pass
-
-        debug_calls = [str(c) for c in mock_logger.debug.call_args_list]
-        self.assertFalse(
-            any("generate_typed" in c for c in debug_calls),
-            f"expected no generate_typed debug record, got {debug_calls}",
-        )
+        expected = Schema(value="ok")
+        self._typed_response(provider, expected)
+        with patch.object(provider, "logger") as logger:
+            self.assertEqual(
+                provider.generate_typed("prompt", Schema, verbose=False), expected
+            )
+        logger.debug.assert_not_called()
 
     def test_generate_typed_verbose_from_config(self):
-        """verbose_mode must also respect config-level verbose setting."""
         provider = self._make_openai_provider()
         provider.config["verbose"] = True
 
         class Schema(BaseModel):
             value: str
 
-        mock_schema_instance = Schema(value="ok")
-        mock_instructor = MagicMock()
-        mock_ic_client = MagicMock()
-        mock_ic_client.chat.completions.create.return_value = mock_schema_instance
-        mock_instructor.from_openai.return_value = mock_ic_client
-        mock_instructor.from_provider.side_effect = Exception("skip")
-        mock_instructor.Mode.TOOLS = "tools"
-
-        with patch("semantica.semantic_extract.providers.instructor", mock_instructor):
-            with self.assertLogs(provider.logger.name, level="DEBUG") as captured:
-                try:
-                    provider.generate_typed("prompt", Schema)
-                except Exception:
-                    pass
-
-        self.assertTrue(
-            any("generate_typed" in line for line in captured.output),
-            f"expected a generate_typed debug record, got {captured.output}",
-        )
+        expected = Schema(value="ok")
+        self._typed_response(provider, expected)
+        with self.assertLogs(provider.logger.name, level="DEBUG") as captured:
+            self.assertEqual(provider.generate_typed("prompt", Schema), expected)
+        self.assertTrue(any("generate_typed" in line for line in captured.output))
 
 
 class TestDeepSeekGenerateTypedInstructorIntegration(unittest.TestCase):

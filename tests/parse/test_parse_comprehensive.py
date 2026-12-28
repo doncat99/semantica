@@ -9,7 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from semantica.parse.document_parser import DocumentParser, PDFParser, DOCXParser, HTMLParser
+from semantica.parse.document_parser import DocumentParser
+from semantica.parse.pdf_parser import PDFParser
+from semantica.parse.docx_parser import DOCXParser
+from semantica.parse.html_parser import HTMLParser
 from semantica.parse.pptx_parser import PPTXParser
 from semantica.parse.excel_parser import ExcelParser
 from semantica.parse.structured_data_parser import StructuredDataParser, JSONParser, CSVParser, XMLParser

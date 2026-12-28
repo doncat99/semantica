@@ -45,13 +45,16 @@ import time
 import uuid
 from bisect import insort
 from contextlib import contextmanager
-from typing import Any, Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 from urllib.request import pathname2url
 
 import numpy as np
 
 from ..utils.exceptions import ProcessingError, ValidationError
 from ..utils.logging import get_logger
+
+if TYPE_CHECKING:
+    from .hybrid_search import MetadataFilter
 
 # Optional sqlite-vec import
 # (Loaded lazily inside SQLiteVecStore.__init__ to prevent eager loading)
@@ -689,6 +692,7 @@ class SQLiteVecStore:
         query_vector: np.ndarray,
         top_k: int = 10,
         filter: Optional[Dict[str, Any]] = None,
+        metadata_filter: Optional["MetadataFilter"] = None,
     ) -> List[Dict[str, Any]]:
         """
         Search for similar vectors.
@@ -697,6 +701,8 @@ class SQLiteVecStore:
             query_vector: Query vector
             top_k: Number of results to return
             filter: Optional metadata filter (dict of key-value pairs)
+            metadata_filter: Hybrid conditions applied to candidates before KNN.
+                Reuses MetadataFilter.matches without retaining vectors in Python.
 
         Returns:
             List of results with id, score (similarity), and metadata
@@ -709,6 +715,17 @@ class SQLiteVecStore:
             raise ValidationError(
                 f"Query vector has dimension {len(query_vector)}, expected {self.dimension}"
             )
+        if (
+            not isinstance(top_k, (int, np.integer))
+            or isinstance(top_k, bool)
+            or not 1 <= top_k <= 4096
+        ):
+            raise ValidationError("SQLite KNN top_k must be between 1 and 4096")
+        if metadata_filter is not None:
+            from .hybrid_search import MetadataFilter
+
+            if not isinstance(metadata_filter, MetadataFilter):
+                raise ValidationError("metadata_filter must be a MetadataFilter")
 
         # Serialize query vector
         query_serialized = sqlite_vec.serialize_float32(query_vector)
@@ -731,6 +748,8 @@ class SQLiteVecStore:
                     filter_params.append(value)
 
         where_clause = ""
+        if metadata_filter is not None:
+            filter_conditions.append("_semantica_metadata_matches(metadata) = 1")
         if filter_conditions:
             # vec0 filters auxiliary columns after selecting the k neighbors.
             # Restrict candidate IDs first so k counts matching vectors.
@@ -747,11 +766,20 @@ class SQLiteVecStore:
         params = [query_serialized, top_k] + filter_params
 
         with self._lock, self._get_connection() as conn:
+            # Evaluate the canonical predicate inside the candidate subquery.
+            # The lock scopes the connection-local callback to this one query.
+            if metadata_filter is not None:
+                conn.create_function(
+                    "_semantica_metadata_matches", 1,
+                    lambda raw: int(
+                        metadata_filter.matches(json.loads(raw) if raw else {})
+                    ),
+                    deterministic=True,
+                )
+            cur = conn.cursor()
             try:
-                cur = conn.cursor()
                 cur.execute(search_sql, params)
                 rows = cur.fetchall()
-                cur.close()
 
                 results = []
                 for row in rows:
@@ -774,6 +802,10 @@ class SQLiteVecStore:
                 raise
             except Exception as e:
                 raise ProcessingError("Failed to search vectors") from e
+            finally:
+                cur.close()
+                if metadata_filter is not None:
+                    conn.create_function("_semantica_metadata_matches", 1, None)
 
     def native_publication_digest(self, conn, project, generation, *, check):
         """Reproducible bounded integrity traversal for publish and offline verify."""

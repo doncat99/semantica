@@ -54,7 +54,7 @@ from .methods import (
     split_ontology_aware,
     split_relation_aware,
 )
-from .semantic_chunker import Chunk
+from .types import Chunk
 
 logger = get_logger("kg_chunkers")
 

@@ -136,7 +136,7 @@ def test_native_cache_restores_paid_context_plan_and_support_refs(tmp_path, monk
     stub_native_provider(monkeypatch, respond)
     receipt = ModelReceipt(id="receipt:embed", operation="embedding", provider="test", model="test",
         input_digest="sha256:" + "1" * 64, output_digest="sha256:" + "2" * 64)
-    monkeypatch.setattr(pipeline, '_embed_texts', lambda *_: ([[0.1]], receipt))
+    monkeypatch.setattr(pipeline, '_embed_texts', lambda *_, **kwargs: ([[0.1]], receipt))
     with native_extraction_owner(tmp_path / "native", text=text) as store:
         args = (text, SimpleNamespace(model_id='test'), None)
         first, _, _ = extract_source(*args, document=document())

@@ -17,13 +17,14 @@ def test_reconciled_fact_dtos_are_released_before_organization(tmp_path, monkeyp
         references.extend(weakref.ref(item) for group in result[:2] for item in group)
         return result
 
-    def check(*args):
+    def check(*args, **kwargs):
         assert references, 'fixture must produce canonical facts'
         assert all(ref() is None for ref in references), 'global canonical DTO survives into organization'
         assert len(args) == 1 and isinstance(args[0], dict)
-        assert all(set(item) == {'id', 'name'} for item in args[0]['entities'])
+        assert all(set(item) == {'id'} for item in args[0]['entities'])
+        assert callable(kwargs['read_names'])
         assert all(set(item) == {'id', 'source', 'target', 'type'} for item in args[0]['relationships'])
-        return organize(*args)
+        return organize(*args, **kwargs)
 
     monkeypatch.setattr(ConflictDetector, 'reconcile_qualified_facts', capture)
     monkeypatch.setattr(builder, '_semantic_organization', check)

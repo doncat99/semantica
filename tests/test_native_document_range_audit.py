@@ -469,7 +469,8 @@ def test_native_table_serializer_subset_capability_probe(monkeypatch):
     complete_first_row = next(line for line in complete.splitlines() if line.startswith("| 1"))
     partial_first_row = next(line for line in row_result.splitlines() if "rich &#124;" in line)
     assert complete_first_row != partial_first_row
-    assert "Native footnote" not in complete and "Native footnote" not in row_result
+    assert complete.count("Native footnote") == 1
+    assert row_result.count("Native footnote") == 1
     print(json.dumps({"rowTable": row_result, "copyFailure": "IndexError",
                       "fullFirstRow": complete_first_row, "subsetFirstRow": partial_first_row,
                       "boundedNativeVisits": subset_visits}))

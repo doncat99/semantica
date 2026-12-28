@@ -5,12 +5,10 @@ Three bugs fixed:
   1. ner_extractor.py – exc_info=True missing on method-failure warning
   2. providers.py OpenAIProvider.generate_structured – forced response_format=json_object
      even for custom gateway base_url endpoints that don't support it
-  3. providers.py BaseProvider.generate_typed manual repair loop – no fallback from
-     generate_structured to plain generate() when the structured call itself fails
+  3. OpenAIProvider.generate_typed uses native schema parsing and propagates
+     failures without issuing a second request through a different path.
 
-These tests work without pydantic / instructor / openai installed: mock clients are
-injected directly and a minimal stub schema class replaces pydantic.BaseModel where
-needed.
+These tests use Pydantic schemas and mock clients without network requests.
 """
 
 import json
@@ -299,156 +297,54 @@ class TestBug2GenerateStructuredCustomGateway(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# Bug 3 – generate_typed manual repair loop must fall back to plain generate()
-#          when generate_structured itself raises
+# Native typed output supersedes the old structured/plain fallback contract.
 # ---------------------------------------------------------------------------
+class TestNativeTypedOutput(unittest.TestCase):
+    def setUp(self):
+        from pydantic import BaseModel
 
-class TestBug3GenerateTypedFallbackToPlainGenerate(unittest.TestCase):
-    """
-    The manual repair loop inside generate_typed called generate_structured,
-    which for custom gateways also fails (same response_format rejection).
-    After the fix, if generate_structured raises, the loop immediately retries
-    via plain generate() + _parse_json.
-    """
+        class Entities(BaseModel):
+            entities: list[dict]
 
-    def _valid_json(self):
-        return json.dumps({
-            "entities": [
-                {"text": "Alice",     "label": "PERSON", "confidence": 0.95},
-                {"text": "Acme Corp", "label": "ORG",    "confidence": 0.88},
-            ]
-        })
+        self.schema = Entities
+        self.provider = _bare_openai_provider(base_url="https://gateway.local/api/v1")
+        self.provider.generate = MagicMock(side_effect=AssertionError("unexpected plain request"))
+        self.provider.generate_structured = MagicMock(side_effect=AssertionError("unexpected structured request"))
 
-    def test_fallback_to_plain_generate_when_structured_fails(self):
-        """
-        If generate_structured raises, generate_typed must call plain generate()
-        and successfully parse the JSON it returns.
-        """
-        provider = _bare_openai_provider(base_url="https://gateway.local/api/v1")
+    def test_native_parse_returns_validated_response(self):
+        from types import SimpleNamespace
+        expected = self.schema(entities=[dict(text="Alice", label="PERSON")])
+        self.provider.client.chat.completions.parse.return_value = SimpleNamespace(choices=[
+            SimpleNamespace(finish_reason="stop", message=SimpleNamespace(refusal=None, parsed=expected))])
+        result = self.provider.generate_typed("Extract entities.", self.schema)
+        self.assertIs(result, expected)
+        self.assertIs(self.provider.client.chat.completions.parse.call_args.kwargs['response_format'], self.schema)
+        self.provider.generate.assert_not_called()
+        self.provider.generate_structured.assert_not_called()
 
-        provider.generate_structured = MagicMock(
-            side_effect=ProcessingError("response_format not supported")
-        )
-        provider.generate = MagicMock(return_value=self._valid_json())
+    def test_gateway_rejection_does_not_change_request_path(self):
+        error = ProcessingError("response_format rejected")
+        self.provider.client.chat.completions.parse.side_effect = error
+        with self.assertRaises(ProcessingError) as raised:
+            self.provider.generate_typed("Extract entities.", self.schema, max_retries=3)
+        self.assertIs(raised.exception, error)
+        self.provider.client.chat.completions.parse.assert_called_once()
+        self.provider.generate.assert_not_called()
+        self.provider.generate_structured.assert_not_called()
 
-        result = provider.generate_typed(
-            "Extract entities from: Alice works at Acme Corp.",
-            schema=_StubEntitiesResponse,
-            max_retries=2,
-        )
+    def test_refused_and_truncated_outputs_are_rejected(self):
+        from types import SimpleNamespace
+        for finish, refusal, parsed in (("stop", "refused", None), ("length", None, None), ("stop", None, None)):
+            with self.subTest(finish=finish, refusal=refusal):
+                self.provider.client.chat.completions.parse.return_value = SimpleNamespace(choices=[
+                    SimpleNamespace(finish_reason=finish, message=SimpleNamespace(refusal=refusal, parsed=parsed))])
+                with self.assertRaises(ProcessingError):
+                    self.provider.generate_typed("Extract entities.", self.schema)
 
-        self.assertEqual(len(result.entities), 2)
-        self.assertEqual(result.entities[0].text, "Alice")
-        self.assertEqual(result.entities[1].text, "Acme Corp")
-        provider.generate.assert_called()
-
-    def test_generate_structured_is_attempted_first(self):
-        """Plain generate() is the fallback, not the primary path."""
-        provider = _bare_openai_provider()
-
-        call_order = []
-
-        def fake_structured(_prompt, **_kw):
-            call_order.append("structured")
-            return {"entities": [{"text": "Bob", "label": "PERSON", "confidence": 0.9}]}
-
-        def fake_generate(_prompt, **_kw):
-            call_order.append("generate")
-            return json.dumps({"entities": [{"text": "Bob", "label": "PERSON", "confidence": 0.9}]})
-
-        provider.generate_structured = fake_structured
-        provider.generate = fake_generate
-
-        provider.generate_typed(
-            "Find entities.", schema=_StubEntitiesResponse, max_retries=1
-        )
-
-        self.assertEqual(call_order[0], "structured",
-                         "generate_structured must be tried first")
-        self.assertNotIn("generate", call_order,
-                         "plain generate() must NOT be called when generate_structured succeeds")
-
-    def test_error_raised_when_both_paths_fail(self):
-        """
-        If both generate_structured AND plain generate() fail, generate_typed
-        must raise — not silently return empty/wrong data.
-        """
-        provider = _bare_openai_provider(base_url="https://gateway.local/api/v1")
-
-        provider.generate_structured = MagicMock(
-            side_effect=ProcessingError("json_object not supported")
-        )
-        provider.generate = MagicMock(
-            side_effect=ConnectionError("gateway unreachable")
-        )
-
-        with self.assertRaises(Exception):
-            provider.generate_typed(
-                "Extract entities.", schema=_StubEntitiesResponse, max_retries=2
-            )
-
-    def test_generate_structured_fallback_warning_has_exc_info(self):
-        """
-        The warning logged when generate_structured fails must carry exc_info so
-        the full traceback is visible in production logs (consistent with other
-        warnings added in this PR).
-        """
-        provider = _bare_openai_provider(base_url="https://gateway.local/api/v1")
-
-        provider.generate_structured = MagicMock(
-            side_effect=ProcessingError("response_format rejected")
-        )
-        provider.generate = MagicMock(return_value=self._valid_json())
-
-        with self.assertLogs("semantica.test_provider", level="WARNING") as log_ctx:
-            provider.generate_typed(
-                "Extract entities.", schema=_StubEntitiesResponse, max_retries=1
-            )
-
-        has_traceback = any(r.exc_info is not None for r in log_ctx.records)
-        self.assertTrue(
-            has_traceback,
-            "generate_structured fallback warning must include exc_info=True "
-            "so the gateway rejection traceback is visible in logs.",
-        )
-
-    def test_fallback_preserves_error_on_bad_json(self):
-        """
-        If plain generate() returns malformed JSON the error must propagate,
-        not silently swallow the result.
-        """
-        provider = _bare_openai_provider(base_url="https://gateway.local/api/v1")
-
-        provider.generate_structured = MagicMock(
-            side_effect=ProcessingError("json_object not supported")
-        )
-        provider.generate = MagicMock(return_value="<html>not json</html>")
-
-        with self.assertRaises(Exception):
-            provider.generate_typed(
-                "Extract entities.", schema=_StubEntitiesResponse, max_retries=1
-            )
-
-    def test_schema_validation_wraps_plain_list(self):
-        """
-        If plain generate() returns a bare list (not wrapped in {"entities": [...]}),
-        generate_typed must auto-wrap it before calling model_validate.
-        """
-        provider = _bare_openai_provider(base_url="https://gateway.local/api/v1")
-
-        provider.generate_structured = MagicMock(
-            side_effect=ProcessingError("response_format not supported")
-        )
-        provider.generate = MagicMock(return_value=json.dumps([
-            {"text": "Carol", "label": "PERSON", "confidence": 0.85},
-        ]))
-
-        result = provider.generate_typed(
-            "Extract entities.", schema=_StubEntitiesResponse, max_retries=2
-        )
-
-        self.assertEqual(len(result.entities), 1)
-        self.assertEqual(result.entities[0].text, "Carol")
+    def test_stub_schema_is_rejected_before_request(self):
+        with self.assertRaises(TypeError):
+            self.provider.generate_typed("Extract entities.", _StubEntitiesResponse)
+        self.provider.client.chat.completions.parse.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

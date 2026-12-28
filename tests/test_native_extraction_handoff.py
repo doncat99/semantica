@@ -7,6 +7,7 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
+from unittest.mock import patch
 
 import pytest
 
@@ -212,7 +213,6 @@ def build_child(root, stop_before_publication=True, activate_publication=True, i
     source = root/'source.txt'
     if not source.exists():
         source.write_text('Ada Lovelace designed the Analytical Engine.')
-    os.environ['OPENAI_API_KEY'] = 'fixture-only'
     request = _request(source, root/'published', recipe='model')['params']
     if index_recipe is not None:
         if monkeypatch is None:
@@ -274,17 +274,45 @@ def build_child(root, stop_before_publication=True, activate_publication=True, i
             stream.flush()
             os.fsync(stream.fileno())
         return Response(result)
-    urllib.request.urlopen = transport
     stages = []
     def progress(event):
         stages.append(event['stage'])
         if event['stage'] == 'artifact_writing' and stop_before_publication:
             (root/'stages.json').write_text(json.dumps(stages))
             os._exit(74)
-    result = build_semantic_artifacts(SemanticArtifactBuildRequest.model_validate(request), progress=progress)
+    with patch.dict(os.environ, {'OPENAI_API_KEY': 'fixture-only'}), patch.object(
+        urllib.request, 'urlopen', transport
+    ):
+        result = build_semantic_artifacts(SemanticArtifactBuildRequest.model_validate(request), progress=progress)
     if stop_before_publication:
         raise AssertionError('publication fault was not reached')
     return result
+
+
+@pytest.mark.parametrize('fails', [False, True])
+def test_build_fixture_restores_process_state(tmp_path, monkeypatch, fails):
+    import urllib.request
+    from semantica import semantic_publication_builder as builder
+
+    monkeypatch.setenv('OPENAI_API_KEY', 'previous-fixture-key')
+    original_transport = urllib.request.urlopen
+    sentinel = object()
+
+    def build(*args, **kwargs):
+        assert os.environ['OPENAI_API_KEY'] == 'fixture-only'
+        assert urllib.request.urlopen is not original_transport
+        if fails:
+            raise RuntimeError('fixture build failure')
+        return sentinel
+
+    monkeypatch.setattr(builder, 'build_semantic_artifacts', build)
+    if fails:
+        with pytest.raises(RuntimeError, match='fixture build failure'):
+            build_child(tmp_path, stop_before_publication=False)
+    else:
+        assert build_child(tmp_path, stop_before_publication=False) is sentinel
+    assert os.environ['OPENAI_API_KEY'] == 'previous-fixture-key'
+    assert urllib.request.urlopen is original_transport
 
 
 def test_actual_build_restarts_without_rebuy_or_checkpoint_before_publication(tmp_path):

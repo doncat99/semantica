@@ -1,50 +1,15 @@
 
 import unittest
-from unittest.mock import MagicMock, patch, ANY
-import sys
-import os
-from typing import List, Optional
+from unittest.mock import MagicMock, patch
+from typing import List
 from pydantic import BaseModel
-import importlib.util
-
-# Add project root to path
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
-
-# Save originals before injecting mocks so they can be restored after import.
-_MOCKED_MODULES = ["spacy", "instructor", "groq", "openai", "sentence_transformers", "transformers"]
-_original_modules = {k: sys.modules.get(k) for k in _MOCKED_MODULES}
-
-# Mock external dependencies with __spec__ for importlib checks
-mock_spacy = MagicMock()
-mock_spacy.__spec__ = MagicMock()
-sys.modules["spacy"] = mock_spacy
-
-sys.modules["instructor"] = MagicMock()
-sys.modules["groq"] = MagicMock()
-
-# Better mock for openai
-mock_openai = MagicMock()
-mock_openai.__spec__ = MagicMock()
-sys.modules["openai"] = mock_openai
-
-# Mock sentence_transformers and transformers to avoid heavy imports and dependency checks
-sys.modules["sentence_transformers"] = MagicMock()
-mock_transformers = MagicMock()
-mock_transformers.__spec__ = MagicMock()
-sys.modules["transformers"] = mock_transformers
-
 from semantica.semantic_extract import NERExtractor
-from semantica.semantic_extract.methods import extract_entities_llm, _extract_entities_chunked, extract_relations_llm, extract_triplets_llm
+from semantica.semantic_extract.methods import (
+    extract_entities_llm, _extract_entities_chunked,
+    extract_relations_llm, extract_triplets_llm,
+)
 from semantica.semantic_extract.providers import BaseProvider
-
-# Restore real sys.modules entries now that the mocks have served their purpose
-# for the imports above. Leaving them in place would poison other test modules
-# (e.g. test_pr482_deepseek_openai) that need the real packages at test run time.
-for _key, _original in _original_modules.items():
-    if _original is None:
-        sys.modules.pop(_key, None)
-    else:
-        sys.modules[_key] = _original
+from semantica.semantic_extract.ner_extractor import Entity
 
 
 class EntitiesResponse(BaseModel):
@@ -134,7 +99,7 @@ class TestRetryLogic(unittest.TestCase):
         provider = BaseProvider()
         provider.client = MagicMock()
         provider.logger = MagicMock()
-        provider.generate_structured = MagicMock(side_effect=Exception("Fail"))
+        provider.generate = MagicMock(return_value='{"entities": "invalid"}')
         
         # Mock instructor failing
         with patch('semantica.semantic_extract.providers.instructor') as mock_instructor:
@@ -145,20 +110,19 @@ class TestRetryLogic(unittest.TestCase):
             mock_instructor.from_openai.return_value = mock_client
             
             # Run with max_retries=2
-            try:
-                provider.generate_typed("prompt", EntitiesResponse, max_retries=2)
-            except Exception:
-                pass
+            with patch('semantica.semantic_extract.providers.time.sleep'):
+                with self.assertRaises(Exception):
+                    provider.generate_typed("prompt", EntitiesResponse, max_retries=2)
             
             # Should try manual generation exactly 2 times
-            self.assertEqual(provider.generate_structured.call_count, 2)
+            self.assertEqual(provider.generate.call_count, 2)
 
     def test_provider_zero_retries(self):
         """Test BaseProvider with max_retries=0"""
         provider = BaseProvider()
         provider.client = MagicMock()
         provider.logger = MagicMock()
-        provider.generate_structured = MagicMock(side_effect=Exception("Fail"))
+        provider.generate = MagicMock(return_value='{"entities": []}')
         
         # Mock instructor failing
         with patch('semantica.semantic_extract.providers.instructor') as mock_instructor:
@@ -167,13 +131,11 @@ class TestRetryLogic(unittest.TestCase):
             mock_instructor.from_provider.return_value = mock_client
             mock_instructor.from_openai.return_value = mock_client
             
-            try:
-                provider.generate_typed("prompt", EntitiesResponse, max_retries=0)
-            except Exception:
-                pass
+            result = provider.generate_typed("prompt", EntitiesResponse, max_retries=0)
             
-            # Should NOT try manual generation loop (range(0) is empty)
-            self.assertEqual(provider.generate_structured.call_count, 0)
+            # Zero retries still permits the initial request.
+            self.assertEqual(result.entities, [])
+            self.assertEqual(provider.generate.call_count, 1)
 
     @patch('semantica.semantic_extract.methods.create_provider')
     def test_relations_retry_propagation(self, mock_create_provider):
@@ -181,10 +143,7 @@ class TestRetryLogic(unittest.TestCase):
         mock_create_provider.return_value = self.mock_provider
         
         # Create a mock entity
-        mock_entity = MagicMock()
-        mock_entity.text = "entity"
-        mock_entity.start_char = 0
-        mock_entity.end_char = 5
+        mock_entity = Entity(text="entity", label="PERSON", start_char=0, end_char=6)
         
         extract_relations_llm(
             "test text",
@@ -210,10 +169,7 @@ class TestRetryLogic(unittest.TestCase):
             mock_splitter_instance.split.return_value = [mock_chunk1]
             
             # Create a mock entity
-            mock_entity = MagicMock()
-            mock_entity.text = "entity"
-            mock_entity.start_char = 0
-            mock_entity.end_char = 5
+            mock_entity = Entity(text="entity", label="PERSON", start_char=0, end_char=6)
             
             extract_relations_llm(
                 "very long text",

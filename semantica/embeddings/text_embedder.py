@@ -22,6 +22,7 @@ Author: Semantica Contributors
 License: MIT
 """
 
+from importlib.util import find_spec
 from typing import Any, Dict, List, Optional, Union
 
 import numpy as np
@@ -30,21 +31,11 @@ from ..utils.exceptions import ProcessingError
 from ..utils.logging import get_logger
 from ..utils.progress_tracker import get_progress_tracker
 
-try:
-    from sentence_transformers import SentenceTransformer
-
-    SENTENCE_TRANSFORMERS_AVAILABLE = True
-except (ImportError, OSError):
-    SentenceTransformer = None
-    SENTENCE_TRANSFORMERS_AVAILABLE = False
-
-try:
-    from fastembed import TextEmbedding
-
-    FASTEMBED_AVAILABLE = True
-except (ImportError, OSError):
-    TextEmbedding = None
-    FASTEMBED_AVAILABLE = False
+SENTENCE_TRANSFORMERS_AVAILABLE = find_spec("sentence_transformers") is not None
+FASTEMBED_AVAILABLE = find_spec("fastembed") is not None
+_MODEL_NOT_LOADED = object()
+SentenceTransformer = _MODEL_NOT_LOADED
+TextEmbedding = _MODEL_NOT_LOADED
 
 
 class TextEmbedder:
@@ -124,6 +115,7 @@ class TextEmbedder:
         If unavailable or loading fails, falls back to hash-based embedding method.
         Logs warnings but doesn't raise errors to allow graceful degradation.
         """
+        global SentenceTransformer, TextEmbedding
         # Clear previous models to avoid conflicts when switching
         self.model = None
         self.fastembed_model = None
@@ -132,6 +124,8 @@ class TextEmbedder:
         if self.method == "fastembed":
             if FASTEMBED_AVAILABLE:
                 try:
+                    if TextEmbedding is _MODEL_NOT_LOADED:
+                        from fastembed import TextEmbedding
                     # Use model_name from config or default for FastEmbed
                     fastembed_model_name = self.config.get(
                         "fastembed_model_name", self.model_name
@@ -165,6 +159,8 @@ class TextEmbedder:
             # Default to sentence-transformers
             if SENTENCE_TRANSFORMERS_AVAILABLE:
                 try:
+                    if SentenceTransformer is _MODEL_NOT_LOADED:
+                        from sentence_transformers import SentenceTransformer
                     self.model = SentenceTransformer(self.model_name, device=self.device)
                     self.embedding_dimension = self.model.get_sentence_embedding_dimension()
                     self.logger.info(

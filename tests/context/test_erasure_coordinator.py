@@ -19,6 +19,7 @@ import json
 import unittest
 
 import numpy as np
+import pytest
 
 from semantica.context import AgentMemory, ContextGraph
 from semantica.context.erasure import (
@@ -705,6 +706,7 @@ class TestReceipt(unittest.TestCase):
         self.assertFalse(receipt.complete)
 
 
+@pytest.mark.usefixtures("offline_decision_embeddings")
 class TestRealVectorStoreBackend(unittest.TestCase):
     """The fakes above assert the shapes the coordinator expects; these assert
     that a real backend actually has one of them.
@@ -718,12 +720,12 @@ class TestRealVectorStoreBackend(unittest.TestCase):
     """
 
     def _store(self):
-        return VectorStore(backend="inmemory", dimension=8)
+        return VectorStore(backend="inmemory", dimension=384)
 
     def test_real_backend_erases_the_vector_ids_it_is_given(self):
         store = self._store()
         vector_ids = store.store_vectors(
-            vectors=[np.ones(8), np.zeros(8)], metadata=[{}, {}]
+            vectors=[np.ones(384), -np.ones(384)], metadata=[{}, {}]
         )
         self.assertEqual(store.count(), 2)
 

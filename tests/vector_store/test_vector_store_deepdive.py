@@ -350,7 +350,7 @@ class TestVectorStoreDeepDive(unittest.TestCase):
     def test_vector_manager(self):
         """Test VectorManager."""
         manager = VectorManager()
-        store = VectorStore(backend="inmemory")
+        store = VectorStore(backend="inmemory", dimension=2)
         store.store_vectors(self.vectors, self.metadata)
         
         # Test statistics

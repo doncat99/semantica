@@ -164,11 +164,18 @@ def test_builder_locator_preserves_hydrated_structure_and_section_fields(tmp_pat
 def test_locations_fail_closed_on_bounds_and_mutation(tmp_path):
     path, digests, _, _ = fixture(tmp_path)
     selected = request(path, digests, 'source_windows')
+    budget = selected.selection.max_bytes
+    original = read_source_locations(selected, limit=1)
     selected.selection.max_bytes = 1
     with pytest.raises(DocumentReaderBudgetError):
         read_source_locations(selected, limit=1)
     path.touch()
-    with pytest.raises(ValueError, match='installation changed'):
+    selected.selection.max_bytes = budget
+    assert read_source_locations(selected, limit=1) == original
+    encoded = path.read_bytes()
+    assert b'Unique heading' in encoded
+    path.write_bytes(encoded.replace(b'Unique heading', b'Broken heading'))
+    with pytest.raises(ValueError, match='digest'):
         read_source_locations(selected, limit=1)
 
 

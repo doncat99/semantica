@@ -14,7 +14,7 @@ def test_global_resolution_releases_source_mentions_and_unused_registry(tmp_path
     build_source = builder._build_source
     resolve = builder._resolve_native_entities
 
-    def extract(sources, *_args):
+    def extract(sources, *_args, **_kwargs):
         # Exercise the real deterministic native extraction owner; mocked DTOs
         # without persisted membership cannot enter the current build contract.
         return [(None, [], []) for _ in sources]
@@ -39,7 +39,8 @@ def test_global_resolution_releases_source_mentions_and_unused_registry(tmp_path
         assert all(ref() is None for ref in originals), 'source and projection owners retain superseded mentions'
         assert all(ref() is None for ref in registries), 'unused identity registry survives into organization'
         assert topology['entities']
-        assert set(topology['entities'][0]) == {'id', 'name'}
+        assert set(topology['entities'][0]) == {'id'}
+        assert callable(_kwargs['read_names'])
         assert all(set(row) == {'id', 'source', 'target', 'type'} for row in topology['relationships'])
         raise Observed()
 

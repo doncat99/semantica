@@ -31,9 +31,12 @@ from semantica.vector_store.decision_vector_methods import (
 class TestEndToEndDecisionTracking:
     """End-to-end tests for decision tracking functionality."""
     
-    def setup_method(self):
+    @pytest.fixture(autouse=True)
+    def setup_method(self, offline_decision_embeddings):
         """Set up test environment with real data."""
         self.vector_store = VectorStore(backend="inmemory", dimension=384)
+        from semantica.vector_store.decision_vector_methods import set_global_vector_store
+        set_global_vector_store(self.vector_store)
         
         # Real-world decision scenarios
         self.credit_decisions = [
@@ -386,7 +389,8 @@ class TestEndToEndDecisionTracking:
         print("\n=== Testing Backward Compatibility Stress Test ===")
         
         # Mix old and new functionality
-        old_style_vectors = [[0.1, 0.2, 0.3, 0.4] for _ in range(50)]
+        query_vector = [0.1, 0.2, 0.3, 0.4] * 96
+        old_style_vectors = [query_vector for _ in range(50)]
         old_style_metadata = [{"type": "document", "source": "test"} for _ in range(50)]
         
         # Store old-style vectors
@@ -399,7 +403,7 @@ class TestEndToEndDecisionTracking:
             context.record_decision(**decision)
         
         # Search should work for both
-        old_results = self.vector_store.search_vectors([0.1, 0.2, 0.3, 0.4], limit=10)
+        old_results = self.vector_store.search_vectors(query_vector, k=10)
         new_results = context.find_similar_decisions("Credit limit increase", limit=5)
         
         print(f"✅ Old-style search: {len(old_results)} results")
@@ -420,7 +424,8 @@ class TestEndToEndDecisionTracking:
 class TestRealWorldScenarios:
     """Test real-world decision tracking scenarios."""
     
-    def setup_method(self):
+    @pytest.fixture(autouse=True)
+    def setup_method(self, offline_decision_embeddings):
         """Set up real-world test environment."""
         self.vector_store = VectorStore(backend="inmemory", dimension=384)
         self.context = DecisionContext(vector_store=self.vector_store, graph_store=None)
