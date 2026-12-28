@@ -40,10 +40,17 @@ def windows_deselections(root: Path) -> list[str]:
             if not line.lstrip().startswith("#") and "# windows-only" in line]
 
 
-def run(root: Path, scope: str) -> int:
+def shard_groups(selected: list[tuple[str, list[str]]], index: int, count: int):
+    if count < 1 or not 0 <= index < count:
+        raise ValueError('shard index must be in [0, shard count)')
+    return selected[index::count]
+
+
+def run(root: Path, scope: str, shard_index: int = 0, shard_count: int = 1) -> int:
+    selected = shard_groups(groups(root, scope), shard_index, shard_count)
     deselect = [argument for node in windows_deselections(root) for argument in ("--deselect", node)]
     failed = []
-    for name, paths in groups(root, scope):
+    for name, paths in selected:
         print(f"::group::Full suite: {name}", flush=True)
         command = [sys.executable, "-m", "pytest", "-q", *paths, "--tb=short", "--durations=10", "-rfEX",
                    *[f"--ignore=tests/integrations/{name}" for name in DEDICATED_INTEGRATIONS],
@@ -60,5 +67,12 @@ def run(root: Path, scope: str) -> int:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scope", choices=("root", "packages"), required=True)
+    parser.add_argument("--shard-index", type=int, default=0)
+    parser.add_argument("--shard-count", type=int, default=1)
     arguments = parser.parse_args()
-    raise SystemExit(run(Path(__file__).resolve().parents[2], arguments.scope))
+    try:
+        result = run(Path(__file__).resolve().parents[2], arguments.scope,
+                     arguments.shard_index, arguments.shard_count)
+    except ValueError as error:
+        parser.error(str(error))
+    raise SystemExit(result)

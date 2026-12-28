@@ -53,7 +53,7 @@ jobs:
             echo "src=false" >> "$GITHUB_OUTPUT"
           fi
 
-  build:
+  validation:
     needs: [changes]
     # For pull_request events:
     #   - skip only when changes ran successfully and explicitly set src=false
@@ -70,6 +70,25 @@ jobs:
         needs.changes.outputs.src == 'true'
       )
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - scope: root
+            shard: 0
+            shards: 4
+          - scope: root
+            shard: 1
+            shards: 4
+          - scope: root
+            shard: 2
+            shards: 4
+          - scope: root
+            shard: 3
+            shards: 4
+          - scope: packages
+            shard: 0
+            shards: 1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -176,14 +195,11 @@ jobs:
       # native projection module in a fresh process; other packages run together.
       # Both scopes
       # are exhaustive; the runner preserves failure codes and known markers.
-      - name: Run full-suite root modules
+      - name: Run full-suite shard
         timeout-minutes: 20
-        run: python .github/scripts/run_full_suite.py --scope root
-      - name: Run full-suite package modules
-        if: ${{ !cancelled() && steps.pinned-python.outcome == 'success' }}
-        timeout-minutes: 20
-        run: |
-          python .github/scripts/run_full_suite.py --scope packages
+        run: >-
+          python .github/scripts/run_full_suite.py --scope ${{ matrix.scope }}
+          --shard-index ${{ matrix.shard }} --shard-count ${{ matrix.shards }}
       - name: Verify requirements-ci.txt is up to date
         run: |
           pip install -r .github/requirements/uv-tool.txt --require-hashes
@@ -265,3 +281,18 @@ jobs:
           pip install -r .github/requirements/open-ontologies-extra.txt --require-hashes
           python -c "import open_ontologies_lite"  # fail loudly rather than skip
           pytest tests/integrations/open_ontologies/
+
+  build:
+    needs: [changes, validation]
+    if: >-
+      always() && (
+        github.event_name != 'pull_request' ||
+        needs.changes.result != 'success' ||
+        needs.changes.outputs.src == 'true'
+      )
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every validation shard
+        env:
+          VALIDATION_RESULT: ${{ needs.validation.result }}
+        run: test "$VALIDATION_RESULT" = success

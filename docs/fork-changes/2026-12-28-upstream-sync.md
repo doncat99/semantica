@@ -692,3 +692,32 @@ the host runtime run `semantica-pr-acceptance/2026-12-28T12-29-35.119Z-1886e1b5`
 Upstream integration remains review-branch-only. No App pin, product/schema
 version or customer data changes. The existing dependency advisories remain
 unresolved and the PR stays draft pending clean CI and security acceptance.
+
+### Bound isolated full-suite elapsed time with exhaustive CI shards
+
+The Linux run at `764080bb` reaches the existing 20-minute root-suite limit
+before completing its 202 isolated modules. Per-module process startup makes
+serial root execution too slow; increasing deadlines or returning to polluted
+long-lived native parents would not address both constraints. Keep the native
+memory repair and per-module isolation. Extend the existing runner with validated
+deterministic shard selection and split root groups across four independent
+GitHub runners, with package groups in a fifth runner. Each retains the same
+20-minute test deadline. All other existing validation steps remain enabled.
+
+Keep a single `build` aggregate check requiring the complete validation matrix
+to succeed, with fail-fast disabled so another failed shard does not hide
+diagnostics. Regression tests prove every group appears exactly once, shard
+indices are validated, the workflow lists all shards, and the aggregate cannot
+pass on a failed/cancelled matrix. Five new runner specifications failed before
+implementation; the final runner/workflow selection passes eight tests locally.
+Clean Linux acceptance remains pending; no security exception, production budget,
+test selection, App version or customer data change accompanies this correction.
+
+The shared canonical checkout was concurrently switched to `main` by another
+development flow. Preserve that checkout and its publication-builder work;
+continue this PR in the linked `semantica-pr-1` worktree on its existing review
+branch. The local wheel built before that switch contains all 463 tracked Python
+modules matching `764080bb`, including Explorer static assets; the independent
+Linux requirements re-resolutions and universal lock check also pass. Optional
+integration probes are only four passes and 45 skips locally. The new security
+scan confirms the same five unresolved orjson/Pillow advisories.
