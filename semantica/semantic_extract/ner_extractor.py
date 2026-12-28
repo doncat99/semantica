@@ -75,10 +75,10 @@ License: MIT
 import math
 import re
 import warnings
+from importlib.util import find_spec
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from ..utils.exceptions import ProcessingError
-from ..utils.helpers import safe_import
 from ..utils.logging import get_logger
 from ..utils.progress_tracker import get_progress_tracker
 from .types import (
@@ -88,7 +88,7 @@ from .types import (
     meets_confidence_threshold,
 )
 
-spacy, SPACY_AVAILABLE = safe_import("spacy")
+SPACY_AVAILABLE = find_spec("spacy") is not None
 
 
 class NERExtractor:

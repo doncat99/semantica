@@ -114,3 +114,29 @@ def test_structural_windows_do_not_load_optional_model_chunkers():
                             cwd=Path(__file__).resolve().parents[1],
                             capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_native_community_does_not_load_optional_model_runtimes():
+    code = textwrap.dedent('''
+        import importlib.abc, importlib.machinery, sys
+        class RejectLoader(importlib.abc.Loader):
+            def create_module(self, spec):
+                return None
+            def exec_module(self, module):
+                raise AssertionError('native community imported ' + module.__name__)
+        class RejectModels(importlib.abc.MetaPathFinder):
+            def find_spec(self, fullname, path=None, target=None):
+                if fullname.split('.')[0] in {'torch', 'spacy', 'sentence_transformers', 'transformers'}:
+                    return importlib.machinery.ModuleSpec(fullname, RejectLoader())
+        sys.meta_path.insert(0, RejectModels())
+        from semantica.semantic_publication_builder import _native_community_operation
+        graph = {'entities': [{'id': 'a'}, {'id': 'b'}],
+                 'relationships': [{'id': 'ab', 'source': 'a', 'target': 'b'}]}
+        result = _native_community_operation(graph)
+        assert sorted(node for group in result['communities'] for node in group) == ['a', 'b']
+        assert not {'torch', 'spacy', 'sentence_transformers', 'transformers'} & sys.modules.keys()
+    ''')
+    result = subprocess.run([sys.executable, '-c', code],
+                            cwd=Path(__file__).resolve().parents[1],
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr

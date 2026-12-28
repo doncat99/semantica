@@ -116,10 +116,12 @@ import threading
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
+from importlib.util import find_spec
 from typing import Any, Dict, List, Optional, Tuple, Union
 from pydantic import ValidationError
 
 from ..utils.exceptions import ProcessingError
+from ..utils.helpers import safe_import
 from ..utils.logging import get_logger
 from .providers import HuggingFaceModelLoader, create_provider
 from .registry import method_registry
@@ -646,10 +648,21 @@ def _stable_fingerprint(items) -> str:
     joined = "\x00".join(sorted(items))
     return hashlib.sha256(joined.encode("utf-8")).hexdigest()
 
-# Try to import spaCy
-from ..utils.helpers import safe_import
+SPACY_AVAILABLE = find_spec("spacy") is not None
+_SPACY_NOT_LOADED = object()
+spacy = _SPACY_NOT_LOADED
 
-spacy, SPACY_AVAILABLE = safe_import("spacy")
+
+def _get_spacy():
+    """Load the optional runtime only when a spaCy operation is requested."""
+    global spacy
+    if spacy is _SPACY_NOT_LOADED:
+        spacy, _available = safe_import("spacy")
+    if spacy is None:
+        raise ImportError(
+            "spaCy is not installed. Install with: pip install 'semantica[nlp-spacy]'"
+        )
+    return spacy
 
 
 # ============================================================================
@@ -703,10 +716,7 @@ def _load_spacy_entry(name: str) -> Tuple[Any, Any, threading.Lock]:
 
     Raises whatever ``spacy.load`` raises (``OSError`` for a missing model).
     """
-    if spacy is None:
-        raise ImportError(
-            "spaCy is not installed. Install with: pip install 'semantica[nlp-spacy]'"
-        )
+    spacy = _get_spacy()
     with _spacy_model_cache_lock:
         cached = _spacy_model_cache.get(name)
         if cached is not None and cached[0] is spacy:
@@ -859,6 +869,7 @@ def get_nlp_model():
             return None
 
         try:
+            spacy = _get_spacy()
             # Prefer larger models for vectors
             # Note: 'en_core_web_lg' has true vectors. 'sm' only has context tensors.
             for model_name in ["en_core_web_lg", "en_core_web_md", "en_core_web_sm"]:
@@ -2112,6 +2123,7 @@ def extract_relations_similarity(
     # and not safe to call from concurrent threads.
     chosen_model = None
     if SPACY_AVAILABLE:
+        spacy = _get_spacy()
         for model_name in ["en_core_web_lg", "en_core_web_md", "en_core_web_sm"]:
             if spacy.util.is_package(model_name):
                 chosen_model = model_name

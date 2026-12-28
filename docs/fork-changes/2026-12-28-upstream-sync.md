@@ -721,3 +721,25 @@ modules matching `764080bb`, including Explorer static assets; the independent
 Linux requirements re-resolutions and universal lock check also pass. Optional
 integration probes are only four passes and 45 skips locally. The new security
 scan confirms the same five unresolved orjson/Pillow advisories.
+
+### Correct the remaining eager spaCy import in native community workers
+
+The Linux failures at `4e672983` show that process isolation alone did not
+repair native community memory use. A cold-process regression reproduces the
+remaining import chain: publication builder -> semantic extraction ->
+`ner_extractor` / `methods` -> spaCy and its optional model runtime. The
+builder uses pattern NER; community detection does not need that runtime.
+
+Repair these existing extraction owners in place: probe spaCy availability
+without executing it, and load it only when the existing ML, dependency or
+similarity operation requests it. Preserve the native model cache, module
+identity checks, call locks, injected test runtimes and missing-install errors.
+No algorithms, production memory budgets or acceptance criteria change.
+
+The new community regression failed before the repair and passes afterward,
+including actual two-node community execution with optional model imports
+rejected. Import/cache/NER checks pass 19 tests; extraction and capacity checks
+pass 511 with 9 optional skips; build/query/projection callers pass 79 tests.
+Additional specifications cover first-use loading and missing runtime errors.
+These are local macOS results; clean pinned Linux CI remains required. The
+security advisories remain unresolved. No App pin, version or user data changes.

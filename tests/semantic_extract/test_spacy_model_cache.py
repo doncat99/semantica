@@ -24,6 +24,30 @@ def _fake_spacy(load):
     return SimpleNamespace(load=load, util=SimpleNamespace(is_package=lambda name: True))
 
 
+def test_optional_runtime_is_loaded_once_on_first_model_request(monkeypatch):
+    runtime = _fake_spacy(MagicMock())
+    importer = MagicMock(return_value=(runtime, True))
+    monkeypatch.setattr(methods, "spacy", methods._SPACY_NOT_LOADED)
+    monkeypatch.setattr(methods, "safe_import", importer)
+
+    methods.load_spacy_model("en_core_web_sm")
+    methods.load_spacy_model("en_core_web_sm")
+
+    importer.assert_called_once_with("spacy")
+    runtime.load.assert_called_once_with("en_core_web_sm")
+
+
+def test_missing_optional_runtime_keeps_installation_error(monkeypatch):
+    importer = MagicMock(return_value=(None, False))
+    monkeypatch.setattr(methods, "spacy", methods._SPACY_NOT_LOADED)
+    monkeypatch.setattr(methods, "safe_import", importer)
+
+    for _ in range(2):
+        with pytest.raises(ImportError, match="semantica\\[nlp-spacy\\]"):
+            methods.load_spacy_model("en_core_web_sm")
+    importer.assert_called_once_with("spacy")
+
+
 def test_model_loaded_once_across_calls(monkeypatch):
     calls = []
 
