@@ -527,3 +527,32 @@ Evidence is under the ignored developer-runtime run
 `runs/semantica-pr-acceptance/2026-12-28T12-29-35.119Z-1886e1b5/`.
 These checks do not establish complete PR, cross-platform bundle, security or
 packaged App acceptance. No main merge, host pin or customer-data write occurs.
+
+### Explorer advisory remediation and acceptance refresh
+
+The native Explorer test environment is owned by `explorer/package.json` and
+its npm lock. The current audit reproduced four findings: jsdom and its types
+retained vulnerable parse5 7.3.0, and Babel retained semver 6.3.1. Upgrade the
+test-only jsdom owner to 28.1.0 and its types to 30.0.0, resolving parse5 8.1.1;
+update semver within its existing major to 6.3.2. jsdom 28 supports the existing
+Node 20 CI line from 20.19 onward; the newer jsdom 31 would require a different
+Node baseline and is not selected. No runtime UI owner, product version,
+persisted contract, override or vulnerability waiver is introduced.
+
+After this change, `npm audit --json` reports zero vulnerabilities, all 162
+graph-workspace tests pass, and `npm run build` passes (local Node 26.15.1).
+The earlier minimap gap is stale: the current test already verifies workspace
+theme tokens and passes; no further assertion change was necessary.
+
+The Python pinned-list advisory scan still reports five unique advisories
+across orjson 3.12.0 and Pillow 13.0.0 (nine entries including aliases).
+The PyPI metadata probe also reports the current orjson 3.13.0 and Pillow
+13.0.0 affected, with no published fixed version identified. The independently
+published Docling URL wheels cannot be audited by that scanner. These remain
+explicit security evidence gaps; this PR does not downgrade dependencies,
+ignore advisory IDs or weaken the existing security gate. The full local
+Python replay and remote CI are still pending at this checkpoint.
+
+The current source also passes the Bandit 1.9.4 HIGH-severity gate
+(`bandit -r semantica/ -lll -q`, exit 0). This does not waive the dependency
+advisories or establish complete security acceptance.
