@@ -20,7 +20,8 @@ from semantica.vector_store.decision_vector_methods import (
 class TestSimpleEndToEnd:
     """Simple end-to-end tests."""
     
-    def setup_method(self):
+    @pytest.fixture(autouse=True)
+    def setup_method(self, offline_decision_embeddings):
         """Set up test environment."""
         self.vector_store = VectorStore(backend="inmemory", dimension=384)
         
@@ -203,7 +204,8 @@ class TestSimpleEndToEnd:
         set_global_vector_store(self.vector_store)
         
         # Test existing VectorStore functionality
-        vectors = [[0.1, 0.2, 0.3, 0.4] for _ in range(10)]
+        query_vector = [0.1, 0.2, 0.3, 0.4] * 96
+        vectors = [query_vector for _ in range(10)]
         metadata = [{"type": "document", "source": "test"} for _ in range(10)]
         
         # Store vectors
@@ -211,7 +213,6 @@ class TestSimpleEndToEnd:
         print(f"PASS: Stored {len(vector_ids)} vectors")
         
         # Search vectors
-        query_vector = [0.1, 0.2, 0.3, 0.4]
         results = self.vector_store.search_vectors(query_vector, k=5)
         print(f"PASS: Found {len(results)} search results")
         
@@ -304,7 +305,8 @@ class TestSimpleEndToEnd:
 class TestRealWorldScenarios:
     """Test real-world scenarios."""
     
-    def setup_method(self):
+    @pytest.fixture(autouse=True)
+    def setup_method(self, offline_decision_embeddings):
         """Set up real-world test environment."""
         self.vector_store = VectorStore(backend="inmemory", dimension=384)
         self.context = DecisionContext(vector_store=self.vector_store, graph_store=None)

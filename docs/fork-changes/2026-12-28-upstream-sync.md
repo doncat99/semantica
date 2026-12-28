@@ -238,6 +238,53 @@ not adopted. This PR must remain draft until reviewers resolve the stated
 dependency/security and baseline-test gaps or explicitly scope the delivery.
 No main merge or release is authorized by this record.
 
+## Continued fixture and core-contract acceptance (2026-12-28)
+
+The subsequent complete vector-store run resolves the 25 previously recorded
+baseline failures without changing production validation or adding waivers.
+Native owners inspected are `VectorStore` dimension/nonzero validation,
+`EmbeddingGenerator`, and `decision_vector_methods.set_global_vector_store`.
+The affected five workflow/facade/parallel test modules previously used zero
+vectors for successful writes, mixed 4/128/384-dimensional fixtures, assumed an
+ignored caller-supplied in-memory ID, or depended on global store leakage.
+An opt-in fixture in `tests/vector_store/conftest.py` supplies deterministic
+384-dimensional embeddings and restores the global store after each test.
+This verifies storage and workflow behavior, not model retrieval quality.
+Dispatch tests retain their strict expected failures and now reach dispatch
+rather than swallowing zero-vector validation errors. Business assertions and
+parallel timing budgets remain in place.
+
+- Affected five-module selection: **85 passed, 6 xfailed**, 3.45 s.
+- Complete `tests/vector_store`: **782 passed, 62 skipped, 7 xfailed,
+  2 xpassed**, 9.37 s. Existing skips/expected failures are not acceptance passes.
+- Remote CodeQL analysis and its alert gate now pass for `eb9643fe`.
+- Remote build exposed `test_core_dependencies_count`, which still required
+  22 core dependencies. Production `pyproject.toml` removed unconditional
+  `grpcio`, `pyarrow`, and `scikit-learn` in `9bb3ad16`; the November sync record
+  explicitly preserves that boundary. The assertion now checks the exact
+  existing 19-package core, retaining set equality and count checks. No
+  production dependency, version, or CI gate is relaxed.
+- Before this assertion correction: **1 failed, 27 passed** locally, matching
+  the remote failure. Final focused verification is recorded below.
+- Core-only/PDF owner/docs-check/reasoning selection after correction:
+  **408 passed, 1 skipped**, 6.03 s. A first local attempt could not find the
+  tracked `docs_check.py` because this checkout is sparse; materializing that
+  unchanged file resolved the environment failure. No checker bypass was added.
+
+Upstream assessment: adapt upstream tests to the fork's existing native
+contracts; do not restore removed core dependencies or bypass vector validation.
+PR acceptance remains pending remote CI/security and the earlier explicit gaps.
+No main merge, dependency artifact publication, or host update is performed.
+
+Remote security run `52293052481` completed with a failing dependency-audit
+gate: `orjson==3.12.0` has PYSEC-2026-4403 through PYSEC-2026-4406;
+`pillow==13.0.0` has CVE-2026-137940; `transformers==5.17.0` has
+CVE-2026-145808 (the report names 5.25.0 as fixed, subject to the previously
+recorded Docling resolver conflict). Bandit's high-severity gate passed.
+These are unresolved findings, not waived or fixed by the fixture corrections.
+The two custom Docling distributions are not auditable by PyPI name; their
+immutable artifact qualification remains separate.
+
 ## Commit inventory
 
 | Upstream commit | Subject | Disposition |

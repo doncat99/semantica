@@ -66,7 +66,7 @@ class TestVectorStoreParallel(unittest.TestCase):
         metadata = [{"id": i} for i in range(num_docs)]
 
         def mock_embed_batch(texts):
-            return [np.full(self.dimension, float(i)) for i, _ in enumerate(texts)]
+            return [np.full(self.dimension, float(i + 1)) for i, _ in enumerate(texts)]
 
         with patch.object(self.store, "embed_batch", side_effect=mock_embed_batch):
             ids = self.store.add_documents(
@@ -88,7 +88,7 @@ class TestVectorStoreParallel(unittest.TestCase):
         documents = [f"doc_{i}" for i in range(num_docs)]
 
         with patch.object(self.store, "embed_batch") as mock_batch:
-            mock_batch.return_value = [np.zeros(self.dimension) for _ in range(num_docs)]
+            mock_batch.return_value = [np.ones(self.dimension) for _ in range(num_docs)]
 
             ids = self.store.add_documents(documents, parallel=False)
 
@@ -110,7 +110,7 @@ class TestVectorStoreParallel(unittest.TestCase):
 
         def slow_embed(texts):
             time.sleep(batch_delay)
-            return [np.zeros(self.dimension) for _ in texts]
+            return [np.ones(self.dimension) for _ in texts]
 
         with patch.object(self.store, "embed_batch", side_effect=slow_embed):
             start_seq = time.time()
@@ -134,7 +134,7 @@ class TestVectorStoreParallel(unittest.TestCase):
         documents = ["a", "b", "c"]
 
         with patch.object(self.store, "embed_batch") as mock_batch:
-            mock_batch.side_effect = lambda texts: [np.zeros(4) for _ in texts]
+            mock_batch.side_effect = lambda texts: [np.ones(4) for _ in texts]
 
             self.store.add_documents(documents, batch_size=100)
             self.assertEqual(mock_batch.call_count, 1)
