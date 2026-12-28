@@ -1080,8 +1080,12 @@ def _handle(req: dict) -> dict | None:
 
     if method == "resources/read":
         uri = params.get("uri", "")
-        data = _read_resource(uri)
-        text = json.dumps(data, ensure_ascii=False, indent=2)
+        try:
+            data = _read_resource(uri)
+            text = json.dumps(data, ensure_ascii=False, indent=2)
+        except Exception as exc:
+            log.exception("Resource %s raised", uri)
+            return err(-32603, str(exc))
         return ok({"contents": [{"uri": uri, "mimeType": "application/json", "text": text}]})
 
     if method == "prompts/list":

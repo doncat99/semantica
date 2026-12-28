@@ -183,9 +183,11 @@ class ResponseList(list):
 def _with_response_metadata(result, response):
     """Preserve provider usage across JSON parsing and typed validation."""
     raw = getattr(response, "_raw_response", response)
-    usage = raw.get("usage") if isinstance(raw, dict) else getattr(raw, "usage", None)
+    usage = getattr(raw, "usage", None)
+    if not hasattr(raw, "usage") and isinstance(raw, dict):
+        usage = raw.get("usage")
     cost = getattr(raw, "cost", None)
-    if cost is None and isinstance(raw, dict):
+    if not hasattr(raw, "cost") and isinstance(raw, dict):
         cost = raw.get("response_cost")
     hidden_params = getattr(raw, "_hidden_params", None) or {}
     if cost is None:
@@ -958,7 +960,7 @@ class OpenAIProvider(BaseProvider):
             self.logger.debug(
                 "[OpenAIProvider.generate_typed] Typed response received via native parse."
             )
-        return choice.message.parsed
+        return _with_response_metadata(choice.message.parsed, response)
 
     def generate_structured(self, prompt: str, **kwargs) -> Union[dict, list]:
         """Generate structured JSON output."""

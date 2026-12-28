@@ -132,3 +132,32 @@ def test_graph_lock_timeout_fails_closed_and_keeps_permanent_sidecar(tmp_path):
         release.set()
         holder.join(timeout=5)
     assert graph_lock_path(path).exists()
+
+
+def test_graph_lock_preserves_transaction_oserror_and_releases_lock(tmp_path):
+    path = tmp_path / "graph.json"
+    error = IsADirectoryError("graph source is a directory")
+    with pytest.raises(IsADirectoryError) as raised:
+        with graph_file_lock(path):
+            raise error
+    assert raised.value is error
+    with graph_file_lock(path, timeout=0):
+        pass
+
+
+def test_graph_lock_closes_descriptor_when_os_lock_fails(tmp_path, monkeypatch):
+    import semantica.context._graph_file_lock as owner
+
+    descriptors = []
+
+    def fail_lock(fd):
+        descriptors.append(fd)
+        raise OSError("lock unavailable")
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(owner, "_try_lock", fail_lock)
+        with pytest.raises(owner.GraphFileLockError, match="lock unavailable"):
+            with graph_file_lock(tmp_path / "graph.json"):
+                pytest.fail("failed lock must not enter transaction")
+    with pytest.raises(OSError):
+        os.fstat(descriptors[0])
