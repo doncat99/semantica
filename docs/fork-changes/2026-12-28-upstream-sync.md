@@ -1,0 +1,271 @@
+# Upstream synchronization through a branch-targeted PR
+
+- Record ID: 2026-12-28-upstream-sync
+- Date / author: 2026-12-28 / Codex
+- Status: verified-in-stated-scope; draft PR pending the explicit limitations below
+- Fork base revision: `cd561e679632dc5050223dd4667bdaf388a9bb3c`
+- Upstream reference: `e9645391bb4c69b77ea5b841aa5653ffa0835572`
+- Merge base: `39cf7216d2326b012436efebf8a227e82f37dd3b`
+- Related records: [previous bugfix batch](2026-12-01-upstream-bugfix-sync.md), [current-path assessment](2026-12-01-upstream-current-path-bugfixes.md), [security batch](2026-12-01-upstream-security-upgrades.md)
+- PR base: `codex/upstream-sync-20261228`; PR head: `codex/upstream-sync-20261228-changes`
+
+## Reason and scope
+
+The user requested a new branch from current fork main and synchronization using
+a pull request, explicitly targeting a branch instead of main. The published
+base branch is the exact inspected origin/main revision. Neither main nor a host
+dependency pin is changed. No merge commit or direct upstream merge is used:
+reviewed upstream patches are applied and adapted in this change branch.
+
+At inspection, Git ancestry reports 287 fork-only and 113 upstream-only commits.
+Ancestry alone overstates missing behavior: the first 38 upstream commits
+through `a71639c3` were already assessed and selectively ported in the records
+above. The new patch baseline is therefore `a71639c3..e9645391` (75 commits).
+The table below inventories all 113, including pending/excluded work.
+Because this is a patch port without upstream merge ancestry, GitHub's
+"commits behind" counter will not become zero after this PR.
+
+## Native capability assessment
+
+- Extraction: `semantic_extract/providers.py::OpenAIProvider` and
+  `semantic_publication_builder` remain the native owners. Preserve strict
+  Pydantic parsing, request recovery, grounded extraction and durable receipts.
+  No instructor path replaces the native typed parser.
+- Context: `ContextGraph.load_from_file`, `_PersistedGraphCache`,
+  `GraphSession` and MCP session access retain their existing ownership.
+  Preserve fork lazy exports, shared writer locks, read-only/source-path state
+  and always-on refresh. Do not restore retired temporal/storage owners.
+- Provenance: MCP now reads the configured `ProvenanceManager` store using one
+  native lineage snapshot, with explicit missing/invalid/integrity states.
+  Graph metadata and alternative-manager rereads are removed from this path.
+- Parsing/export: existing email, CSV, RDF, Arrow and Parquet owners receive
+  the upstream corrections. PDF and Docling reader ownership is unchanged.
+- New OHI integration delegates RDF parsing to `OntologyIngestor`; its optional
+  SDK is gated. No second ontology parser or product object system is added.
+- Callers inspected include Explorer HTTP routes/session, CLI, MCP tools,
+  generic extraction callers and native worker dispatch. Relevant existing
+  regressions and fork change records were inspected before resolving conflicts.
+
+## Approach and actual changes
+
+- Harden RDF/JSON-LD remote reads, SPARQL/Cypher/SQL parameters, SSRF and robots
+  handling, bounded enrichment dedup and authenticated HTTP build.
+- Add extra_body forwarding while preserving the strict typed-response schema
+  and nonstreaming behavior. Native service auth never accepts an environment
+  key or anonymous opt-in in place of its own key.
+- Port graph analytics/temporal fixes, Qdrant count/update/reopen, filtered
+  vector search, pipeline override isolation and relationship seed merging.
+- Port inline-content detection, CSV BOM/data-row windows, attachment/body
+  separation, zero character offsets, nested confidence and chunk spans.
+- Add optional provenance withdrawal screening to JSON snapshot restore and
+  annotation export/import in the existing GraphSession.
+- Add disposable directory-stat observations for graph-cache invalidation.
+  No inode/device reads, persisted identity changes or query-time full hashes
+  are introduced.
+- Refresh compatible Python, Explorer and workflow pins; keep custom
+  `docling-slim==2.149.0+ontoscience.1` and
+  `docling-ibm-models==4.0.4+ontoscience.3` release URLs.
+  General locks use the reviewed upstream LiteLLM 1.102.2,
+  cryptography 50.0.2 and OHI SDK 0.18.7 versions.
+- Extend PR-only CI/security/docs/CodeQL target filters to the synchronization
+  branch family; main push and artifact publication triggers retain their
+  existing boundaries.
+- Adapt upstream tests to fork contracts: nonzero offline vector fixtures,
+  explicit authenticated loopback exception in the outbound HTTP policy,
+  strict typed-provider mocks and current native provenance shape.
+
+### Contract, deletion and customer-data boundary
+
+No product version, worker protocol, persistent-schema revision or profile
+upgrade is incremented. Existing customer profiles are untouched. The optional
+withdrawal check is a native owner policy, not an old/new persistence reader.
+New annotation metadata travels through the current JSON import/export owner.
+No release artifact, worker platform bundle or OntoScience pin is published.
+
+Upstream performance tests referring to removed storage/temporal/concurrency
+owners are not restored. Upstream eager context exports, inode/device cache
+fields and generic-manager provenance fallbacks are not imported.
+
+## Previous batch assessment (38 commits)
+
+The December 1 bugfix record documents 19 adapted fixes, one temporal
+normalization fix already owned by the fork, 14 dependency/support/CI commits,
+two product behavior changes and two incidental metadata/merge commits.
+The current fork contains the subsequent native Explorer replace and
+MCP refresh implementations; those owners are preserved, not replaced with
+upstream's unlocked or optional-refresh alternatives.
+The security record documents the Python 3.11.5 floor and prior advisory fixes.
+These historical claims are references to those records; this PR does not
+claim a new platform-artifact validation of them.
+
+## Verification and limitations
+
+Local, isolated tests use temporary fixtures with
+`HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1`.
+
+- All changed Python test files: **1,864 passed, 21 skipped, 3 xpassed**,
+  24 passing subtests, 88.13 s. No failing test in that selection.
+  Non-strict existing xfail markers account for xpasses; no pass criteria
+  are relaxed here.
+- Native worker/build/recovery/result-identity/Docling/provenance selection:
+  **69 passed**, 11.22 s.
+- Earlier focused strict output/restore/cache/annotation/build auth run:
+  **74 passed**, 2.66 s; included behavior is also covered by the larger run.
+- CLI/outbound policy/reasoning/PDF ownership selection after fixture repair:
+  **585 passed, 3 skipped, 3 xpassed**, 57.58 s.
+- Explorer `npm ci --ignore-scripts` and `npm run build`: passed.
+- Explorer graph store/plugin/import-export selection: **10 passed**.
+- Explorer graph-workspace: **161 passed, 1 failed**. The failing minimap
+  assertion expects hardcoded `#0b1625`, while the baseline native owner
+  uses `var(--ws-surface)`. Both source and test are unchanged by this PR;
+  no baseline is silently promoted. The broader frontend suite is not green.
+- `uvx --from uv==0.13.7 uv lock --check`: passed after regeneration.
+  Main CI and open-ontologies locks are regenerated with their owner commands.
+- `git diff --check`: passed during validation; repeated before commit.
+
+### Explicit pending work / non-passes
+
+1. Upstream `9a125648` cannot be imported as-is: Transformers 5.25.0 requires
+   `huggingface-hub>=2.4,<3`, while the pinned fork Docling IBM wheel requires
+   `huggingface-hub>=0.23,<2`. The actual resolver rejected this combination.
+   Keep 5.17.0; a compatible Docling owner artifact and separate qualification
+   are required before claiming the Transformers advisory upgrade complete.
+2. `npm audit` reports four issues: parse5, jsdom and @types/jsdom (high),
+   and semver (moderate). This is audit evidence after the upstream update,
+   not an assertion that the updated dependencies are vulnerability-free.
+   Do not automatically accept a breaking npm audit fix or upstream's new
+   Python advisory waivers.
+3. Full repository Python tests, actual cloud/vector service calls, live OHI,
+   Linux/Windows native worker builds, Docker image scan, packaged OntoScience
+   acceptance and host integration have not run. A source PR is not artifact
+   qualification or deployment.
+4. Shared-auth native-service and HTTP build regressions: **13 passed**,
+   1.43 s, including rejection of environment/anonymous credentials for
+   a native service. Final uv lock check passed with 464 resolved packages.
+
+## Upstream merge assessment
+
+Disposition: **adapt** compatible behavior, retain named fork owners and
+**pending** the incompatible Transformers upgrade. Release-only metadata is
+**dropped**; existing version is retained. New upstream advisory waivers are
+not adopted. This PR must remain draft until reviewers resolve the stated
+dependency/security and baseline-test gaps or explicitly scope the delivery.
+No main merge or release is authorized by this record.
+
+## Commit inventory
+
+| Upstream commit | Subject | Disposition |
+| --- | --- | --- |
+| `e9645391` | docs(ontology): correct the reference page's SHACL and namespace examples (#2294) (#2307) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `5aa91606` | test(ingest): assert the import works instead of trusting two registries (#2293) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `bbe5da6a` | docs(reasoning): correct the last two docstring examples that cannot run (#2291) (#2292) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `8eed6c08` | docs(triplet_store): write the file with export(), not export_to_file() (#2294) (#2381) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `517ac32a` | docs(ingest): connect before ingesting in the EmailIngestor example (#2294) (#2373) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `049beb7a` | docs(context): load a pre-built graph through the graph, not AgentContext (#2294) (#2326) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `489829b5` | fix(context): include content digest in _PersistedGraphCache revision check (#2377) | Adapt cache invalidation: add directory mtime/ctime; do not restore inode/device identity or per-query whole-file hashing. |
+| `d50993e6` | fix(kg): include pagerank in calculate_all_centrality (#2375) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `2d753e3c` | fix(conflicts): compare most_recent timestamps as UTC datetimes (#2383) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `faf461d3` | fix(mcp): pre-filter retrieve_context by project in sqlite and inmemory (#2402) (#2406) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `75aa5582` | fix(mcp): match node labels from metadata in search_graph (#2405) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `22cb3d53` | fix(kg): only remove target edge and compare against baseline components in identify_bridges (#2378) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `79d08aeb` | fix(parse,ingest): keep attachments and trailing inline parts out of the email body (#2362) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `d3ee01b9` | fix(split): keep SemanticChunker overlap within chunk_size (#2400) (#2401) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `60d634ee` | test(change_management): scope perf-test bounds to the code under test (#2409) | Adapt applicable performance fixtures; keep retired owner tests removed. |
+| `29365cb2` | feat(explorer): carry annotations through JSON export/import (#2410) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `e2c94fe9` | fix(parse): read Excel CSV headers and count skip_rows/max_rows as data rows (#2345) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `6d2fbd37` | fix(ontology_version_manager): do not nest version IRI when reusing dict (#2333) (#2367) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `75167cd4` | fix(vector_store): return False from update_vectors when backend matches no id (#2376) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `d9e267d8` | fix(context): use _calculate_text_similarity in EntityLinker.find_by_text (#2370) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `d6c9bd9d` | fix(kg): replace NaN with 0.0 in pairwise correlation similarity (#2372) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `005db2f8` | fix(export): keep character offsets of zero in CSV and Arrow (#2240) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `7fae2608` | fix(export): read nested confidence in the Parquet exporter (#2239) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `a1a7ca30` | fix(kg): track running furthest end bound in validate_temporal_consistency (#2371) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `7abeda95` | fix(explorer): remove duplicate alignments routes (#2252) (#2280) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `9540d65b` | fix(cli): write init's LLM section where Config reads it, and stop implying the key was saved (#2224) (#2225) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `8d753288` | security(deps): bump the security-critical group across 1 directory with 2 updates (#2141) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `7e8425fb` | security(deps): bump pyarrow from 25.0.1 to 26.0.1 in the arrow-features group across 1 directory (#2117) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `98f76a7a` | security(deps): bump debugpy from 1.8.21 to 1.8.22 (#1880) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `a0378087` | deps(deps): bump pymilvus from 3.0.1 to 3.0.2 (#1959) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `fbd94d2d` | security(deps): bump google-crc32c from 1.8.0 to 1.9.1 (#1998) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `5a56f57e` | docker(deps): bump node from `2d984a1` to `5f34ae8` (#1638) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `7deccc7c` | security(deps-dev): bump @types/node in /explorer (#1886) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `0f0485ef` | security(deps-dev): bump @eslint/js from 9.39.4 to 10.0.1 in /explorer (#1618) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `0e6632b4` | security(deps): bump proto-plus from 1.28.4 to 1.29.0 (#1878) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `f74e57e3` | deps(deps): bump ollama from 0.6.2 to 0.6.5 (#1900) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `4eecec3c` | deps(deps): bump faker from 40.37.0 to 40.83.0 (#2094) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `5896c716` | security(deps): bump s3transfer from 0.19.2 to 0.19.4 (#2195) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `a93a749d` | security(deps): bump fonttools from 4.64.0 to 4.68.0 (#2197) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `0055a53b` | security(deps): bump tzdata from 2026.3 to 2026.6 (#2198) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `937b4040` | security(deps): bump distlib from 0.4.3 to 0.4.5 (#2267) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `f6c356fb` | security(deps): bump google-auth from 2.57.0 to 2.63.7 (#2268) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `d2c8aa1d` | security(deps): bump rpds-py from 2026.6.3 to 2026.9.1 (#2118) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `ade1957c` | security(deps): bump the explorer-frontend group across 1 directory with 14 updates (#2290) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `c3366014` | ci(deps): bump the github-actions group across 1 directory with 14 updates (#2390) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `f98ca0f0` | chore(deps): bump snowflake-connector-python from 5.1.0 to 5.2.0 (#2392) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `edd90bc8` | security(deps-dev): bump vite from 6.4.5 to 6.4.6 in /explorer (#2393) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `9a125648` | security(deps): bump transformers from 5.17.0 to 5.25.0 (#2397) | Pending: Transformers 5.25.0 conflicts with fork Docling huggingface-hub<2; retain 5.17.0. |
+| `4787693d` | security(deps): patch docutils, litellm and base-image OS packages (#2396) | Adapt compatible dependency and OS pins; do not import new vulnerability waivers. |
+| `c7a1d513` | fix(vector_store): add Qdrant count() and update(), reopen collection on reads (#2334) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `96e461ca` | docs: tighten prose in integrations and pgvector pages (#2235) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `e14a2848` | fix(pipeline): keep template overrides local (#2343) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `af4baa8d` | feat(llms): forward extra_body through OpenAI-compatible requests (#2311) | Adapt extra_body to fork native strict typed parse; reject response_format override. |
+| `fd4afe08` | fix(kg): add missing _relationship_key to TemporalGraphQuery (#2360) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `21529b3d` | fix(mcp): read get_provenance from the provenance store (#2283) | Adapt native ProvenanceManager lineage snapshot; remove upstream compatibility rereads. |
+| `d88c0ded` | fix(dedup): score name cosine from character pairs (#2269) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `37d8f088` | fix(parse): treat long inline content as content, not a file path (#2314) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `fa67060f` | fix(kg): score community modularity with the null model (#2318) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `c26d1098` | fix(seed): apply merge_strategy to relationships in integrate_with_extracted (#2315) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `c76a7c7a` | fix(vector-store): widen filtered hybrid search until k results match (#2266) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `946c9aa8` | feat(ingest): add OHI catalog ontology ingestor (#2322) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `eb6daea6` | feat(context): add opt-in withdrawal check to snapshot restore (#2323) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `187670fd` | fix(kg): use the Adamic-Adar score of one over log degree (#2270) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `e1afb5ef` | fix(split): track character spans directly in SemanticChunker (#2321) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `fef1bd31` | docs(security): list exact affected version ranges for each advisory (#2359) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `9424084e` | docs(security): list published advisories with their fixed versions (#2357) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `dd2a918d` | chore(release): prepare v0.8.0 (#2356) | Drop release metadata: keep current fork version 0.8.0; no release requested. |
+| `3ca6c352` | fix(explorer): patch cross-spawn, dompurify, minimatch and ws advisories (#2355) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `a158f41f` | test(security): fail on raw outbound HTTP that bypasses the SSRF guard (#2354) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `e78b2743` | fix(security): stop rdflib from fetching remote JSON-LD contexts and SPARQL SERVICE endpoints (#2352) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `f0598040` | fix(security): close remaining Cypher/SQL/SPARQL interpolation gaps (#2351) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `66afea45` | fix(security): guard robots.txt fetches and classify IPv6-embedded IPv4 (#2350) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `861b44f9` | fix(explorer): bound the work done by POST /api/enrich/dedup (#2349) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `c42876a9` | fix(server): require API-key auth on POST /build (#2348) | Adapt shared HTTP auth; preserve native-service key authority. |
+| `362a3085` | fix(deps): bump filelock to 4.3.3 and patch libzstd1 in the runtime image (#2346) | Adapt current upstream delta to native fork owners; see scope and verification. |
+| `a71639c3` | fix(normalize): keep the minus sign in normalize_quantity (#2306) | Already addressed/adapted in fork; see prior batch assessment below. |
+| `bc0261a2` | docs(llms): refresh Gemini integration model examples (#2308) | Already addressed/adapted in fork; see prior batch assessment below. |
+| `084a6d44` | fix(llms): record token counts for structured and typed calls (#2241) | Already addressed/adapted in fork; see prior batch assessment below. |
+| `6859d520` | fix(mcp): make abductive_reasoning accept strings and rules and return JSON (#2265) | Already addressed/adapted in fork; see prior batch assessment below. |
+| `01664d7b` | fix(llms): default Anthropic and Gemini to models their APIs still serve (#2301) | Already addressed/adapted in fork; see prior batch assessment below. |
+| `6ab8cfc0` | fix(split): honour chunk_overlap=0 and the split config defaults (#2284) | Already addressed/adapted in fork; see prior batch assessment below. |
+| `11dd4f17` | fix(deduplication): merge keep_last and ordered property rules in input order (#2296) | Already addressed/adapted in fork; see prior batch assessment below. |
+| `b3efeb5f` | fix(graph_store): let execute_query honour the caller's config (#2271) (#2297) | Already addressed/adapted in fork; see prior batch assessment below. |
+| `fe41a320` | fix(llms): default OpenAI calls to a model OpenAI still serves (#2289) | Already addressed/adapted in fork; see prior batch assessment below. |
+| `67041995` | fix(llms): name the OpenAI default model in one place | Already addressed/adapted in fork; see prior batch assessment below. |
+| `5709e86a` | Merge branch 'main' into fix/openai-served-default-model | Already addressed/adapted in fork; see prior batch assessment below. |
+| `9f5796bb` | Revise project title and description in README.md | Already addressed/adapted in fork; see prior batch assessment below. |
+| `fe339593` | docs(llms): name gpt-4o-mini as the OpenAI default | Already addressed/adapted in fork; see prior batch assessment below. |
+| `d57e97f8` | fix(llms): default OpenAI calls to a model OpenAI still serves | Already addressed/adapted in fork; see prior batch assessment below. |
+| `63eabcc2` | fix(deps): override semgrep's wcmatch pin to clear GHSA-53pm-wgxf-c6qf (#2287) | Already addressed/adapted in fork; see prior batch assessment below. |
+| `050abbe1` | docs(deps): stop using 454 for both the pattern match count and the target count | Already addressed/adapted in fork; see prior batch assessment below. |
+| `78dae001` | docs(deps): correct the wcmatch override rationale to measured numbers | Already addressed/adapted in fork; see prior batch assessment below. |
+| `e22bdd24` | fix(deps): override semgrep's wcmatch pin to clear GHSA-53pm-wgxf-c6qf | Already addressed/adapted in fork; see prior batch assessment below. |
+| `4d83266c` | fix(deps): bump soupsieve to 4.1.1 in the Checkov and benchmark lockfiles (#2281) | Already addressed/adapted in fork; see prior batch assessment below. |
+| `61c6675b` | ci: pin the build job to ubuntu-24.04 so Playwright can install Chromium (#2282) | Already addressed/adapted in fork; see prior batch assessment below. |
+| `066505cf` | docs(reasoning): correct three module docstring examples that cannot run (#2247) (#2248) | Already addressed/adapted in fork; see prior batch assessment below. |
+| `592aed03` | fix(ingest): export the six ingestors that were missing from the package (#2249) (#2250) | Already addressed/adapted in fork; see prior batch assessment below. |
+| `78061fa8` | fix(reasoning): export DeductiveReasoner and AbductiveReasoner from the package (#2243) (#2244) | Already addressed/adapted in fork; see prior batch assessment below. |
+| `23fc5bb8` | fix(context): normalize epoch to UTC and reject unparseable dates in state_at (#2204) (#2262) | Already addressed/adapted in fork; see prior batch assessment below. |
+| `3ebdb951` | fix(explorer): add mode=replace to POST /api/import so removed source… (#2237) | Already addressed/adapted in fork; see prior batch assessment below. |
+| `8432c869` | fix(reasoning): instantiate ReteEngine conclusions with matched bindings (#2234) | Already addressed/adapted in fork; see prior batch assessment below. |
+| `6c9378e5` | fix(agno): forward entities and relations to GraphBuilder in the schema it reads (#2233) | Already addressed/adapted in fork; see prior batch assessment below. |
+| `6d128323` | fix(triplet_store): keep literal datatype and language in get_triplets (#2232) | Already addressed/adapted in fork; see prior batch assessment below. |
+| `86220757` | fix(graph_store): name FalkorDB and Neptune property parameters by position (#2230) | Already addressed/adapted in fork; see prior batch assessment below. |
+| `58097eb7` | fix(deps): raise the Python floor to 3.11.5 and clear the soupsieve advisories (#2261) | Already addressed/adapted in fork; see prior batch assessment below. |
+| `33e1381e` | test(matrix): read both entries of the Install Matrix from the raw list | Already addressed/adapted in fork; see prior batch assessment below. |
+| `b87ff61f` | docs: restate the 3.11.5 floor everywhere it is declared | Already addressed/adapted in fork; see prior batch assessment below. |
+| `f191b5a8` | fix(deps): bump soupsieve to 4.1.1 and tornado to 6.6.1 | Already addressed/adapted in fork; see prior batch assessment below. |
+| `8d410b5e` | fix(python): require 3.11.5 instead of 3.11 | Already addressed/adapted in fork; see prior batch assessment below. |
+| `1e14db0a` | feat(mcp): add opt-in persisted graph file refresh (#1994) | Already addressed/adapted in fork; see prior batch assessment below. |
+| `ee3bb932` | fix(security): clear open code scanning and Dependabot alerts (#2242) | Already addressed/adapted in fork; see prior batch assessment below. |
+| `c9ac9c6f` | chore(security): drop the opentelemetry-api advisory acceptance | Already addressed/adapted in fork; see prior batch assessment below. |
+| `d0f1dd8f` | fix(security): clear open code scanning and Dependabot alerts | Already addressed/adapted in fork; see prior batch assessment below. |

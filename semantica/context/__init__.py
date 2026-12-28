@@ -122,6 +122,7 @@ _MODULE_EXPORTS = {
     'entity_linker': 'EntityLink EntityLinker LinkedEntity',
     'erasure': 'ErasureCoordinator ErasureReceipt',
     'truth_maintenance_filter': 'TruthMaintenanceContextFilter',
+    'withdrawal_check': 'WithdrawalPolicy SourceVersion RestoreRefusedError RestoreUncertainError',
     'decision_models': 'Decision Policy PolicyException Precedent ApprovalChain',
     'decision_recorder': 'DecisionRecorder',
     'decision_query': 'DecisionQuery',
@@ -175,6 +176,10 @@ __all__ = [
     "RetrievedContext",
     "TemporalGraphRetriever",
     "TruthMaintenanceContextFilter",
+    "WithdrawalPolicy",
+    "SourceVersion",
+    "RestoreRefusedError",
+    "RestoreUncertainError",
     # Cross-store erasure
     "ErasureCoordinator",
     "ErasureReceipt",

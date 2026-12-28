@@ -12,6 +12,8 @@ class _FileRevision(NamedTuple):
     size: int
     modified_ns: int
     changed_ns: int
+    directory_modified_ns: int
+    directory_changed_ns: int
 
 
 class _PersistedGraphCache:
@@ -32,10 +34,13 @@ class _PersistedGraphCache:
             return None
         if not stat.S_ISREG(source.st_mode):
             raise OSError("The configured graph source is not a regular file.")
+        directory = os.stat(os.path.dirname(os.path.abspath(path)))
         return _FileRevision(
             source.st_size,
             source.st_mtime_ns,
             source.st_ctime_ns,
+            directory.st_mtime_ns,
+            directory.st_ctime_ns,
         )
 
     def get_graph(self, graph: Optional[Any], path: str) -> Any:
