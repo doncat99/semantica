@@ -300,6 +300,15 @@ def _effective_extraction_context_budget(relay, extraction_spec=None, formula_se
     repeatedly starting at the directory's potentially overstated capacity.
     """
     configured = _input_token_budget(relay)
+    # Large structured responses need room for the JSON payload itself.  With
+    # the default 4k response reservation, using the whole remaining context
+    # for source text makes the first request predictably truncate and forces
+    # expensive recursive bisection.  Keep production sized response budgets
+    # bounded by their reservation up front; tiny synthetic budgets retain the
+    # existing exact test behavior and are already covered by the splitter.
+    output_reservation = getattr(relay, 'max_output_tokens', None)
+    if type(output_reservation) is int and output_reservation >= 2048:
+        configured = min(configured, output_reservation)
     state = _adaptive_budget_state(relay, extraction_spec, formula_semantics)
     if not isinstance(state, dict):
         return configured
