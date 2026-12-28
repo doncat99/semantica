@@ -88,7 +88,6 @@ class _BuildDraining(SemanticArtifactError):
 
 class _BuildDrain:
     """Stop unpaid work while allowing admitted requests to persist their results."""
-
     def __init__(self):
         self.stopped = threading.Event()
         self.lock = threading.Lock()
@@ -106,6 +105,21 @@ class _BuildDrain:
         check_query_cancellation()
         if self.stopped.is_set():
             raise _BuildDraining()
+
+
+_ADAPTIVE_EXTRACTION_FAILURE_CODES = frozenset({
+    "MODEL_CONTEXT_BUDGET_EXCEEDED",
+    "MODEL_OUTPUT_TRUNCATED",
+})
+
+
+def _is_adaptive_extraction_failure(error):
+    """Keep extraction-local budget failures available to the window splitter."""
+    from .semantic_extract.providers import BaseProvider
+    return any(
+        getattr(cause, "code", None) in _ADAPTIVE_EXTRACTION_FAILURE_CODES
+        for cause in BaseProvider._error_chain(error)
+    )
 
 
 _active_build_drain: ContextVar[Any] = ContextVar('active_build_drain', default=None)
@@ -1255,7 +1269,8 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
             except Exception as error:
                 interrupted = any(getattr(cause, 'code', None) == 'BUILD_DRAINING'
                                   for cause in BaseProvider._error_chain(error))
-                if not interrupted and BaseProvider._is_permanent_failure(error):
+                adaptive_extraction = stage == "extracting" and _is_adaptive_extraction_failure(error)
+                if not interrupted and not adaptive_extraction and BaseProvider._is_permanent_failure(error):
                     drain.stop(error)
                 with lock:
                     row["inFlightChunks"] -= len(item) if stage == "embedding" else 1
@@ -1528,7 +1543,8 @@ def _relay_json(relay: Any, payload: dict[str, Any], operation: str, *, business
             return result
         except Exception as error:
             from .semantic_extract.providers import BaseProvider
-            if drain is not None and BaseProvider._is_permanent_failure(error):
+            adaptive_extraction = operation == "structured_extraction" and _is_adaptive_extraction_failure(error)
+            if drain is not None and not adaptive_extraction and BaseProvider._is_permanent_failure(error):
                 drain.stop(error)
             raise
         finally:

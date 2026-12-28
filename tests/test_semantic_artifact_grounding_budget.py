@@ -261,6 +261,22 @@ def test_fixed_context_model_budget_failure_adaptively_splits_before_model_call(
     assert all(len(item[2]) <= 4 for item in calls)
 
 
+def test_adaptive_extraction_budget_failure_does_not_stop_the_build_drain(monkeypatch):
+    drain = pipeline._BuildDrain()
+    error = pipeline.SemanticArtifactError(
+        'input over budget', code='MODEL_CONTEXT_BUDGET_EXCEEDED', retryable=False)
+    monkeypatch.setattr(pipeline, '_relay_uncached', lambda *_: (_ for _ in ()).throw(error))
+    token = pipeline._active_build_drain.set(drain)
+    try:
+        with pytest.raises(pipeline.SemanticArtifactError) as failure:
+            pipeline._relay_json(SimpleNamespace(base_url='http://relay', binding_id='test', model_id='test',
+                authorization_env='TEST_TOKEN'), {}, 'structured_extraction')
+        assert failure.value.code == 'MODEL_CONTEXT_BUDGET_EXCEEDED'
+        assert not drain.stopped.is_set()
+    finally:
+        pipeline._active_build_drain.reset(token)
+
+
 def test_output_truncation_splits_only_the_failing_batch_and_preserves_prior_acceptance(monkeypatch):
     first, failing = {'ref': 'already-accepted'}, {'ref': 'truncated'}
     calls = []
