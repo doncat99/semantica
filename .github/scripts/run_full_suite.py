@@ -36,7 +36,7 @@ def run(root: Path, scope: str) -> int:
     failed = []
     for name, paths in groups(root, scope):
         print(f"::group::Full suite: {name}", flush=True)
-        command = [sys.executable, "-m", "pytest", "-q", *paths, "--tb=short", "--durations=10",
+        command = [sys.executable, "-m", "pytest", "-q", *paths, "--tb=short", "--durations=10", "-rfEX",
                    *[f"--ignore=tests/integrations/{name}" for name in DEDICATED_INTEGRATIONS],
                    *deselect]
         result = subprocess.run(command, cwd=root, check=False)

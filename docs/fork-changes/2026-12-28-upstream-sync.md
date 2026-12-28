@@ -601,3 +601,10 @@ propagation. A complete replay of this process layout remains pending.
 These are source/tool/test corrections, with no product or persisted-contract
 version change and no customer-data writes. The prior dependency advisories
 remain unresolved; no security waiver or main merge is introduced.
+
+The first bounded root group passes 1,287 tests with four stale xpasses.
+A strict-CI focused replay confirms five obsolete expected-failure entries:
+Arrow and vector-store progress plus three CLI multi-format output checks now
+pass. Remove those entries so they gate normally; retain every other existing
+expected failure. Add explicit failure/error/xpass summaries to each runner
+group. The complete bounded replay and clean Linux results remain pending.
