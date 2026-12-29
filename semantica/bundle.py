@@ -356,6 +356,7 @@ def prune_worker_runtime(root: Path) -> dict:
                   *(python / "lib").glob("libpython*.a"),
                   *python.glob("libs/python*.lib")]
     stdlibs = [*python.glob("lib/python*"), python / "Lib"]
+    development_reasons = {}
     for stdlib in stdlibs:
         candidates.extend(stdlib / name for name in ("ensurepip", "idlelib", "turtledemo", "test"))
     sites = [stdlib / "site-packages" for stdlib in stdlibs if stdlib.is_dir()]
@@ -373,6 +374,30 @@ def prune_worker_runtime(root: Path) -> dict:
         # No worker/dependency consumer uses Haar object detection. Preserve the
         # data module and every other resource, including OCR weights/fonts.
         candidates.extend(sorted((site / "cv2/data").glob("haarcascade_*.xml")))
+        # These prebuilt wheels execute Python/native modules, not type-checker
+        # stubs or Cython build inputs. Leave other packages and JIT templates alone.
+        for package in ("torch", "numpy", "scipy", "pandas", "sklearn", "cv2", "lxml", "uvloop"):
+            for path in sorted((site / package).rglob("*")):
+                if not path.is_file() or any(
+                    part.lower().startswith(("license", "copying", "notice"))
+                    for part in path.relative_to(site).parts
+                ):
+                    continue
+                reason = None
+                if path.suffix == ".pyi":
+                    reason = "type-checker-stub"
+                elif package in {"numpy", "scipy", "pandas", "sklearn", "lxml", "uvloop"} and (
+                    path.suffix in {".pyx", ".pxd", ".pxi"}
+                    or package == "lxml" and path.suffix == ".h"
+                ):
+                    reason = "precompiled-extension-source"
+                if reason:
+                    candidates.append(path)
+                    development_reasons[path] = reason
+        for name in ("protoc", "protoc.exe", "protoc-3.13.0.0"):
+            path = site / "torch/bin" / name
+            candidates.append(path)
+            development_reasons[path] = "build-only-protobuf-compiler"
     removed, total = [], 0
     for path in candidates:
         if not path.exists():
@@ -384,7 +409,7 @@ def prune_worker_runtime(root: Path) -> dict:
             size = path.stat().st_size
             path.unlink()
         relative = path.relative_to(root).as_posix()
-        reason = ("unused-opencv-haar-cascade" if "/cv2/data/haarcascade_" in relative
+        reason = development_reasons.get(path) or ("unused-opencv-haar-cascade" if "/cv2/data/haarcascade_" in relative
                   else "test-suite" if "tests" in path.parts else "development-input")
         removed.append({"path": relative, "bytes": size, "reason": reason})
         total += size
@@ -628,6 +653,14 @@ def build_bundle(*, python_root: Path, wheel: Path, models_root: Path, output: P
         size_reduction["nativeSymbols"] = strip_macos_runtime_symbols(output)
     (output / "size-reduction.json").write_text(json.dumps(size_reduction, indent=2) + "\n")
     validate_macos_headless_runtime(output)
+    return seal_bundle_inventory(output)
+
+
+def seal_bundle_inventory(output: Path) -> dict:
+    """Inventory a fully assembled private bundle using the canonical recipe."""
+    output = output.resolve()
+    python_name = "python.exe" if os.name == "nt" else "bin/python3"
+    python = output / "python" / python_name
     # CPython -I removes ambient Python paths; -B keeps the immutable tree clean.
     probe = subprocess.run([str(python), "-I", "-B", "-c",
         "import json; from semantica.semantic_artifact_schema import build_request_json_schema; print(json.dumps(build_request_json_schema(), sort_keys=True, separators=(',', ':')))"],
@@ -656,7 +689,7 @@ def build_bundle(*, python_root: Path, wheel: Path, models_root: Path, output: P
                 shutil.copy2(target, item)
     remove_generated_bytecode(output)
     for item in sorted(output.rglob("*"), key=lambda path: path.relative_to(output).as_posix()):
-        if item.is_file():
+        if item.is_file() and item != output / "manifest.json":
             manifest["files"].append({"path": item.relative_to(output).as_posix(), "size": item.stat().st_size, "sha256": digest_file(item)})
     closure = subprocess.run([str(python), "-I", "-B", "-c",
         "import json,sys; from pathlib import Path; from semantica.bundle import parser_dependency_files,parser_console_script_files; "

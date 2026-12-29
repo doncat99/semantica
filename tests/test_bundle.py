@@ -16,6 +16,28 @@ from semantica.bundle import (
 )
 
 
+def test_bundle_sealing_is_idempotent_and_never_inventories_its_own_manifest(tmp_path, monkeypatch):
+    import json
+    import semantica.bundle as bundle
+
+    runtime = tmp_path / "python/bin/python3"
+    runtime.parent.mkdir(parents=True)
+    runtime.write_bytes(b"private runtime")
+    (tmp_path / "manifest.json").write_text("previous inventory")
+
+    def probe(command, **kwargs):
+        if "build_request_json_schema" in command[-1]:
+            return SimpleNamespace(stdout='{"schema": "current"}')
+        return SimpleNamespace(stdout=json.dumps({"dependencies": [], "scripts": []}))
+
+    monkeypatch.setattr(bundle.subprocess, "run", probe)
+    first = bundle.seal_bundle_inventory(tmp_path)
+    second = bundle.seal_bundle_inventory(tmp_path)
+    assert first == second
+    assert [item["path"] for item in second["files"]] == ["python/bin/python3"]
+    bundle.verify_bundle_inventory(tmp_path, second)
+
+
 @pytest.mark.parametrize("site_packages", ["lib/python3.12/site-packages", "Lib/site-packages"])
 def test_worker_model_pruning_removes_only_unused_and_identical_models(tmp_path, site_packages):
     from semantica.bundle import prune_worker_models
@@ -502,6 +524,45 @@ def test_worker_prunes_development_payload_without_removing_shared_runtime(tmp_p
     assert all(not (tmp_path / name).exists() for name in removed)
     assert all((tmp_path / name).read_bytes() == (
         b"Name: pymupdf\nVersion: 1\n" if name.endswith("/METADATA") else b"payload") for name in kept)
+    assert prune_worker_runtime(tmp_path)["bytesRemoved"] == 0
+
+
+@pytest.mark.parametrize("stdlib", ["lib/python3.12", "Lib"])
+def test_worker_prunes_reviewed_wheel_development_files_only(tmp_path, stdlib):
+    from semantica.bundle import prune_worker_runtime
+
+    site = tmp_path / "python" / stdlib / "site-packages"
+    removed = {
+        "torch/bin/protoc", "torch/bin/protoc-3.13.0.0", "torch/bin/protoc.exe",
+        "torch/_C/__init__.pyi", "numpy/__init__.pyi", "scipy/linalg/cython_blas.pxd",
+        "sklearn/tree/_tree.pyx", "pandas/_libs/interval.pxd", "cv2/__init__.pyi",
+        "lxml/etree.pyx", "lxml/includes/etree_defs.h", "uvloop/loop.pyx",
+    }
+    kept = {
+        "torch/bin/torch_shm_manager", "torch/bin/protoc-future",
+        "torch/__init__.py", "torch/_C.so", "torch/lib/libtorch_cpu.dylib",
+        "torch/py.typed", "torch/testing/_comparison.py",
+        "numpy/_core/_multiarray_umath.pyd", "scipy/linalg/_fblas.so",
+        "lxml/includes/__init__.py", "lxml/etree.so", "uvloop/loop.pyd",
+        "torchgen/packaged/autograd/templates/python_variable_methods.cpp",
+        "vendor/runtime.pyi", "vendor/template.pyx", "vendor/api.h",
+        "numpy/LICENSE.h", "lxml/includes/LICENSE.txt", "torch/licenses/NOTICE.pyi",
+        "numpy-1.dist-info/METADATA", "numpy-1.dist-info/licenses/LICENSE.pyi",
+    }
+    for name in removed | kept:
+        path = site / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"Name: numpy\nVersion: 1\n" if name.endswith("/METADATA") else b"payload")
+    report = prune_worker_runtime(tmp_path)
+    assert all(not (site / name).exists() for name in removed)
+    assert all((site / name).is_file() for name in kept)
+    assert report["bytesRemoved"] == len(removed) * len(b"payload")
+    assert {item["reason"] for item in report["removedPaths"]} == {
+        "build-only-protobuf-compiler", "type-checker-stub", "precompiled-extension-source"}
+    rows = {item["path"]: item for item in report["dependencyAudit"]["files"]}
+    prefix = f"python/{stdlib}/site-packages/"
+    assert not rows[prefix + "numpy/__init__.pyi"]["retained"]
+    assert rows[prefix + "numpy/__init__.pyi"]["removalReason"] == "type-checker-stub"
     assert prune_worker_runtime(tmp_path)["bytesRemoved"] == 0
 
 
