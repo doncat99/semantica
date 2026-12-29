@@ -6,7 +6,7 @@ Two integration paths:
 
 1. **MCP (recommended)** — ``OpenClawMCPConfig`` emits the ``mcporter.json``
    snippet that wires Semantica's MCP server into the OpenClaw Gateway.
-   All 15 Semantica MCP tools become native OpenClaw agent tools with no
+   All 22 Semantica MCP tools become native OpenClaw agent tools with no
    extra code.
 
 2. **REST** — ``OpenClawKGTool`` is a plain Python class that calls the
@@ -33,7 +33,7 @@ class OpenClawMCPConfig:
     ----------
     server_command:
         Shell command used to launch the Semantica MCP server.
-        Defaults to ``"python -m semantica.mcp_server"``.
+        Defaults to ``"python -m semantica_mcp.mcp"``.
     transport:
         MCP transport protocol.  OpenClaw supports ``"stdio"`` (default)
         and ``"sse"``.
@@ -50,7 +50,7 @@ class OpenClawMCPConfig:
 
     def __init__(
         self,
-        server_command: str = "python -m semantica.mcp_server",
+        server_command: str = "python -m semantica_mcp.mcp",
         transport: str = "stdio",
         name: str = "semantica",
     ) -> None:

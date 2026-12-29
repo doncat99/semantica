@@ -16,7 +16,7 @@ Two integration paths are available:
 ### 1. Start the Semantica MCP server
 
 ```bash
-python -m semantica.mcp_server
+python -m semantica_mcp.mcp
 ```
 
 ### 2. Add to `mcporter.json`
@@ -26,7 +26,7 @@ python -m semantica.mcp_server
   "mcpServers": {
     "semantica": {
       "command": "python",
-      "args": ["-m", "semantica.mcp_server"],
+      "args": ["-m", "semantica_mcp.mcp"],
       "transport": "stdio"
     }
   }
@@ -39,7 +39,7 @@ python -m semantica.mcp_server
 openclaw gateway restart
 ```
 
-All **15 Semantica tools** are now available to any OpenClaw agent:
+All **22 Semantica tools** are now available to any OpenClaw agent:
 
 | Tool | What it does |
 |---|---|

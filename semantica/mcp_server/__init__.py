@@ -1136,4 +1136,16 @@ def _run_stdio():
 
 
 def main():
-    _run_stdio()
+    """Run the canonical modular MCP server.
+
+    ``semantica.mcp_server`` remains the published console entry point and
+    compatibility import, but the executable runtime is owned by
+    ``semantica_mcp.mcp``.  Keeping this delegation here prevents the two
+    historical MCP implementations from advertising different tool catalogs
+    when users invoke ``semantica-mcp`` or ``python -m semantica.mcp_server``.
+    The private helpers above remain available to the existing unit tests while
+    callers move to the single public runtime contract.
+    """
+    from semantica_mcp.mcp.server import main as canonical_main
+
+    canonical_main()

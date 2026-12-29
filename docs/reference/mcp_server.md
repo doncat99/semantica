@@ -4,9 +4,9 @@ description: "Model Context Protocol server: expose Semantica's full capability 
 icon: "plug"
 ---
 
-**`semantica.mcp_server`** exposes Semantica's knowledge graph, decision intelligence, semantic extraction, and reasoning capabilities as an [MCP (Model Context Protocol)](https://modelcontextprotocol.io) **server over stdio**:
+**`semantica_mcp.mcp`** exposes Semantica's knowledge graph, decision intelligence, semantic extraction, and reasoning capabilities as an [MCP (Model Context Protocol)](https://modelcontextprotocol.io) **server over stdio**:
 
-- 15 MCP tools exposed: extract entities, query graph, record decisions, run reasoning, export results
+- 22 MCP tools exposed: extract entities, query graph, record decisions, run reasoning, export results
 - No Python code required after launch: configure once, use from any MCP-aware client
 - Compatible with Claude Desktop, Windsurf, Cline, Continue, VS Code, Roo Code, Cursor
 
@@ -27,11 +27,11 @@ icon: "plug"
 # Or run directly
 semantica-mcp
 # or
-python -m semantica.mcp_server
+python -m semantica_mcp.mcp
 ```
 
 <Tip>
-  `semantica.mcp_server` is a **stdio server process**, not a Python library. It exposes no importable classes: all interaction happens through MCP tool calls from a connected AI client.
+  `semantica_mcp.mcp` is the canonical **stdio server process**; `semantica.mcp_server` remains a compatibility alias, not a Python library. It exposes no importable classes: all interaction happens through MCP tool calls from a connected AI client.
 </Tip>
 
 <Warning>
@@ -40,7 +40,7 @@ python -m semantica.mcp_server
 
 ## What You Get
 
-- **15 MCP Tools** — Extract entities, extract relations, record decisions, query decisions, find precedents, trace causal chains, add entities, add relationships, run analytics, summarise graph, run reasoning, export graph, query the live graph, update nodes, archive nodes.
+- **22 MCP Tools** — Extraction, decision intelligence, graph operations, reasoning, export, provenance, and document retrieval. The canonical `tools/list` registry is the source of truth for the exact names and schemas.
 - **3 Readable Resources** — Live graph JSON (`semantica://graph/summary`), decision list, and schema/version info: readable by any MCP client.
 - **Zero Infrastructure** — Runs over stdio: no server, no port, no Docker required. One config block to activate in any MCP client.
 - **Persistent Graphs** — Point `SEMANTICA_KG_PATH` at a saved graph file to reload it automatically on every server startup.
@@ -101,7 +101,7 @@ The MCP server is included in the base install: no extras required.
       "mcpServers": {
         "semantica": {
           "command": "python",
-          "args": ["-m", "semantica.mcp_server"]
+          "args": ["-m", "semantica_mcp.mcp"]
         }
       }
     }
@@ -134,7 +134,7 @@ The MCP server is included in the base install: no extras required.
     semantica-mcp
 
     # Or via Python module
-    python -m semantica.mcp_server
+    python -m semantica_mcp.mcp
 
     # Send a JSON-RPC initialize message to confirm it's working
     echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}' | semantica-mcp
@@ -153,7 +153,7 @@ The MCP server is included in the base install: no extras required.
 
 ### Persisted graph refresh and writer coordination
 
-Both MCP entry points (`python -m semantica.mcp_server` and `python -m semantica_mcp.mcp`) acquire the graph's permanent sidecar lock before checking the configured file revision. Changed revisions are loaded into a fresh `ContextGraph` before graph operations; unchanged files reuse the cached graph. Missing, invalid, or changing sources refuse the operation and can be repaired while the MCP process stays running. An initially missing or empty destination still starts with an empty graph. Refresh is always enabled when `SEMANTICA_KG_PATH` is configured.
+Both MCP entry points (`python -m semantica_mcp.mcp` and `python -m semantica.mcp_server`) acquire the graph's permanent sidecar lock before checking the configured file revision. Changed revisions are loaded into a fresh `ContextGraph` before graph operations; unchanged files reuse the cached graph. Missing, invalid, or changing sources refuse the operation and can be repaired while the MCP process stays running. An initially missing or empty destination still starts with an empty graph. Refresh is always enabled when `SEMANTICA_KG_PATH` is configured.
 
 ### Provenance queries
 
@@ -181,7 +181,7 @@ For example, a scheduled publisher can atomically replace the configured JSON sn
 </Warning>
 
 <Tip>
-  **Enable debug logging for troubleshooting.** Set `SEMANTICA_LOG_LEVEL=DEBUG` in your MCP client's `env` block, or run `python -m semantica.mcp_server` directly and inspect stderr output.
+  **Enable debug logging for troubleshooting.** Set `SEMANTICA_LOG_LEVEL=DEBUG` in your MCP client's `env` block, or run `python -m semantica_mcp.mcp` directly and inspect stderr output.
 </Tip>
 
 ## Tools

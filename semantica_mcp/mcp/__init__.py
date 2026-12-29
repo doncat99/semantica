@@ -6,8 +6,8 @@ construction, semantic extraction, decision intelligence, reasoning, analytics,
 and export capabilities as MCP tools and resources.
 
 Run the server:
-    python -m mcp.server        # from repo root
-    python -m semantica.mcp_server  # alias inside installed package
+    python -m semantica_mcp.mcp  # canonical modular server
+    python -m semantica.mcp_server  # compatibility alias
 
 Configure in Claude Desktop, Windsurf, Cline, Continue, VS Code:
     {

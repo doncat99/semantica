@@ -8,12 +8,12 @@ Connects Claude Code, Cursor, Windsurf, Cline, Continue, VS Code (GitHub Copilot
 ## Quick start
 
 ```bash
-# From the repo root — no extra install flag needed; the root mcp/ package is
+# From the repo root — no extra install flag needed; the modular package is
 # part of the repository and does not require an external MCP SDK.
 pip install -e .
 
 # Test the server (type a JSON-RPC request, press Enter)
-python -m mcp
+python -m semantica_mcp.mcp
 ```
 
 Or point your AI tool at it (see per-tool configs below).
@@ -26,7 +26,7 @@ Or point your AI tool at it (see per-tool configs below).
 Log/debug output goes to `stderr` only.
 
 ```
-python -m mcp [--debug]
+python -m semantica_mcp.mcp [--debug]
 ```
 
 ---
@@ -114,34 +114,26 @@ Both files use the same `mcpServers` structure:
   "mcpServers": {
     "semantica": {
       "command": "python",
-      "args": ["-m", "mcp"],
-      "env": {
-        "PYTHONPATH": "/path/to/semantica"
-      }
+      "args": ["-m", "semantica_mcp.mcp"]
     }
   }
 }
 ```
 
-> **Why `PYTHONPATH`?**  The root `mcp/` package is intentionally not included in
-> the installed wheel, so `python -m mcp` only works when the repository is on
-> Python's import path.  Setting `PYTHONPATH` here ensures this works regardless
-> of the working directory Claude uses when it launches the server.
+> The `semantica_mcp.mcp` package is included in the installed wheel, so this module
+> form works from any working directory. Set `cwd` only when you want to control
+> the graph file or other relative paths.
 
 Or add it via the CLI (user scope):
 
 ```bash
-claude mcp add --scope user semantica \
-  -e PYTHONPATH=/path/to/semantica \
-  -- python -m mcp
+claude mcp add --scope user semantica -- python -m semantica_mcp.mcp
 ```
 
 Or for project scope (omit `--scope user`):
 
 ```bash
-claude mcp add semantica \
-  -e PYTHONPATH=/path/to/semantica \
-  -- python -m mcp
+claude mcp add semantica -- python -m semantica_mcp.mcp
 ```
 
 ---
@@ -153,7 +145,7 @@ claude mcp add semantica \
   "mcpServers": {
     "semantica": {
       "command": "python",
-      "args": ["-m", "mcp"],
+      "args": ["-m", "semantica_mcp.mcp"],
       "cwd": "/path/to/semantica"
     }
   }
@@ -169,7 +161,7 @@ claude mcp add semantica \
   "mcpServers": {
     "semantica": {
       "command": "python",
-      "args": ["-m", "mcp"],
+      "args": ["-m", "semantica_mcp.mcp"],
       "cwd": "/path/to/semantica"
     }
   }
@@ -187,7 +179,7 @@ In your VS Code `settings.json`:
   "cline.mcpServers": {
     "semantica": {
       "command": "python",
-      "args": ["-m", "mcp"],
+      "args": ["-m", "semantica_mcp.mcp"],
       "cwd": "/path/to/semantica"
     }
   }
@@ -204,7 +196,7 @@ In your VS Code `settings.json`:
     {
       "name": "semantica",
       "command": "python",
-      "args": ["-m", "mcp"],
+      "args": ["-m", "semantica_mcp.mcp"],
       "cwd": "/path/to/semantica"
     }
   ]
@@ -221,7 +213,7 @@ In your VS Code `settings.json`:
     "semantica": {
       "type": "stdio",
       "command": "python",
-      "args": ["-m", "mcp"],
+      "args": ["-m", "semantica_mcp.mcp"],
       "cwd": "${workspaceFolder}"
     }
   }
@@ -239,7 +231,7 @@ Add to your Q Developer MCP config:
   "mcpServers": {
     "semantica": {
       "command": "python",
-      "args": ["-m", "mcp"],
+      "args": ["-m", "semantica_mcp.mcp"],
       "cwd": "/path/to/semantica"
     }
   }
@@ -259,9 +251,9 @@ Add to your Q Developer MCP config:
 ## Package structure
 
 ```
-mcp/
+semantica_mcp/mcp/
 ├── __init__.py          # Package entry, re-exports SemanticaMCPServer + main
-├── __main__.py          # python -m mcp entry point
+├── __main__.py          # python -m semantica_mcp.mcp entry point
 ├── server.py            # SemanticaMCPServer class + stdio event loop
 ├── session.py           # Lazy ContextGraph singleton (get_graph / reset_graph)
 ├── schemas.py           # JSON Schema definitions for all tool inputs
