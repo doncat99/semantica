@@ -461,6 +461,48 @@ def test_worker_runtime_pruning_preserves_inference_and_metadata(tmp_path):
         assert (tmp_path / name).read_bytes() == data
 
 
+@pytest.mark.parametrize("stdlib", ["lib/python3.12", "Lib"])
+def test_worker_prunes_development_payload_without_removing_shared_runtime(tmp_path, stdlib):
+    from semantica.bundle import prune_worker_runtime
+
+    removed = {
+        "python/lib/libpython3.12.a",
+        "python/libs/python312.lib",
+        "python/lib/pkgconfig/python-3.12.pc",
+        f"python/{stdlib}/ensurepip/_bundled/pip.whl",
+        f"python/{stdlib}/test/support/__init__.py",
+        f"python/{stdlib}/idlelib/editor.py",
+        f"python/{stdlib}/turtledemo/demo.py",
+        f"python/{stdlib}/site-packages/numpy/_core/include/numpy/arrayobject.h",
+        f"python/{stdlib}/site-packages/numpy/_core/lib/libnpymath.a",
+        f"python/{stdlib}/site-packages/numpy/random/lib/libnpyrandom.a",
+        f"python/{stdlib}/site-packages/pymupdf/mupdf-devel/include/mupdf/fitz.h",
+    }
+    kept = {
+        "python/bin/python3", "python/python.exe", "python/python312.dll",
+        "python/lib/libpython3.12.so", "python/lib/libpython3.12.dylib",
+        "python/libs/vendor.lib",
+        f"python/{stdlib}/sysconfig.py",
+        f"python/{stdlib}/unittest/__init__.py",
+        f"python/{stdlib}/doctest.py",
+        f"python/{stdlib}/site-packages/vendor/test/runtime.py",
+        f"python/{stdlib}/site-packages/numpy/_core/_multiarray_umath.so",
+        f"python/{stdlib}/site-packages/pymupdf/libmupdf.dylib",
+        f"python/{stdlib}/site-packages/pymupdf-1.dist-info/licenses/COPYING",
+        f"python/{stdlib}/site-packages/vendor/testing/helper.py",
+        "models/model.safetensors",
+    }
+    for name in removed | kept:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"payload")
+    report = prune_worker_runtime(tmp_path)
+    assert report["bytesRemoved"] == len(removed) * len(b"payload")
+    assert all(not (tmp_path / name).exists() for name in removed)
+    assert all((tmp_path / name).read_bytes() == b"payload" for name in kept)
+    assert prune_worker_runtime(tmp_path)["bytesRemoved"] == 0
+
+
 def test_macos_symbol_strip_keeps_exports_and_resigns_before_inventory(tmp_path, monkeypatch):
     import semantica.bundle as bundle
     monkeypatch.setattr(bundle.platform, "system", lambda: "Darwin")

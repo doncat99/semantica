@@ -43,6 +43,7 @@ def relocate_copied_dylib_ids(install_root):
 def headless_macos_python_configure_args(configure_script, install_root):
     return [str(configure_script), f"--prefix={install_root}",
             "--without-ensurepip", "--disable-test-modules", "--disable-shared",
+            "--without-static-libpython",
             "--enable-loadable-sqlite-extensions",
             "--with-openssl=/opt/homebrew/opt/openssl@3",
             "ac_cv_header_tk_h=no", "ac_cv_header_tcl_h=no",
@@ -169,6 +170,7 @@ def cached_headless_macos_python_is_valid(platform_lock, output):
         "sqliteSourceUrl": platform_lock["sqliteSourceUrl"],
         "sqliteSourceSha256": platform_lock["sqliteSourceSha256"],
         "sqliteSourceRevision": platform_lock["sqliteSourceRevision"],
+        "configure": headless_macos_python_configure_args(Path("configure"), output / "python")[2:],
     }
     if not isinstance(receipt, dict) or any(receipt.get(key) != value for key, value in expected.items()):
         return False

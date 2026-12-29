@@ -11,27 +11,25 @@
       "sqliteSourceRevision": "sqlite-autoconf-3540100",
       "pythonSourceUrl": "https://codeload.github.com/doncat99/cpython/tar.gz/55fee9cf216abe4ec0d1139f94b1930fbd0c7644",
       "pythonSourceSha256": "db3e811feb8e405ac0e89ebdec3374a9542741c00cf2f58730ab9ff73ffea8ef",
-      "pythonUrl": "https://github.com/astral-sh/python-build-standalone/releases/download/20250612/cpython-3.12.11%2B20250612-aarch64-apple-darwin-install_only.tar.gz",
-      "pythonSha256": "c6d4843e8af496f034176908ae3384556680284653a4bff45eff07e43fe4ae34",
       "officeUrl": "https://download.documentfoundation.org/libreoffice/stable/26.2.6/mac/aarch64/LibreOffice_26.2.6_MacOS_aarch64.dmg",
       "officeSha256": "94bb3248df074c225490a8a6d1d9dc87c7d6783dbb7a8e9f0d0c3d94348552af",
       "officeExecutable": "Contents/MacOS/soffice",
       "pythonSourceRevision": "55fee9cf216abe4ec0d1139f94b1930fbd0c7644"
     },
     "linux-x64": {
-      "pythonUrl": "https://github.com/astral-sh/python-build-standalone/releases/download/20250612/cpython-3.12.11%2B20250612-x86_64-unknown-linux-gnu-install_only.tar.gz",
-      "pythonSha256": "8e8bb0dbc815fb0b3912e0d8fc0a4f4aaac002bfc1f6cb0fcd278f2888f11bcf",
+      "pythonUrl": "https://github.com/astral-sh/python-build-standalone/releases/download/20250612/cpython-3.12.11%2B20250612-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "pythonSha256": "15a3c9964e485f04d3c92739aca190616e09b2c4fac29b263432f6f29f00c6cf",
       "officeUrl": "https://download.documentfoundation.org/libreoffice/stable/26.2.6/deb/x86_64/LibreOffice_26.2.6_Linux_x86-64_deb.tar.gz",
       "officeSha256": "fd0e8f8f2408dd2e5b90286e60f3f97cf566ba441cd48cfc5bcc68067303e0bc",
       "officeExecutable": "program/soffice"
     },
     "linux-arm64": {
-      "pythonUrl": "https://github.com/astral-sh/python-build-standalone/releases/download/20250612/cpython-3.12.11%2B20250612-aarch64-unknown-linux-gnu-install_only.tar.gz",
-      "pythonSha256": "19e8d91b8c5cdb41c485e0d7daa726db6dd64c9a459029f738d5e55ad8da7c6f"
+      "pythonUrl": "https://github.com/astral-sh/python-build-standalone/releases/download/20250612/cpython-3.12.11%2B20250612-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "pythonSha256": "df383a0992be93314880232c2ecbe9764ee65caee5f72a13ef672684fc7b8063"
     },
     "win-x64": {
-      "pythonUrl": "https://github.com/astral-sh/python-build-standalone/releases/download/20250612/cpython-3.12.11%2B20250612-x86_64-pc-windows-msvc-install_only.tar.gz",
-      "pythonSha256": "7b93afa91931dbc37b307a81b8680b30193736b5ef29a44ef6452f702c306e7a",
+      "pythonUrl": "https://github.com/astral-sh/python-build-standalone/releases/download/20250612/cpython-3.12.11%2B20250612-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+      "pythonSha256": "51bc462f3d6caf4aef3d77209d01cd5f6c8fe8213c1ae739e573e1c2c473cb2b",
       "officeUrl": "https://download.documentfoundation.org/libreoffice/stable/26.2.6/win/x86_64/LibreOffice_26.2.6_Win_x86-64.msi",
       "officeSha256": "f9877032fd908beb9c0ddf06df4af5c2e85f419c42e14876c4cce5aae5fb2660",
       "officeExecutable": "program/soffice.com"

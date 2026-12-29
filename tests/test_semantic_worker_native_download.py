@@ -91,6 +91,22 @@ def test_headless_macos_python_enables_loadable_sqlite_extensions(tmp_path):
         tmp_path / "configure", tmp_path / "python")
 
     assert "--enable-loadable-sqlite-extensions" in configure
+    assert "--without-static-libpython" in configure
+    assert "--without-ensurepip" in configure
+    assert "--disable-test-modules" in configure
+
+
+def test_downloaded_python_bases_are_stripped_and_digest_locked():
+    import json
+
+    lock = json.loads((SCRIPT.parents[1] / "requirements/semantic-worker-native.json").read_text())
+    for target in ("linux-x64", "linux-arm64", "win-x64"):
+        settings = lock["platforms"][target]
+        assert settings["pythonUrl"].endswith("-install_only_stripped.tar.gz")
+        assert len(settings["pythonSha256"]) == 64
+        int(settings["pythonSha256"], 16)
+    # The macOS owner builds its headless interpreter from source, not this archive.
+    assert "pythonUrl" not in lock["platforms"]["darwin-arm64"]
 
 
 def test_cached_macos_python_requires_matching_source_receipt_and_sqlite_features(tmp_path, monkeypatch):
@@ -114,11 +130,18 @@ def test_cached_macos_python_requires_matching_source_receipt_and_sqlite_feature
         "sourceRevision": lock["pythonSourceRevision"], "sqliteSourceUrl": lock["sqliteSourceUrl"],
         "sqliteSourceSha256": lock["sqliteSourceSha256"],
         "sqliteSourceRevision": lock["sqliteSourceRevision"],
+        "configure": MODULE.headless_macos_python_configure_args(
+            tmp_path / "configure", output / "python")[2:],
     }
     (output / "python-release.json").write_text(json.dumps(receipt))
     monkeypatch.setattr(MODULE.subprocess, "run", lambda *_args, **_kwargs: type("Result", (), {"returncode": 0})())
 
     assert MODULE.cached_headless_macos_python_is_valid(lock, output)
+    receipt["configure"].remove("--without-static-libpython")
+    (output / "python-release.json").write_text(json.dumps(receipt))
+    assert not MODULE.cached_headless_macos_python_is_valid(lock, output)
+    receipt["configure"] = MODULE.headless_macos_python_configure_args(
+        tmp_path / "configure", output / "python")[2:]
     receipt["sourceSha256"] = "d" * 64
     (output / "python-release.json").write_text(json.dumps(receipt))
     assert not MODULE.cached_headless_macos_python_is_valid(lock, output)

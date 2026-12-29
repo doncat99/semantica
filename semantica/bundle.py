@@ -268,20 +268,36 @@ def remove_generated_bytecode(root: Path) -> None:
 def prune_worker_runtime(root: Path) -> dict:
     """Remove build inputs and scientific-package test suites from worker artifacts."""
     python = root / "python"
-    candidates = [python / "include", *python.glob("lib/python*/config-*")]
-    sites = [*python.glob("lib/python*/site-packages"), python / "Lib/site-packages"]
+    candidates = [python / "include", python / "lib/pkgconfig",
+                  *python.glob("lib/python*/config-*"),
+                  *(python / "lib").glob("libpython*.a"),
+                  *python.glob("libs/python*.lib")]
+    stdlibs = [*python.glob("lib/python*"), python / "Lib"]
+    for stdlib in stdlibs:
+        candidates.extend(stdlib / name for name in ("ensurepip", "idlelib", "turtledemo", "test"))
+    sites = [stdlib / "site-packages" for stdlib in stdlibs if stdlib.is_dir()]
     for site in sites:
-        candidates.extend((site / "torch/include", site / "torch/share/cmake"))
+        # Workers execute prebuilt extensions; SDK headers and link archives are
+        # not loader inputs. Keep shared libraries, metadata and license trees.
+        candidates.extend(site / name for name in (
+            "torch/include", "torch/share/cmake", "numpy/_core/include",
+            "numpy/_core/lib/libnpymath.a", "numpy/random/lib/libnpyrandom.a",
+            "pymupdf/mupdf-devel",
+        ))
         # Exact `tests` directories are suites; `testing` contains runtime APIs
         # such as torch.testing and must remain in the worker.
         candidates.extend(sorted(site.rglob("tests"), key=lambda p: len(p.parts)))
     removed, total = [], 0
-    for directory in candidates:
-        if not directory.is_dir():
+    for path in candidates:
+        if not path.exists():
             continue
-        size = sum(p.stat().st_size for p in directory.rglob("*") if p.is_file())
-        shutil.rmtree(directory)
-        removed.append({"path": directory.relative_to(root).as_posix(), "bytes": size})
+        if path.is_dir():
+            size = sum(p.stat().st_size for p in path.rglob("*") if p.is_file())
+            shutil.rmtree(path)
+        else:
+            size = path.stat().st_size
+            path.unlink()
+        removed.append({"path": path.relative_to(root).as_posix(), "bytes": size})
         total += size
     return {"bytesRemoved": total, "removedPaths": removed}
 
