@@ -31,7 +31,7 @@ python -m semantica_mcp.mcp
 ```
 
 <Tip>
-  `semantica_mcp.mcp` is the canonical **stdio server process**; `semantica.mcp_server` remains a compatibility alias, not a Python library. It exposes no importable classes: all interaction happens through MCP tool calls from a connected AI client.
+  `semantica_mcp.mcp` is the canonical **stdio server process**. It exposes no importable classes: all interaction happens through MCP tool calls from a connected AI client.
 </Tip>
 
 <Warning>
@@ -153,7 +153,7 @@ The MCP server is included in the base install: no extras required.
 
 ### Persisted graph refresh and writer coordination
 
-Both MCP entry points (`python -m semantica_mcp.mcp` and `python -m semantica.mcp_server`) acquire the graph's permanent sidecar lock before checking the configured file revision. Changed revisions are loaded into a fresh `ContextGraph` before graph operations; unchanged files reuse the cached graph. Missing, invalid, or changing sources refuse the operation and can be repaired while the MCP process stays running. An initially missing or empty destination still starts with an empty graph. Refresh is always enabled when `SEMANTICA_KG_PATH` is configured.
+The canonical MCP entry point (`python -m semantica_mcp.mcp`) acquires the graph's permanent sidecar lock before checking the configured file revision. Changed revisions are loaded into a fresh `ContextGraph` before graph operations; unchanged files reuse the cached graph. Missing, invalid, or changing sources refuse the operation and can be repaired while the MCP process stays running. An initially missing or empty destination still starts with an empty graph. Refresh is always enabled when `SEMANTICA_KG_PATH` is configured.
 
 ### Provenance queries
 

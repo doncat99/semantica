@@ -1,9 +1,8 @@
 """Public MCP entry points must expose one canonical contract.
 
-``semantica-mcp`` and ``python -m semantica.mcp_server`` are the documented
-compatibility entry points.  The modular ``semantica_mcp.mcp`` package owns the
-runtime; this test proves every public launcher delegates to the same
-initialize and tools/list responses.
+``semantica-mcp`` and ``python -m semantica_mcp.mcp`` are the public
+entry points. This test proves the console script and module launcher expose
+the same initialize and tools/list responses.
 """
 
 from __future__ import annotations
@@ -41,17 +40,11 @@ def _run(command: list[str]) -> dict[int, dict]:
 
 
 class TestMCPEntrypointConsistency(unittest.TestCase):
-    def test_compatibility_entrypoint_matches_canonical_runtime(self):
+    def test_console_entrypoint_matches_canonical_runtime(self):
         canonical = _run([sys.executable, "-m", "semantica_mcp.mcp"])
-        compatibility = _run([sys.executable, "-m", "semantica.mcp_server"])
         console = _run(["semantica-mcp"])
 
-        self.assertEqual(compatibility[1], canonical[1])
         self.assertEqual(console[1], canonical[1])
-        self.assertEqual(
-            compatibility[2]["result"]["tools"],
-            canonical[2]["result"]["tools"],
-        )
         self.assertEqual(console[2]["result"]["tools"], canonical[2]["result"]["tools"])
         self.assertEqual(len(canonical[2]["result"]["tools"]), 22)
 

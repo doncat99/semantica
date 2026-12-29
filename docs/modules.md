@@ -743,7 +743,7 @@ versioner.create_snapshot(kg, "2024-Q1", author="user@example.com", description=
 | [pipeline](/reference/pipeline) | Workflow orchestration | `Pipeline`, `PipelineBuilder` |
 | [explorer](/reference/explorer) | Knowledge Explorer UI | `semantica-explorer --graph <file>` |
 | [llms](/reference/llms) | LLM providers | `Groq`, `OpenAI`, `create_provider` |
-| [mcp_server](/reference/mcp_server) | MCP stdio server | `python -m semantica_mcp.mcp` |
+| [semantica_mcp.mcp](/reference/semantica_mcp) | MCP stdio server | `python -m semantica_mcp.mcp` |
 | [seed](/reference/seed) | KG bootstrapping from structured sources | `SeedDataManager` |
 | [evals](/reference/evals) | Decision-intelligence evaluation | `evaluate`, `list_evaluators`, `EvalSummary` |
 | [core](/reference/core) | Base classes & registry | `Semantica`, `ConfigManager`, `PluginRegistry`, `LifecycleManager` |

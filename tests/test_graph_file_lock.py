@@ -33,8 +33,7 @@ def _write_external_revision(path: str, ready, release) -> None:
         graph.save_to_file(path)
 
 
-@pytest.mark.parametrize("entrypoint", ["console", "package"])
-def test_mcp_mutation_waits_for_external_writer_then_reads_latest(tmp_path, entrypoint):
+def test_mcp_mutation_waits_for_external_writer_then_reads_latest(tmp_path):
     path = tmp_path / "graph.json"
     initial = ContextGraph(advanced_analytics=False)
     initial.add_node("base", "entity", label="base")
@@ -49,10 +48,7 @@ def test_mcp_mutation_waits_for_external_writer_then_reads_latest(tmp_path, entr
     external.start()
     assert ready.wait(5)
 
-    if entrypoint == "console":
-        call = "from semantica import mcp_server; result=mcp_server._tool_add_entity({'id':'mcp:write'})"
-    else:
-        call = "from semantica_mcp.mcp.tools.graph import handle_add_entity; result=handle_add_entity({'id':'mcp:write'})"
+    call = "from semantica_mcp.mcp.tools.graph import handle_add_entity; result=handle_add_entity({'id':'mcp:write'})"
     script = f"{call}; import json; print(json.dumps(result))"
     environment = os.environ.copy()
     environment.update(

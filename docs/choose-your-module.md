@@ -51,7 +51,7 @@ Find your goal below. The **Module** column is your import path; **Key class** i
 | Export to Neo4j or Memgraph via Cypher | `export` | `LPGExporter` |
 | Visualize a knowledge graph interactively | `visualization` | `KGVisualizer` |
 | Run a reproducible multi-step pipeline | `pipeline` | `PipelineBuilder` |
-| Use Semantica from Claude Desktop or Cursor | `mcp_server` | `semantica-mcp` |
+| Use Semantica from Claude Desktop or Cursor | `semantica_mcp.mcp` | `semantica-mcp` |
 | Bootstrap a graph from verified seed data | `seed` | `SeedDataManager` |
 | Extend Semantica with a custom component | `core` | `PluginRegistry` |
 
@@ -268,7 +268,7 @@ Pick your goal to see the minimum imports and a working skeleton.
       Set `SEMANTICA_KG_PATH` to persist your graph across restarts. Without it, all data is lost when the server process exits.
     </Warning>
 
-    **Next:** [MCP Server reference →](/reference/mcp_server)
+    **Next:** [MCP Server reference →](/reference/semantica_mcp)
   </Tab>
 </Tabs>
 

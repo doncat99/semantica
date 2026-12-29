@@ -55,7 +55,7 @@ icon: "rocket"
     | **Knowledge Graph** | Turn documents into structured, queryable graphs | [Quickstart → Step 1](/quickstart) |
     | **Agent Context** | Give your AI agent persistent memory and decision tracking | [Context reference](/reference/context) |
     | **GraphRAG** | Ground LLM answers in structured knowledge | [Concepts → GraphRAG](/concepts#graphrag) |
-    | **MCP Integration** | Use Semantica from Claude Desktop or VS Code | [MCP Server](/reference/mcp_server) |
+    | **MCP Integration** | Use Semantica from Claude Desktop or VS Code | [MCP Server](/reference/semantica_mcp) |
 
   </Step>
 
@@ -193,7 +193,7 @@ icon: "rocket"
 
     22 tools available instantly: extract entities, query graph, record decisions, run reasoning, export results.
 
-    **Next:** [MCP Server reference →](/reference/mcp_server)
+    **Next:** [MCP Server reference →](/reference/semantica_mcp)
   </Tab>
 </Tabs>
 

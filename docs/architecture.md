@@ -95,7 +95,7 @@ Every pipeline follows the same linear path from raw source to delivered output:
 | **Layer 2: Processing** | Transform | `parse`, `normalize`, `semantic_extract`, `deduplication`, `conflicts` |
 | **Layer 3: Intelligence** | Stores | `kg`, `vector_store`, `graph_store`, `triplet_store`, `embeddings`, `ontology` |
 | **Layer 4: Application** | Delivery | `context`, `reasoning`, `export`, `visualization`, `explorer`, `pipeline` |
-|: | Cross-cutting | `provenance`, `change_management`, `llms`, `mcp_server`, `seed`, `evals`, `core`, `utils` |
+|: | Cross-cutting | `provenance`, `change_management`, `llms`, `semantica_mcp.mcp`, `seed`, `evals`, `core`, `utils` |
 
 
 ## Extension Points
