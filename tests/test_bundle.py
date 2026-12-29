@@ -434,7 +434,7 @@ def test_worker_runtime_pruning_preserves_inference_and_metadata(tmp_path):
         "python/lib/python3.12/site-packages/torch/lib/libtorch_cpu.dylib": b"runtime",
         "python/lib/python3.12/site-packages/scipy/_lib/_testutils.py": b"runtime import",
         "python/lib/python3.12/site-packages/torch/testing/_comparison.py": b"runtime import",
-        "python/lib/python3.12/site-packages/pandas-1.dist-info/METADATA": b"metadata",
+        "python/lib/python3.12/site-packages/pandas-1.dist-info/METADATA": b"Name: pandas\nVersion: 1\n",
         "models/model.safetensors": b"weights",
     }
     for name, data in files.items():
@@ -488,6 +488,7 @@ def test_worker_prunes_development_payload_without_removing_shared_runtime(tmp_p
         f"python/{stdlib}/site-packages/vendor/test/runtime.py",
         f"python/{stdlib}/site-packages/numpy/_core/_multiarray_umath.so",
         f"python/{stdlib}/site-packages/pymupdf/libmupdf.dylib",
+        f"python/{stdlib}/site-packages/pymupdf-1.dist-info/METADATA",
         f"python/{stdlib}/site-packages/pymupdf-1.dist-info/licenses/COPYING",
         f"python/{stdlib}/site-packages/vendor/testing/helper.py",
         "models/model.safetensors",
@@ -495,12 +496,140 @@ def test_worker_prunes_development_payload_without_removing_shared_runtime(tmp_p
     for name in removed | kept:
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"payload")
+        path.write_bytes(b"Name: pymupdf\nVersion: 1\n" if name.endswith("/METADATA") else b"payload")
     report = prune_worker_runtime(tmp_path)
     assert report["bytesRemoved"] == len(removed) * len(b"payload")
     assert all(not (tmp_path / name).exists() for name in removed)
-    assert all((tmp_path / name).read_bytes() == b"payload" for name in kept)
+    assert all((tmp_path / name).read_bytes() == (
+        b"Name: pymupdf\nVersion: 1\n" if name.endswith("/METADATA") else b"payload") for name in kept)
     assert prune_worker_runtime(tmp_path)["bytesRemoved"] == 0
+
+
+@pytest.mark.parametrize("stdlib", ["lib/python3.12", "Lib"])
+def test_worker_prunes_only_unused_opencv_cascade_data(tmp_path, stdlib):
+    from semantica.bundle import prune_worker_runtime
+
+    site = tmp_path / "python" / stdlib / "site-packages"
+    files = {
+        "cv2/data/haarcascade_frontalface_default.xml": b"unused cascade",
+        "cv2/data/__init__.py": b"haarcascades = __path__[0]",
+        "cv2/data/other.xml": b"unknown resource",
+        "cv2/cv2.abi3.so": b"native image processing",
+        "cv2/LICENSE.txt": b"license",
+        "rapidocr/models/ocr.onnx": b"OCR model",
+        "docling_parse/pdf_resources/fonts/font.xml": b"parser resource",
+        "vendor/haarcascade_custom.xml": b"unrelated package",
+        "vendor/module.pyi": b"type stub retained pending review",
+    }
+    for name, data in files.items():
+        path = site / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    report = prune_worker_runtime(tmp_path)
+    assert report["bytesRemoved"] == len(files["cv2/data/haarcascade_frontalface_default.xml"])
+    assert report["removedPaths"][0]["reason"] == "unused-opencv-haar-cascade"
+    for name, data in files.items():
+        path = site / name
+        if name == "cv2/data/haarcascade_frontalface_default.xml":
+            assert not path.exists()
+        else:
+            assert path.read_bytes() == data
+    assert prune_worker_runtime(tmp_path)["bytesRemoved"] == 0
+
+
+def test_dependency_audit_accounts_for_record_ownership_and_actual_pruning(tmp_path):
+    from semantica.bundle import audit_worker_dependencies, prune_worker_runtime
+
+    site = tmp_path / "python/lib/python3.12/site-packages"
+    records = {
+        "opencv_python_headless": ["cv2/data/haarcascade_eye.xml", "cv2/cv2.abi3.so", "shared.py"],
+        "vendor": ["vendor/module.pyi", "vendor/include/api.h", "shared.py"],
+    }
+    for name, paths in records.items():
+        info = site / f"{name}-1.0.dist-info"
+        info.mkdir(parents=True)
+        (info / "METADATA").write_text(f"Name: {name}\nVersion: 1.0\n")
+        paths = paths + [f"{info.name}/METADATA", f"{info.name}/RECORD"]
+        (info / "RECORD").write_text("".join(f"{p},,\n" for p in paths))
+        for relative in paths[:-2]:
+            path = site / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"payload")
+    (site / "unowned.dat").write_bytes(b"unowned")
+    before = audit_worker_dependencies(tmp_path)
+    pruning = prune_worker_runtime(tmp_path)
+    after = audit_worker_dependencies(tmp_path)
+    assert before["bytes"] - after["bytes"] == pruning["bytesRemoved"] == 7
+    assert before["distributionCount"] == 2
+    assert before["thirdPartyDistributionCount"] == 2
+    rows = {row["path"]: row for row in before["files"]}
+    prefix = "python/lib/python3.12/site-packages/"
+    assert rows[prefix + "shared.py"]["owners"] == ["opencv-python-headless", "vendor"]
+    assert rows[prefix + "unowned.dat"]["owners"] == []
+    assert rows[prefix + "vendor/module.pyi"]["category"] == "type-stub"
+    assert rows[prefix + "vendor/include/api.h"]["category"] == "build-input"
+    assert rows[prefix + "cv2/cv2.abi3.so"]["category"] == "native"
+    assert sum(row["bytes"] for row in before["files"]) == before["bytes"]
+    assert sum(row["bytes"] for row in before["categories"].values()) == before["bytes"]
+    (site / "cv2/data/haarcascade_eye.xml").write_bytes(b"payload")
+    assert before == audit_worker_dependencies(tmp_path)
+
+
+def test_dependency_audit_rejects_external_symlinks_and_invalid_metadata(tmp_path):
+    from semantica.bundle import audit_worker_dependencies
+    root = tmp_path / "bundle"
+    site = root / "python/Lib/site-packages"
+    site.mkdir(parents=True)
+    external = tmp_path / "external.py"
+    external.write_bytes(b"outside")
+    link = site / "external.py"
+    link.symlink_to(external)
+    with pytest.raises(ValueError, match="escapes bundle"):
+        audit_worker_dependencies(root)
+    link.unlink()
+    info = site / "broken-1.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text("Version: 1\n")
+    with pytest.raises(ValueError, match="invalid metadata"):
+        audit_worker_dependencies(root)
+
+
+def test_dependency_audit_report_is_not_a_parser_execution_input():
+    from semantica.bundle import document_parser_digest
+    files = [{"path": "python/lib/python3.12/site-packages/vendor/runtime.py", "size": 7, "sha256": "code"}]
+    assert document_parser_digest(files) == document_parser_digest(files + [
+        {"path": "dependency-size-audit.json.gz", "size": 999, "sha256": "build-evidence"},
+    ])
+
+
+def test_binary_symbol_scan_checks_only_literal_candidates():
+    import re
+    from semantica.bundle import _binary_symbol_present
+    pattern = re.compile(rb"(?<![A-Za-z0-9_.$])_dgemm_*(?![A-Za-z0-9_.$])")
+    seen = []
+    def match(payload, offset):
+        seen.append(offset)
+        return pattern.match(payload, offset)
+    candidate = SimpleNamespace(match=match)
+    assert not _binary_symbol_present(b"no matching bytes" * 1000, b"_dgemm", candidate)
+    assert seen == []
+    assert _binary_symbol_present(b"prefix_dgemm\0_dgemm__\0", b"_dgemm", candidate)
+    assert seen == [6, 13]
+    for data in (b"$_dgemm", b"._dgemm", b"_dgemm.extra", b"_dgemm_suffix"):
+        assert not _binary_symbol_present(data, b"_dgemm", candidate)
+
+
+def test_binary_symbol_scan_preserves_all_existing_token_boundaries():
+    import re
+    from itertools import product
+    from semantica.bundle import _binary_symbol_present, _MAC_APP_STORE_FORBIDDEN_SYMBOLS
+    boundaries = (b"", b"X", b"_", b".", b"$", b"\0", b" ", b"/")
+    for symbol in _MAC_APP_STORE_FORBIDDEN_SYMBOLS:
+        token = symbol.encode()
+        pattern = re.compile(rb"(?<![A-Za-z0-9_.$])" + re.escape(token) + rb"_*(?![A-Za-z0-9_.$])")
+        for left, right in product(boundaries, repeat=2):
+            payload = left + token + b"__" + right
+            assert _binary_symbol_present(payload, token, pattern) == bool(pattern.search(payload))
 
 
 def test_macos_symbol_strip_keeps_exports_and_resigns_before_inventory(tmp_path, monkeypatch):

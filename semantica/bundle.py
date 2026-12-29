@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 import os
@@ -73,6 +74,17 @@ _MAC_APP_STORE_FORBIDDEN_SYMBOLS = (
 )
 
 
+def _binary_symbol_present(payload, literal: bytes, pattern) -> bool:
+    # Native byte search skips large nonmatching regions; the original regex
+    # still decides complete-token boundaries, including trailing underscores.
+    offset = payload.find(literal)
+    while offset >= 0:
+        if pattern.match(payload, offset):
+            return True
+        offset = payload.find(literal, offset + 1)
+    return False
+
+
 def validate_macos_headless_runtime(root: Path) -> dict | None:
     """Audit every native image, keeping complete provider evidence on failure."""
     if platform.system() != "Darwin" and "darwin" not in str(root).lower():
@@ -104,7 +116,7 @@ def validate_macos_headless_runtime(root: Path) -> dict | None:
             if path.stat().st_size:
                 with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as payload:
                     for symbol, pattern in patterns:
-                        if pattern.search(payload):
+                        if _binary_symbol_present(payload, symbol.encode(), pattern):
                             raw_symbols.append(symbol)
                             if symbol == "_NSWindowDidOrderOnScreenNotification" or platform.system() != "Darwin":
                                 violations.append({"file": relative, "reason": "forbidden symbol", "symbol": symbol})
@@ -173,7 +185,7 @@ def document_parser_digest(files: list[dict], dependency_files: set[str] | None 
         }:
             continue
         marker = "/site-packages/semantica/"
-        if path in {"release.json", "size-reduction.json"} or ("/site-packages/semantica-" in path and ".dist-info/" in path):
+        if path in {"release.json", "size-reduction.json", "dependency-size-audit.json.gz"} or ("/site-packages/semantica-" in path and ".dist-info/" in path):
             continue
         if marker in path:
             relative = path.split(marker, 1)[1]
@@ -265,8 +277,79 @@ def remove_generated_bytecode(root: Path) -> None:
             path.unlink()
 
 
+def audit_worker_dependencies(root: Path) -> dict:
+    """Inventory installed payload without importing dependencies or inferring liveness.
+
+    File totals count shared RECORD ownership once; distribution totals overlap
+    when two distributions claim the same file. Only metadata and file sizes are
+    read, never complete native libraries or model contents.
+    """
+    from importlib import metadata
+
+    root = root.resolve()
+    sites = [*root.glob("python/lib/python*/site-packages"), root / "python/Lib/site-packages"]
+    owners, packages, paths = {}, {}, set()
+    for site in sites:
+        if not site.is_dir():
+            continue
+        for dist in metadata.distributions(path=[str(site)]):
+            declared_name = dist.metadata.get("Name")
+            if not declared_name or not dist.version:
+                raise ValueError(f"installed distribution has invalid metadata in {site}")
+            name = re.sub(r"[-_.]+", "-", declared_name).lower()
+            if name in packages:
+                raise ValueError(f"duplicate installed distribution: {name}")
+            packages[name] = {"name": name, "version": dist.version, "bytes": 0,
+                              "retainedBytes": 0, "categories": {}}
+            for entry in dist.files or []:
+                path = Path(os.path.abspath(dist.locate_file(entry)))
+                if not path.is_relative_to(root):
+                    raise ValueError(f"distribution RECORD escapes bundle: {name}: {entry}")
+                if path.is_file():
+                    owners.setdefault(path, set()).add(name)
+                    paths.add(path)
+        paths.update(path for path in site.rglob("*") if path.is_file())
+    files, categories, total = [], {}, 0
+    for path in sorted(paths):
+        if not path.resolve().is_relative_to(root):
+            raise ValueError(f"dependency file escapes bundle: {path.relative_to(root)}")
+        relative = path.relative_to(root)
+        suffix = path.suffix.lower()
+        if any(part.endswith(".dist-info") for part in relative.parts) or path.name.lower().startswith(("license", "copying", "notice")):
+            category = "metadata-license"
+        elif suffix in {".so", ".dylib", ".dll", ".pyd", ".exe"} or ".so." in path.name:
+            category = "native"
+        elif suffix == ".pyi" or path.name == "py.typed":
+            category = "type-stub"
+        elif suffix in {".h", ".hpp", ".c", ".cpp", ".pyx", ".pxd", ".a", ".lib", ".cmake"}:
+            category = "build-input"
+        elif suffix in {".py", ".pyc"}:
+            category = "python"
+        else:
+            category = "data-other"
+        size = path.stat().st_size
+        names = sorted(owners.get(path, set()))
+        files.append({"path": relative.as_posix(), "bytes": size, "category": category,
+                      "owners": names, "retained": True})
+        total += size
+        bucket = categories.setdefault(category, {"bytes": 0, "files": 0})
+        bucket["bytes"] += size
+        bucket["files"] += 1
+        for name in names:
+            package = packages[name]
+            package["bytes"] += size
+            package["retainedBytes"] += size
+            package["categories"][category] = package["categories"].get(category, 0) + size
+    return {"measurementStage": "runtime-prune-before-symbol-stripping-and-bytecode-cleanup",
+            "distributionCount": len(packages),
+            "thirdPartyDistributionCount": len(set(packages) - {"semantica"}),
+            "bytes": total, "retainedBytes": total, "categories": categories,
+            "distributions": [packages[name] for name in sorted(packages)], "files": files}
+
+
 def prune_worker_runtime(root: Path) -> dict:
     """Remove build inputs and scientific-package test suites from worker artifacts."""
+    audit = audit_worker_dependencies(root)
     python = root / "python"
     candidates = [python / "include", python / "lib/pkgconfig",
                   *python.glob("lib/python*/config-*"),
@@ -287,6 +370,9 @@ def prune_worker_runtime(root: Path) -> dict:
         # Exact `tests` directories are suites; `testing` contains runtime APIs
         # such as torch.testing and must remain in the worker.
         candidates.extend(sorted(site.rglob("tests"), key=lambda p: len(p.parts)))
+        # No worker/dependency consumer uses Haar object detection. Preserve the
+        # data module and every other resource, including OCR weights/fonts.
+        candidates.extend(sorted((site / "cv2/data").glob("haarcascade_*.xml")))
     removed, total = [], 0
     for path in candidates:
         if not path.exists():
@@ -297,9 +383,24 @@ def prune_worker_runtime(root: Path) -> dict:
         else:
             size = path.stat().st_size
             path.unlink()
-        removed.append({"path": path.relative_to(root).as_posix(), "bytes": size})
+        relative = path.relative_to(root).as_posix()
+        reason = ("unused-opencv-haar-cascade" if "/cv2/data/haarcascade_" in relative
+                  else "test-suite" if "tests" in path.parts else "development-input")
+        removed.append({"path": relative, "bytes": size, "reason": reason})
         total += size
-    return {"bytesRemoved": total, "removedPaths": removed}
+    packages = {item["name"]: item for item in audit["distributions"]}
+    reasons = {item["path"]: item["reason"] for item in removed}
+    for item in audit["files"]:
+        path = Path(item["path"])
+        for ancestor in (path, *path.parents):
+            reason = reasons.get(ancestor.as_posix())
+            if reason:
+                item.update(retained=False, removalReason=reason)
+                audit["retainedBytes"] -= item["bytes"]
+                for name in item["owners"]:
+                    packages[name]["retainedBytes"] -= item["bytes"]
+                break
+    return {"bytesRemoved": total, "removedPaths": removed, "dependencyAudit": audit}
 
 
 def strip_macos_runtime_symbols(root: Path) -> dict:
@@ -519,6 +620,10 @@ def build_bundle(*, python_root: Path, wheel: Path, models_root: Path, output: P
                         ignore=shutil.ignore_patterns(".cache", ".git"))
     prune_worker_models(output)
     size_reduction = {"runtimePrune": prune_worker_runtime(output)}
+    audit = size_reduction["runtimePrune"].pop("dependencyAudit")
+    # Keep complete build evidence without adding megabytes of JSON to the App.
+    (output / "dependency-size-audit.json.gz").write_bytes(gzip.compress(
+        json.dumps(audit, separators=(",", ":"), ensure_ascii=False).encode("utf-8"), mtime=0))
     if platform.system() == "Darwin":
         size_reduction["nativeSymbols"] = strip_macos_runtime_symbols(output)
     (output / "size-reduction.json").write_text(json.dumps(size_reduction, indent=2) + "\n")
