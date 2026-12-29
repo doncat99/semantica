@@ -1135,25 +1135,36 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
                     if type(estimated) is not int or type(budget) is not int:
                         raise ValueError("missing request budget diagnostic")
                     size = _context_size({"text": active_item[2], "structure": batch})
-                    refined = iter(_extraction_context_batches(
+                    refined = list(_extraction_context_batches(
                         active_item[2], batch, size - max(1, estimated - budget)))
-                    first, second = next(refined, None), next(refined, None)
                 except ValueError:
-                    first = second = None
-                    refined = iter(())
+                    refined = []
                 except SemanticArtifactError as refine_error:
                     if refine_error.code != "EXTRACTION_CONTEXT_BUDGET_EXCEEDED":
                         raise
-                    first = second = None
-                    refined = iter(())
-                if second is not None:
-                    remaining = list(refined)
-                    children = [first[1], second[1], *remaining]
-                    register_batch_children(active_item, batch, children,
-                        context_budget=size - max(1, estimated - budget))
-                    pending.append(iter(chain(((active_item, first), (active_item, second)),
-                                              ((active_item, child) for child in remaining))))
-                    continue
+                    refined = []
+                if len(refined) > 1:
+                    parent_evidence = {stable_digest(record) for record in batch}
+                    child_evidence = {
+                        stable_digest(record)
+                        for child_batch in refined
+                        for record in child_batch
+                    }
+                    if not parent_evidence.issubset(child_evidence):
+                        raise SemanticArtifactError(
+                            'adaptive context refinement dropped source evidence',
+                            code='EXTRACTION_CONTEXT_SPLIT_INVALID', retryable=False,
+                        )
+                    child_sizes = [
+                        _context_size({'text': active_item[2], 'structure': child_batch})
+                        for child_batch in refined
+                    ]
+                    if all(child_size < size for child_size in child_sizes):
+                        context_budget = size - max(1, estimated - budget)
+                        register_batch_children(active_item, batch, refined,
+                            context_budget=context_budget)
+                        pending.append(iter((active_item, child_batch) for child_batch in refined))
+                        continue
             # The fixed text or an indivisible evidence record can still exceed
             # input capacity. For output truncation/incomplete responses, first
             # split the evidence batch at record boundaries; only then split

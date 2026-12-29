@@ -189,6 +189,129 @@ def test_complete_request_overhead_refines_only_unsatisfied_evidence_batches(mon
     assert {r['ref'] for batch in admitted for r in batch} == {r['ref'] for r in context}
 
 
+def test_single_record_refinement_batches_preserve_the_complete_evidence_set(monkeypatch):
+    context = [{'ref': 'first'}, {'ref': 'second'}]
+    batch_plans = 0
+    accepted = []
+
+    monkeypatch.setattr(pipeline, '_window_grounding_context', lambda *_: context)
+
+    def batches(_window, _context, _budget):
+        nonlocal batch_plans
+        batch_plans += 1
+        if batch_plans == 1:
+            yield context
+            return
+        yield [context[0]]
+        yield [context[1]]
+
+    monkeypatch.setattr(pipeline, '_extraction_context_batches', batches)
+
+    def extract(_text, _relay, _spec, _item, records, _formula, *, references_only=False):
+        assert references_only is False
+        if records == context:
+            raise pipeline.SemanticArtifactError(
+                'complete request exceeds input capacity',
+                code='MODEL_CONTEXT_BUDGET_EXCEEDED', retryable=False,
+                diagnostic={'estimatedInputTokens': 60, 'inputTokenBudget': 40},
+            )
+        accepted.extend(record['ref'] for record in records)
+        return {'entities': [], 'relations': []}, [], False
+
+    monkeypatch.setattr(pipeline, '_extract_window_context', extract)
+    pipeline._extract_window(
+        'report',
+        SimpleNamespace(model_id='test', context_window_tokens=100, max_output_tokens=50),
+        None,
+        [],
+        (0, 6, 'report'),
+    )
+
+    assert accepted == ['first', 'second']
+
+
+def test_refined_child_batches_are_durable_and_resume_without_replaying_extraction(tmp_path, monkeypatch):
+    from semantica.triplet_store.extraction_records import ExtractionRecords
+    from tests.artifact_helpers import native_extraction_owner
+
+    context = [{'ref': 'first'}, {'ref': 'second'}]
+    batch_plans = 0
+    accepted = []
+
+    monkeypatch.setattr(pipeline, '_window_grounding_context', lambda *_: context)
+
+    def batches(_window, _context, _budget):
+        nonlocal batch_plans
+        batch_plans += 1
+        if batch_plans == 1:
+            yield context
+            return
+        yield [context[0]]
+        yield [context[1]]
+
+    monkeypatch.setattr(pipeline, '_extraction_context_batches', batches)
+
+    def extract(_text, _relay, _spec, item, records, _formula, *, references_only=False):
+        assert references_only is True
+        if records == context:
+            raise pipeline.SemanticArtifactError(
+                'complete request exceeds input capacity',
+                code='MODEL_CONTEXT_BUDGET_EXCEEDED', retryable=False,
+                diagnostic={'estimatedInputTokens': 60, 'inputTokenBudget': 40},
+            )
+        accepted.extend(record['ref'] for record in records)
+        return {
+            'native_binding': {
+                'window_start': item[0],
+                'window_end': item[1],
+                'grounding': pipeline.stable_digest(records),
+            },
+            'native_ranges': [],
+        }, [], False
+
+    def complete_window(_owner, binding, _formula, groundings=None):
+        if groundings is None:
+            return None
+        return [{**binding, 'grounding': grounding} for grounding in groundings]
+
+    monkeypatch.setattr(pipeline, '_extract_window_context', extract)
+    monkeypatch.setattr(ExtractionRecords, 'window_completion', staticmethod(complete_window))
+    args = (
+        'report',
+        SimpleNamespace(model_id='test', context_window_tokens=100, max_output_tokens=50),
+        None,
+        [],
+        (0, 6, 'report'),
+    )
+    binding = {
+        'project': 'fixture-project',
+        'source': 'source',
+        'material': 'material',
+        'representation': 'representation',
+        'recipe': 'recipe',
+        'model': 'test',
+        'specification': 'none',
+        'parser': 'parser',
+    }
+
+    with native_extraction_owner(tmp_path / 'native-refined-batches', text='report') as store:
+        first = pipeline._extract_window(*args)
+        assert first[0].contributions
+        assert accepted == ['first', 'second']
+        plan = ExtractionRecords.work_plan(store, binding, False)
+        leaves = [unit for unit in plan['units']
+            if unit.get('parentId') and unit['status'] == 'succeeded']
+        assert {unit['contextDigest'] for unit in leaves} == {
+            pipeline.stable_digest([context[0]]), pipeline.stable_digest([context[1]]),
+        }
+        assert all(unit['status'] == 'succeeded' for unit in leaves)
+
+    with native_extraction_owner(tmp_path / 'native-refined-batches', text='report'):
+        resumed = pipeline._extract_window(*args)
+        assert resumed[2] is True
+        assert accepted == ['first', 'second']
+
+
 def test_input_budget_failure_adaptively_splits_only_the_current_window(monkeypatch):
     calls = []
     monkeypatch.setattr(pipeline, '_window_grounding_context', lambda *_: [])
