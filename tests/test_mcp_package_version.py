@@ -1,12 +1,10 @@
 """Regression tests for version reporting in the `semantica_mcp.mcp` package
 (issue #863).
 
-Covers the same stale-version bug as `test_mcp_server_version.py` for the
-standalone MCP server (run via `python -m semantica_mcp.mcp.server`), which
-is a separate implementation from `semantica.mcp_server` and was not covered
-by that fix. `semantica.__version__` is the authoritative package
-version (see semantica/mcp_server/__init__.py), so all three surfaces
-are asserted against it directly.
+Covers version reporting for the canonical MCP server. The MCP package and
+its runtime must use `semantica.__version__` as the authoritative package
+version, so the package, initialize response, and schema resource are all
+asserted against it directly.
 """
 
 import json

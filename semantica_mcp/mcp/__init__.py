@@ -6,15 +6,14 @@ construction, semantic extraction, decision intelligence, reasoning, analytics,
 and export capabilities as MCP tools and resources.
 
 Run the server:
-    python -m mcp.server        # from repo root
-    python -m semantica.mcp_server  # alias inside installed package
+    python -m semantica_mcp.mcp  # canonical modular server
 
 Configure in Claude Desktop, Windsurf, Cline, Continue, VS Code:
     {
         "mcpServers": {
             "semantica": {
                 "command": "python",
-                "args": ["-m", "mcp.server"],
+                "args": ["-m", "semantica_mcp.mcp"],
                 "cwd": "/path/to/semantica"
             }
         }
@@ -32,9 +31,9 @@ import os
 # the enabled.setter re-checks it, so later re-enable attempts are also blocked).
 os.environ["SEMANTICA_DISABLE_PROGRESS"] = "1"
 
-# `semantica.__version__` is the authoritative package version — see
-# semantica/mcp_server/__init__.py for why it is used directly rather than
-# importlib.metadata.version("semantica").
+# `semantica.__version__` is the authoritative package version.  Read it
+# directly rather than asking importlib.metadata so editable and bundled
+# deployments report the same value.
 from semantica import __version__
 
 from .server import SemanticaMCPServer, main

@@ -260,7 +260,7 @@
               "reference/evals",
               "reference/utils",
               "reference/core",
-              "reference/mcp_server"
+              "reference/semantica_mcp"
             ]
           }
         ]

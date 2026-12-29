@@ -460,10 +460,10 @@ llm = LiteLLM(model="anthropic/claude-opus-4-7", api_key=os.getenv("ANTHROPIC_AP
 Exposes Semantica as an MCP stdio server for IDE and agent integrations.
 
 ```bash
-python -m semantica.mcp_server
+python -m semantica_mcp.mcp
 ```
 
-**Integrations:** Claude Desktop, VS Code, Cursor, Windsurf, Cline. 15 MCP tools are exposed.
+**Integrations:** Claude Desktop, VS Code, Cursor, Windsurf, Cline. 22 MCP tools are exposed.
 
 ### Seed
 
@@ -743,7 +743,7 @@ versioner.create_snapshot(kg, "2024-Q1", author="user@example.com", description=
 | [pipeline](/reference/pipeline) | Workflow orchestration | `Pipeline`, `PipelineBuilder` |
 | [explorer](/reference/explorer) | Knowledge Explorer UI | `semantica-explorer --graph <file>` |
 | [llms](/reference/llms) | LLM providers | `Groq`, `OpenAI`, `create_provider` |
-| [mcp_server](/reference/mcp_server) | MCP stdio server | `python -m semantica.mcp_server` |
+| [semantica_mcp.mcp](/reference/semantica_mcp) | MCP stdio server | `python -m semantica_mcp.mcp` |
 | [seed](/reference/seed) | KG bootstrapping from structured sources | `SeedDataManager` |
 | [evals](/reference/evals) | Decision-intelligence evaluation | `evaluate`, `list_evaluators`, `EvalSummary` |
 | [core](/reference/core) | Base classes & registry | `Semantica`, `ConfigManager`, `PluginRegistry`, `LifecycleManager` |

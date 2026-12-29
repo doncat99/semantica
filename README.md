@@ -1403,7 +1403,7 @@ MCP setup takes 30 seconds — see [MCP Server](#mcp-server) below.
 Connect any MCP-compatible client (Claude Desktop, Windsurf, Cline, VS Code) in 30 seconds:
 
 ```bash
-python -m semantica.mcp_server
+python -m semantica_mcp.mcp
 # or via the installed entry point
 semantica-mcp
 ```
@@ -1411,7 +1411,7 @@ semantica-mcp
 ```json
 {
   "mcpServers": {
-    "semantica": { "command": "python", "args": ["-m", "semantica.mcp_server"] }
+    "semantica": { "command": "python", "args": ["-m", "semantica_mcp.mcp"] }
   }
 }
 ```

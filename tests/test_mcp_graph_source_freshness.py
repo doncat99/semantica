@@ -1,4 +1,4 @@
-"""Persisted graph revisions must reach both native MCP entry points."""
+"""Persisted graph revisions must reach the canonical MCP runtime."""
 
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import semantica.mcp_server as legacy
 import semantica_mcp.mcp.session as session
 from semantica.context import ContextGraph
 
@@ -30,31 +29,13 @@ class _GraphSourceFreshness:
         )
         environment.start()
         self.addCleanup(environment.stop)
-        self.previous = (
-            legacy._graph,
-            legacy._kg_load_ok,
-            session._graph,
-            session._load_ok,
-            getattr(legacy, "_graph_cache", None),
-            getattr(session, "_graph_cache", None),
-        )
+        self.previous = (session._graph, session._load_ok, getattr(session, "_graph_cache", None))
         self.addCleanup(self.restore_sessions)
-        legacy._graph = None
-        legacy._graph_cache = None
         session.reset_graph()
-        self.read = (
-            legacy._get_graph if self.entry_point == "console" else session.get_graph
-        )
+        self.read = session.get_graph
 
     def restore_sessions(self):
-        (
-            legacy._graph,
-            legacy._kg_load_ok,
-            session._graph,
-            session._load_ok,
-            legacy._graph_cache,
-            session._graph_cache,
-        ) = self.previous
+        session._graph, session._load_ok, session._graph_cache = self.previous
 
     def write_source(
         self, node_id="source:original", content="Complete original source."
@@ -203,7 +184,7 @@ class _GraphSourceFreshness:
         invalid = self.path.read_bytes()
         self.read()
         self.assertFalse(
-            legacy._kg_load_ok if self.entry_point == "console" else session._load_ok
+            session._load_ok
         )
         handler, _, arguments = self.mutation_cases()[0]
         self.assertIn("error", handler(arguments))
@@ -245,7 +226,7 @@ class _GraphSourceFreshness:
         repaired = self.read()
         self.assertFalse(repaired.find_nodes())
         self.assertTrue(
-            legacy._kg_load_ok if self.entry_point == "console" else session._load_ok
+            session._load_ok
         )
 
     def test_a_directory_source_is_refused_before_loading(self):
@@ -273,92 +254,43 @@ class _GraphSourceFreshness:
     def mutation_cases(self):
         from semantica_mcp.mcp.tools import decisions, graph
 
-        if self.entry_point == "console":
-            cases = [
-                (legacy._tool_add_entity, "add_node", {"id": "source:new"}),
-                (
-                    legacy._tool_add_entity,
-                    "add_node",
-                    {"id": "source:original", "type": "Replacement"},
-                ),
-                (
-                    legacy._tool_add_relationship,
-                    "add_edge",
-                    {"source": "source:original", "target": "source:implicit"},
-                ),
-                (
-                    legacy._tool_record_decision,
-                    "record_decision",
-                    {
-                        "category": "storage",
-                        "scenario": "Do not overwrite a pipeline publication.",
-                        "reasoning": "The loaded revision no longer owns the file.",
-                        "outcome": "refused",
-                        "confidence": 0.9,
-                        "entities": ["source:implicit"],
-                    },
-                ),
-                (
-                    legacy._tool_update_node,
-                    "add_node_attribute",
-                    {"node_id": "source:original", "properties": {"status": "done"}},
-                ),
-                (
-                    legacy._tool_delete_node,
-                    "add_node_attribute",
-                    {"node_id": "source:original"},
-                ),
-                (
-                    legacy._tool_link_decisions,
-                    "add_causal_relationship",
-                    {
-                        "source": "decision:first",
-                        "target": "decision:second",
-                        "relationship": "CAUSED",
-                    },
-                ),
-            ]
-        else:
-            cases = [
-                (graph.handle_add_entity, "add_node", {"id": "source:new"}),
-                (
-                    graph.handle_add_entity,
-                    "add_node",
-                    {"id": "source:original", "type": "Replacement"},
-                ),
-                (
-                    graph.handle_add_relationship,
-                    "add_edge",
-                    {"source": "source:original", "target": "source:implicit"},
-                ),
-                (
-                    decisions.handle_record_decision,
-                    "record_decision",
-                    {
-                        "category": "storage",
-                        "scenario": "Do not overwrite a pipeline publication.",
-                        "reasoning": "The loaded revision no longer owns the file.",
-                        "outcome": "refused",
-                        "confidence": 0.9,
-                        "entities": ["source:implicit"],
-                    },
-                ),
-                (
-                    decisions.handle_link_decisions,
-                    "add_causal_relationship",
-                    {
-                        "source": "decision:first",
-                        "target": "decision:second",
-                        "relationship": "CAUSED",
-                    },
-                ),
-            ]
-        return cases
+        return [
+            (graph.handle_add_entity, "add_node", {"id": "source:new"}),
+            (
+                graph.handle_add_entity,
+                "add_node",
+                {"id": "source:original", "type": "Replacement"},
+            ),
+            (
+                graph.handle_add_relationship,
+                "add_edge",
+                {"source": "source:original", "target": "source:implicit"},
+            ),
+            (
+                decisions.handle_record_decision,
+                "record_decision",
+                {
+                    "category": "storage",
+                    "scenario": "Do not overwrite a pipeline publication.",
+                    "reasoning": "The loaded revision no longer owns the file.",
+                    "outcome": "refused",
+                    "confidence": 0.9,
+                    "entities": ["source:implicit"],
+                },
+            ),
+            (
+                decisions.handle_link_decisions,
+                "add_causal_relationship",
+                {
+                    "source": "decision:first",
+                    "target": "decision:second",
+                    "relationship": "CAUSED",
+                },
+            ),
+        ]
 
     def prepare_mutation(self):
         self.write_source()
-        legacy._graph = None
-        legacy._graph_cache = None
         session.reset_graph()
         accepted = self.read()
         accepted.add_node("decision:first", "decision", category="existing")
@@ -477,8 +409,6 @@ class _GraphSourceFreshness:
     def test_failed_first_save_can_retry_an_empty_destination(self):
         for empty_file in (False, True):
             with self.subTest(empty_file=empty_file):
-                legacy._graph = None
-                legacy._graph_cache = None
                 session.reset_graph()
                 if empty_file:
                     self.path.write_bytes(b"")
@@ -541,12 +471,7 @@ class _GraphSourceFreshness:
         """Keep one real server alive while its native source changes."""
         self.write_source()
         env = os.environ.copy()
-        env["PYTHONPATH"] = str(Path(legacy.__file__).resolve().parents[2])
-        if self.entry_point == "console":
-            executable = "semantica-mcp.exe" if os.name == "nt" else "semantica-mcp"
-            command = [str(Path(sys.executable).with_name(executable))]
-        else:
-            command = [sys.executable, "-m", "semantica_mcp.mcp"]
+        command = [sys.executable, "-m", "semantica_mcp.mcp"]
         responses = queue.Queue()
         deadline = time.monotonic() + 60
         with tempfile.TemporaryFile() as errors:
@@ -700,11 +625,7 @@ class _GraphSourceFreshness:
             self.assertEqual(process.returncode, 0, errors.read().decode("utf-8"))
 
 
-class TestConsoleGraphSourceFreshness(_GraphSourceFreshness, unittest.TestCase):
-    entry_point = "console"
-
-
-class TestPackageGraphSourceFreshness(_GraphSourceFreshness, unittest.TestCase):
+class TestCanonicalGraphSourceFreshness(_GraphSourceFreshness, unittest.TestCase):
     entry_point = "package"
 
 
