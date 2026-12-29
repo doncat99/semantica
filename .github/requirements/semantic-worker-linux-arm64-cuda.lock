@@ -148,8 +148,6 @@ langcodes==3.5.1
     # via docling-slim
 latex2mathml==3.81.1
     # via docling-core
-loguru==0.8.0
-    # via semantica (pyproject.toml)
 lxml==6.2.1
     # via
     #   semantica (pyproject.toml)
@@ -416,8 +414,6 @@ starlette==1.10.0
     # via
     #   semantica (pyproject.toml)
     #   fastapi
-structlog==26.1.0
-    # via semantica (pyproject.toml)
 sympy==1.14.0
     # via torch
 tabulate==0.10.0
@@ -426,8 +422,6 @@ threadpoolctl==3.8.0
     # via scikit-learn
 tokenizers==0.23.3
     # via transformers
-toml==0.10.2
-    # via semantica (pyproject.toml)
 tomlkit==0.15.3
     # via kernels
 torch==2.14.1+cu130

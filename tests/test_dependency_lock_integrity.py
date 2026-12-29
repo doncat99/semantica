@@ -4,8 +4,21 @@ import re
 import tomllib
 from pathlib import Path
 
+import pytest
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
+
+
+@pytest.mark.parametrize("lock_path", sorted(
+    (Path(__file__).resolve().parents[1] / ".github/requirements").glob("semantic-worker-*.lock")
+), ids=lambda path: path.name)
+def test_worker_locks_exclude_unused_logging_and_toml_packages(lock_path):
+    packages = {
+        canonicalize_name(Requirement(line).name)
+        for line in lock_path.read_text().splitlines()
+        if line and not line[0].isspace() and not line.startswith(("#", "--"))
+    }
+    assert not packages & {"loguru", "structlog", "toml"}
 
 
 def test_requirements_hashes_match_uv_source_distributions():

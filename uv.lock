@@ -7465,7 +7465,6 @@ dependencies = [
     { name = "chardet" },
     { name = "click" },
     { name = "httpx" },
-    { name = "loguru" },
     { name = "networkx" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
@@ -7480,8 +7479,6 @@ dependencies = [
     { name = "rich" },
     { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
-    { name = "structlog" },
-    { name = "toml" },
     { name = "tqdm" },
 ]
 
@@ -8016,7 +8013,6 @@ requires-dist = [
     { name = "langdetect", marker = "extra == 'nlp-langdetect'", specifier = ">=1.0.9" },
     { name = "librosa", marker = "extra == 'media'", specifier = ">=0.9.0" },
     { name = "litellm", marker = "extra == 'llm-litellm'", specifier = ">=1.83.9" },
-    { name = "loguru", specifier = ">=0.7.3" },
     { name = "looker-sdk", marker = "extra == 'ingest-looker'", specifier = ">=24.0.0" },
     { name = "lxml", marker = "extra == 'documents'", specifier = ">=6.1.1" },
     { name = "lxml", marker = "extra == 'semantic-worker-common'", specifier = ">=6.1.1" },
@@ -8106,11 +8102,9 @@ requires-dist = [
     { name = "starlette", marker = "extra == 'explorer'", specifier = ">=0.53.0" },
     { name = "streamlit", marker = "extra == 'explorer-lite'", specifier = ">=1.66.1" },
     { name = "streamlit-agraph", marker = "extra == 'explorer-lite'", specifier = ">=0.0.45" },
-    { name = "structlog", specifier = ">=22.1.0" },
     { name = "tableauserverclient", marker = "extra == 'ingest-tableau'", specifier = ">=0.25" },
     { name = "tiktoken", marker = "extra == 'split-tiktoken'", specifier = ">=0.5.0" },
     { name = "tokenizers", marker = "extra == 'embeddings-local'", specifier = ">=0.15.0" },
-    { name = "toml", specifier = ">=0.10.0" },
     { name = "torch", marker = "extra == 'models-huggingface'", specifier = ">=1.13.1" },
     { name = "tqdm", specifier = ">=4.68.3" },
     { name = "transformers", marker = "extra == 'models-huggingface'", specifier = ">=5.25.0,<6" },
@@ -8614,15 +8608,6 @@ wheels = [
 ]
 
 [[package]]
-name = "structlog"
-version = "26.1.0"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/5e/89/b4a0bcfdf4f71a3dea31379f095929613d7e4528a0996bca6aa964cd0dca/structlog-26.1.0.tar.gz", hash = "sha256:f63a716cbd1b1291cf7661de7794b455acfa4c43c5bcf1630e6ad5ddc1adb3b7", size = 1459881, upload-time = "2026-06-06T07:33:39.348Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/a9/18/489c97b834dfff9cf2fc2507cede4bcd4b11e67f84bc462acd1992496f86/structlog-26.1.0-py3-none-any.whl", hash = "sha256:e081a26d6c373e6d201eca24eede26d8ffab07f88f477822e679183428d3d91e", size = 73764, upload-time = "2026-06-06T07:33:38.046Z" },
-]
-
-[[package]]
 name = "sympy"
 version = "1.14.0"
 source = { registry = "https://pypi.org/simple" }
@@ -8837,15 +8822,6 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/77/4e/babede85d0d19f5e3deeef0063e01848141329934d3d77c31b5cab5ac2b4/tokenizers-0.23.3-cp310-abi3-win32.whl", hash = "sha256:1ebf28794e7e4954e20a7f70fbea410b2d1f0418f7dbbca97ca384fcfef38c25", size = 2588086, upload-time = "2026-10-09T10:16:35.686Z" },
     { url = "https://files.pythonhosted.org/packages/d1/6c/24f074c9a0efb98e61b20aafe6b2641922d5db24e447d5d6daffd9e17555/tokenizers-0.23.3-cp310-abi3-win_amd64.whl", hash = "sha256:1f0823bb00c5fdc98e487354d54dd55a03848d61a1a0bf29a68c77f24f3b26c3", size = 2872101, upload-time = "2026-10-09T10:16:37.533Z" },
     { url = "https://files.pythonhosted.org/packages/53/77/a476b6f73a661c11d113a342d2326b91506cf2285f0995d1212a6bb2022d/tokenizers-0.23.3-cp310-abi3-win_arm64.whl", hash = "sha256:7e48734d2de9260d86f03ab056d2cfeeff3869f61dbd49aaa15a2793b5f3458b", size = 2742580, upload-time = "2026-10-09T10:16:39.244Z" },
-]
-
-[[package]]
-name = "toml"
-version = "0.10.2"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/be/ba/1f744cdc819428fc6b5084ec34d9b30660f6f9daaf70eead706e3203ec3c/toml-0.10.2.tar.gz", hash = "sha256:b3bda1d108d5dd99f4a20d24d9c348e91c4db7ab1b749200bded2f839ccbe68f", size = 22253, upload-time = "2020-11-01T01:40:22.204Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/44/6f/7120676b6d73228c96e17f1f794d8ab046fc910d781c8d151120c3f1569e/toml-0.10.2-py2.py3-none-any.whl", hash = "sha256:806143ae5bfb6a3c6e736a764057db0e6a0e05e338b5630894a5f779cabb4f9b", size = 16588, upload-time = "2020-11-01T01:40:20.672Z" },
 ]
 
 [[package]]

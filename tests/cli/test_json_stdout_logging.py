@@ -36,6 +36,8 @@ def test_json_command_prints_only_json_on_stdout(tmp_path):
         [
             sys.executable,
             "-c",
+            "import sys; "
+            "sys.modules.update(dict.fromkeys(('loguru', 'structlog', 'toml'))); "
             "from semantica.cli import main; main()",
             "--config",
             str(cfg),

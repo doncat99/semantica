@@ -17,7 +17,7 @@ def _load_toml(file_path: Path) -> dict:
 
 
 def test_core_dependencies_count():
-    """Keep the fork's 19 core dependencies separate from optional capabilities."""
+    """Keep runtime dependencies separate from optional capabilities."""
     repo_root = Path(__file__).resolve().parents[1]
     data = _load_toml(repo_root / "pyproject.toml")
     deps = data["project"]["dependencies"]
@@ -40,14 +40,11 @@ def test_core_dependencies_count():
         "rich",
         "tqdm",
         "pyyaml",
-        "toml",
         "python-dotenv",
-        "loguru",
-        "structlog",
         "httpx",
     }
     assert normalized_names == expected_core
-    assert len(normalized_names) == 19
+    assert len(normalized_names) == 16
 
 
 def test_optional_extras_defined():
