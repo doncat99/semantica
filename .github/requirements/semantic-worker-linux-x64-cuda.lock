@@ -373,7 +373,7 @@ omegaconf==2.4.0
     # via
     #   -c .github/requirements/semantic-worker-linux-x64-cuda.lock
     #   rapidocr
-onnxruntime-gpu==1.31.0
+onnxruntime-gpu==1.32.0
     # via
     #   -c .github/requirements/semantic-worker-linux-x64-cuda.lock
     #   semantica (pyproject.toml)

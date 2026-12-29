@@ -119,15 +119,15 @@ parse-pdf = ["pymupdf>=1.28.2,<1.29"]
 # Runtime dependencies for the native publication worker.
 semantic-worker = [
   "semantica[semantic-worker-common]",
-  "onnxruntime>=1.23.1",
+  "onnxruntime>=1.32.0",
 ]
 semantic-worker-cuda = [
   "semantica[semantic-worker-common]",
-  "onnxruntime-gpu[cuda,cudnn]>=1.23.1; sys_platform == 'linux' or sys_platform == 'win32'",
+  "onnxruntime-gpu[cuda,cudnn]>=1.32.0; sys_platform == 'linux' or sys_platform == 'win32'",
 ]
 semantic-worker-directml = [
   "semantica[semantic-worker-common]",
-  "onnxruntime-directml>=1.23.0; sys_platform == 'win32'",
+  "onnxruntime-directml>=1.24.4; sys_platform == 'win32'",
 ]
 semantic-worker-common = [
   "semantica[explorer,tripletstore-oxigraph]",
@@ -188,7 +188,7 @@ embeddings-local = [
   # 0.9.1 is the first fastembed that accepts Pillow 13 (earlier ones cap
   # pillow<13.0), so it is the floor that matches pillow>=13.0.0 above.
   "fastembed>=0.9.1",
-  "onnxruntime>=1.20.1",
+  "onnxruntime>=1.32.0",
   "tokenizers>=0.15.0"
 ]
 nlp-spacy = [

@@ -1,5 +1,17 @@
 # CI tool requirements
 
+## Native worker macOS resolution
+
+The native macOS ARM64 build already targets macOS 14. Set
+`MACOSX_DEPLOYMENT_TARGET=14.0` when regenerating its worker lock (see that
+file's command header). `uv --python-platform aarch64-apple-darwin` otherwise
+defaults to macOS 13 and excludes current ONNX Runtime wheels, which require
+macOS 14. Keep the resolution target aligned with `build_macos_native_deps.py`.
+Use the CI resolver version pinned in `uv-tool.txt` for `uv.lock` refreshes;
+other resolver versions can rewrite unrelated markers and lock syntax.
+
+## CI requirements
+
 Hash-pinned `pip install` targets for CI/release/Dockerfile steps that install
 something other than the project's own audited `requirements-ci.txt` set.
 These exist because OpenSSF Scorecard's Pinned-Dependencies check flags any

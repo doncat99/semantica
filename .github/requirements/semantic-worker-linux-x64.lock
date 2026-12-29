@@ -293,7 +293,7 @@ omegaconf==2.3.1
     # via
     #   -c .github/requirements/semantic-worker-linux-x64.lock
     #   rapidocr
-onnxruntime==1.30.0
+onnxruntime==1.32.0
     # via
     #   -c .github/requirements/semantic-worker-linux-x64.lock
     #   semantica (pyproject.toml)
