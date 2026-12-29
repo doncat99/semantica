@@ -272,9 +272,9 @@ def prune_worker_runtime(root: Path) -> dict:
     sites = [*python.glob("lib/python*/site-packages"), python / "Lib/site-packages"]
     for site in sites:
         candidates.extend((site / "torch/include", site / "torch/share/cmake"))
-        # Keep runtime test helpers such as torch.testing and scipy._lib._testutils.
-        for name in ("numpy", "scipy", "pandas", "sklearn", "sympy"):
-            candidates.extend(sorted((site / name).rglob("tests"), key=lambda p: len(p.parts)))
+        # Exact `tests` directories are suites; `testing` contains runtime APIs
+        # such as torch.testing and must remain in the worker.
+        candidates.extend(sorted(site.rglob("tests"), key=lambda p: len(p.parts)))
     removed, total = [], 0
     for directory in candidates:
         if not directory.is_dir():
@@ -502,12 +502,10 @@ def build_bundle(*, python_root: Path, wheel: Path, models_root: Path, output: P
         shutil.copytree(models_root / name, output / "models" / name, symlinks=False,
                         ignore=shutil.ignore_patterns(".cache", ".git"))
     prune_worker_models(output)
+    size_reduction = {"runtimePrune": prune_worker_runtime(output)}
     if platform.system() == "Darwin":
-        size_reduction = {
-            "runtimePrune": prune_worker_runtime(output),
-            "nativeSymbols": strip_macos_runtime_symbols(output),
-        }
-        (output / "size-reduction.json").write_text(json.dumps(size_reduction, indent=2) + "\n")
+        size_reduction["nativeSymbols"] = strip_macos_runtime_symbols(output)
+    (output / "size-reduction.json").write_text(json.dumps(size_reduction, indent=2) + "\n")
     validate_macos_headless_runtime(output)
     # CPython -I removes ambient Python paths; -B keeps the immutable tree clean.
     probe = subprocess.run([str(python), "-I", "-B", "-c",

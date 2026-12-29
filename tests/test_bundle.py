@@ -429,6 +429,8 @@ def test_worker_runtime_pruning_preserves_inference_and_metadata(tmp_path):
         "python/lib/python3.12/site-packages/torch/share/cmake/TorchConfig.cmake": b"build configuration",
         "python/lib/python3.12/site-packages/scipy/stats/tests/test_stats.py": b"test",
         "python/lib/python3.12/site-packages/pandas/tests/test_frame.py": b"test",
+        "python/lib/python3.12/site-packages/vendor/tests/test_runtime.py": b"third-party suite",
+        "python/lib/python3.12/site-packages/vendor/testing/runtime_helper.py": b"runtime helper",
         "python/lib/python3.12/site-packages/torch/lib/libtorch_cpu.dylib": b"runtime",
         "python/lib/python3.12/site-packages/scipy/_lib/_testutils.py": b"runtime import",
         "python/lib/python3.12/site-packages/torch/testing/_comparison.py": b"runtime import",
@@ -440,10 +442,22 @@ def test_worker_runtime_pruning_preserves_inference_and_metadata(tmp_path):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
     report = prune_worker_runtime(tmp_path)
-    assert report["bytesRemoved"] == sum(len(files[name]) for name in list(files)[:6])
-    assert len(report["removedPaths"]) == 6
+    removed_names = [
+        "python/include/Python.h",
+        "python/lib/python3.12/config-3.12-darwin/libpython3.12.a",
+        "python/lib/python3.12/site-packages/torch/include/ATen/ops.h",
+        "python/lib/python3.12/site-packages/torch/share/cmake/TorchConfig.cmake",
+        "python/lib/python3.12/site-packages/scipy/stats/tests/test_stats.py",
+        "python/lib/python3.12/site-packages/pandas/tests/test_frame.py",
+        "python/lib/python3.12/site-packages/vendor/tests/test_runtime.py",
+    ]
+    assert report["bytesRemoved"] == sum(len(files[name]) for name in removed_names)
+    assert len(report["removedPaths"]) == 7
     assert prune_worker_runtime(tmp_path)["bytesRemoved"] == 0
-    for name, data in list(files.items())[6:]:
+    for name, data in files.items():
+        if name in removed_names:
+            assert not (tmp_path / name).exists()
+            continue
         assert (tmp_path / name).read_bytes() == data
 
 
