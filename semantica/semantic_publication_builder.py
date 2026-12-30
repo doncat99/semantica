@@ -825,12 +825,23 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
         if native_plan is None:
             native_plan = {"units": [{"id": parent_id, "start": start, "end": end,
                 "contextDigest": parent_context_digest,
-                "status": "queued", "attempts": 0, "depth": 0}]}
+                "status": "queued", "attempts": 0, "depth": 0,
+                "contextBudget": _effective_extraction_context_budget(
+                    model_relay, extraction_spec, formula_semantics)}]}
             ExtractionRecords.work_plan(native[1], plan_binding, formula_semantics, native_plan)
         elif not any(unit["id"] == parent_id for unit in native_plan.get("units", [])):
             native_plan["units"].append({"id": parent_id, "start": start, "end": end,
                 "contextDigest": parent_context_digest,
-                "status": "queued", "attempts": 0, "depth": 0})
+                "status": "queued", "attempts": 0, "depth": 0,
+                "contextBudget": _effective_extraction_context_budget(
+                    model_relay, extraction_spec, formula_semantics)})
+
+    root_unit = (next((unit for unit in native_plan["units"] if unit["id"] == parent_id), None)
+        if native_plan is not None else None)
+    if (root_unit is not None and root_unit.get("status") != "succeeded"
+            and root_unit.get("contextBudget") is None):
+        raise SemanticArtifactError('durable extraction root has no context budget',
+            code='EXTRACTION_WORK_PLAN_UNRESOLVABLE', retryable=False)
 
     def save_plan():
         if native is not None and native_plan is not None:
@@ -885,13 +896,15 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
             native_plan["units"].append(unit)
         else:
             unit["status"] = status
+            if context_budget is not None:
+                unit["contextBudget"] = context_budget
             if grounding is not None:
                 unit["grounding"] = grounding
         if increment_attempt:
             unit["attempts"] += 1
         save_plan()
 
-    def register_children(active_item, children, *, batch=None):
+    def register_children(active_item, children, *, batch=None, context_budget=None):
         if native_plan is None:
             return
         window_id = stable_digest({"stage": "extracting", **plan_binding,
@@ -903,7 +916,6 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
         depth = (current_unit or {}).get("depth", 0) + 1
         if current_unit is not None:
             current_unit["status"] = "expanded"
-        parent_unit = current_unit
         for sequence, (child_start, child_end, _) in enumerate(children):
             child_digest = stable_digest({"start": child_start, "end": child_end})
             child_id = stable_digest({"stage": "extracting", **plan_binding,
@@ -914,8 +926,7 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
                     "attempts": 0, "depth": depth, "parentId": active_id,
                     "sequence": sequence,
                     **({"baseContextDigest": stable_digest(batch)} if batch is not None else {}),
-                    **({"contextBudget": parent_unit["contextBudget"]}
-                        if batch is not None and parent_unit and parent_unit.get("contextBudget") else {})})
+                    **({"contextBudget": context_budget} if context_budget is not None else {})})
         save_plan()
 
     def register_batch_children(active_item, batch, children, *, context_budget=None):
@@ -926,13 +937,11 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
         parent = next((unit for unit in native_plan["units"]
             if unit["id"] == parent_id_for_batch), None)
         if parent is None:
-            parent = {"id": parent_id_for_batch, "start": active_item[0],
-                "end": active_item[1], "contextDigest": stable_digest(batch),
-                "status": "expanded", "attempts": 0, "depth": 0,
-                "parentId": stable_digest({"stage": "extracting", **plan_binding,
-                    "start": active_item[0], "end": active_item[1],
-                    "contextDigest": stable_digest({"start": active_item[0], "end": active_item[1]})})}
-            native_plan["units"].append(parent)
+            raise SemanticArtifactError('active extraction batch is missing from its durable ledger',
+                code='EXTRACTION_WORK_PLAN_UNRESOLVABLE', retryable=False)
+        if parent.get("contextBudget") is None:
+            raise SemanticArtifactError('durable extraction batch has no context budget',
+                code='EXTRACTION_WORK_PLAN_UNRESOLVABLE', retryable=False)
         parent["status"] = "expanded"
         depth = parent["depth"] + 1
         for sequence, child_batch in enumerate(children):
@@ -949,12 +958,13 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
     def batch_work(active_item, active_context=None, *, context_budget=None):
         selected_context = active_context if active_context is not None else _window_grounding_context(
             locations, active_item[0], active_item[1])
+        selected_budget = (context_budget if context_budget is not None else
+            _effective_extraction_context_budget(model_relay, extraction_spec, formula_semantics))
         try:
-            yield from ((active_item, batch) for batch in _extraction_context_batches(
-                active_item[2], selected_context, context_budget if context_budget is not None
-                else _effective_extraction_context_budget(model_relay, extraction_spec, formula_semantics)))
+            yield from ((active_item, batch, selected_budget) for batch in _extraction_context_batches(
+                active_item[2], selected_context, selected_budget))
         except SemanticArtifactError as error:
-            yield active_item, error
+            yield active_item, error, selected_budget
 
     resume_work = []
     leaves = []
@@ -1004,19 +1014,29 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
                         code='EXTRACTION_WORK_PLAN_UNRESOLVABLE', retryable=False)
                 parent_unit = by_id.get(unit.get("parentId"))
                 if parent_unit is None:
-                    candidates = list(batch_work(range_item))
+                    if unit.get("contextBudget") is None:
+                        raise SemanticArtifactError('durable extraction work unit has no context budget',
+                            code='EXTRACTION_WORK_PLAN_UNRESOLVABLE', retryable=False)
+                    candidates = list(batch_work(range_item, context_budget=unit["contextBudget"]))
                 else:
                     parent_digest = stable_digest({"start": parent_unit["start"], "end": parent_unit["end"]})
                     if parent_unit["contextDigest"] == parent_digest and not parent_unit.get("baseContextDigest"):
                         parent_range = (parent_unit["start"], parent_unit["end"],
                             text[parent_unit["start"]:parent_unit["end"]])
+                        if unit.get("contextBudget") is None:
+                            raise SemanticArtifactError('durable extraction work unit has no context budget',
+                                code='EXTRACTION_WORK_PLAN_UNRESOLVABLE', retryable=False)
                         candidates = list(batch_work(parent_range,
-                            context_budget=unit.get("contextBudget")))
+                            context_budget=unit["contextBudget"]))
                     else:
                         parent_batch = resolve_batch(parent_unit)
+                        if unit.get("contextBudget") is None:
+                            raise SemanticArtifactError('durable extraction work unit has no context budget',
+                                code='EXTRACTION_WORK_PLAN_UNRESOLVABLE', retryable=False)
                         candidates = list(batch_work(range_item, parent_batch,
-                            context_budget=unit.get("contextBudget")))
-                matches = [(candidate_item, candidate_batch) for candidate_item, candidate_batch in candidates
+                            context_budget=unit["contextBudget"]))
+                matches = [(candidate_item, candidate_batch, candidate_budget)
+                    for candidate_item, candidate_batch, candidate_budget in candidates
                     if not isinstance(candidate_batch, SemanticArtifactError)
                     and stable_digest(candidate_batch) == unit["contextDigest"]]
                 if len(matches) != 1:
@@ -1029,11 +1049,21 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
                 range_item = (unit["start"], unit["end"], text[unit["start"]:unit["end"]])
                 range_digest = stable_digest({"start": unit["start"], "end": unit["end"]})
                 if unit.get("baseContextDigest"):
-                    resume_work.append((range_item, resolve_batch(by_id[unit["parentId"]])))
+                    if unit.get("contextBudget") is None:
+                        raise SemanticArtifactError('durable extraction work unit has no context budget',
+                            code='EXTRACTION_WORK_PLAN_UNRESOLVABLE', retryable=False)
+                    resume_work.append((range_item, resolve_batch(by_id[unit["parentId"]]),
+                        unit["contextBudget"]))
                 elif unit["contextDigest"] == range_digest:
-                    resume_work.extend(batch_work(range_item))
+                    if unit.get("contextBudget") is None:
+                        raise SemanticArtifactError('durable extraction work unit has no context budget',
+                            code='EXTRACTION_WORK_PLAN_UNRESOLVABLE', retryable=False)
+                    resume_work.extend(batch_work(range_item, context_budget=unit["contextBudget"]))
                 else:
-                    resume_work.append((range_item, resolve_batch(unit)))
+                    if unit.get("contextBudget") is None:
+                        raise SemanticArtifactError('durable extraction work unit has no context budget',
+                            code='EXTRACTION_WORK_PLAN_UNRESOLVABLE', retryable=False)
+                    resume_work.append((range_item, resolve_batch(unit), unit["contextBudget"]))
             if leaf_units and all(unit.get("status") == "succeeded" and unit.get("grounding")
                                   for unit in leaf_units):
                 ordered = sorted(leaf_units, key=lambda value: (order_path(value), value["id"]))
@@ -1062,12 +1092,13 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
         # Their identities become the durable execution plan and therefore the
         # denominator shown to the host; adaptive descendants are added only
         # when a response actually requires them.
-        initial_work = list(batch_work(item, context))
-        for planned_item, planned_batch in initial_work:
+        initial_budget = (root_unit["contextBudget"] if root_unit is not None else
+            _effective_extraction_context_budget(model_relay, extraction_spec, formula_semantics))
+        initial_work = list(batch_work(item, context, context_budget=initial_budget))
+        for planned_item, planned_batch, planned_budget in initial_work:
             if not isinstance(planned_batch, SemanticArtifactError):
                 mark_plan_unit(planned_item, "queued", batch=planned_batch,
-                    context_budget=_effective_extraction_context_budget(
-                        model_relay, extraction_spec, formula_semantics))
+                    context_budget=planned_budget)
         pending = [iter(initial_work)]
 
     def next_work():
@@ -1085,8 +1116,9 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
         work = next_work()
         if work is None:
             break
-        active_item, batch = work
-        mark_plan_unit(active_item, "running")
+        active_item, batch, context_budget = work
+        mark_plan_unit(active_item, "running", batch=batch if not isinstance(
+            batch, SemanticArtifactError) else None, context_budget=context_budget)
         if isinstance(batch, SemanticArtifactError):
             error = batch
             # A window can exceed the budget before any evidence batch is
@@ -1097,15 +1129,17 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
                 raise error
             children = _split_extraction_window(active_item)
             if children is None:
-                mark_plan_unit(active_item, "failed")
+                mark_plan_unit(active_item, "failed", context_budget=context_budget)
                 if work_event is not None:
                     work_event("failed", active_item)
                 raise error
             if work_event is not None:
                 work_event("expanded", active_item, children)
-            mark_plan_unit(active_item, "retrying", increment_attempt=True)
-            register_children(active_item, children)
-            pending.append(iter(chain(batch_work(children[0]), batch_work(children[1]))))
+            mark_plan_unit(active_item, "retrying", increment_attempt=True,
+                context_budget=context_budget)
+            register_children(active_item, children, context_budget=context_budget)
+            pending.append(iter(chain(batch_work(children[0], context_budget=context_budget),
+                batch_work(children[1], context_budget=context_budget))))
             continue
         drain = _active_build_drain.get()
         if drain is not None:
@@ -1163,7 +1197,8 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
                         context_budget = size - max(1, estimated - budget)
                         register_batch_children(active_item, batch, refined,
                             context_budget=context_budget)
-                        pending.append(iter((active_item, child_batch) for child_batch in refined))
+                        pending.append(iter([(active_item, child_batch, context_budget)
+                            for child_batch in refined]))
                         continue
             # The fixed text or an indivisible evidence record can still exceed
             # input capacity. For output truncation/incomplete responses, first
@@ -1184,9 +1219,10 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
                     for child in refined
                 ]
                 if len(refined) > 1 and any(size < current_bytes for size in refined_sizes):
-                    mark_plan_unit(active_item, "retrying", batch=batch, increment_attempt=True)
+                    mark_plan_unit(active_item, "retrying", batch=batch, increment_attempt=True,
+                        context_budget=context_budget)
                     register_batch_children(active_item, batch, refined, context_budget=refined_budget)
-                    pending.append(iter((active_item, child) for child in refined))
+                    pending.append(iter([(active_item, child, refined_budget) for child in refined]))
                     continue
             # The fixed text or an indivisible evidence group can still exceed
             # input capacity. A length-truncated response likewise needs less
@@ -1194,15 +1230,17 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
             # siblings untouched.
             children = _split_extraction_window(active_item)
             if children is None:
-                mark_plan_unit(active_item, "failed")
+                mark_plan_unit(active_item, "failed", batch=batch, context_budget=context_budget)
                 if work_event is not None:
                     work_event("failed", active_item, batch=batch)
                 raise error
             if work_event is not None:
                 work_event("expanded", active_item, children, batch=batch)
-            mark_plan_unit(active_item, "retrying", batch=batch, increment_attempt=True)
-            register_children(active_item, children, batch=batch)
-            pending.append(iter(((children[0], batch), (children[1], batch))))
+            mark_plan_unit(active_item, "retrying", batch=batch, increment_attempt=True,
+                context_budget=context_budget)
+            register_children(active_item, children, batch=batch, context_budget=context_budget)
+            pending.append(iter(((children[0], batch, context_budget),
+                (children[1], batch, context_budget))))
             continue
         if _native_build.get() is not None:
             if "native_binding" not in extracted or "native_ranges" not in extracted:
@@ -1212,7 +1250,8 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
                 _context_size({"text": active_item[2], "structure": batch}), accepted=True,
                 extraction_spec=extraction_spec, formula_semantics=formula_semantics)
             grounding = extracted["native_binding"]["grounding"]
-            mark_plan_unit(active_item, "succeeded", batch=batch, grounding=grounding)
+            mark_plan_unit(active_item, "succeeded", batch=batch, grounding=grounding,
+                context_budget=context_budget)
             accepted_units.append((active_item, batch, grounding))
             if work_event is not None:
                 work_event("succeeded", active_item, batch=batch)
@@ -1236,7 +1275,7 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
         _record_adaptive_budget_feedback(model_relay,
             _context_size({"text": active_item[2], "structure": batch}), accepted=True,
             extraction_spec=extraction_spec, formula_semantics=formula_semantics)
-        mark_plan_unit(active_item, "succeeded")
+        mark_plan_unit(active_item, "succeeded", context_budget=context_budget)
         if work_event is not None:
             work_event("succeeded", active_item, batch=batch)
         entities.extend(extracted["entities"])

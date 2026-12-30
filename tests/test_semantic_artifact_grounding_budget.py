@@ -312,6 +312,132 @@ def test_refined_child_batches_are_durable_and_resume_without_replaying_extracti
         assert accepted == ['first', 'second']
 
 
+def _budget_restart_phase(root, phase):
+    import json
+    from pathlib import Path
+    from semantica.triplet_store.extraction_records import ExtractionRecords
+    from tests.artifact_helpers import native_extraction_owner
+
+    root = Path(root)
+    text = 'First fact. Second fact.'
+    context = [{'ref': ref} for ref in ('first', 'second', 'third', 'fourth')]
+    binding = dict(project='fixture-project', source='source', material='material',
+        representation='representation', recipe='recipe', model='test',
+        specification='none', parser='parser')
+    drain = pipeline._BuildDrain()
+    calls_path = root / 'calls.jsonl'
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(pipeline, '_window_grounding_context', lambda *_: context)
+        patch.setattr(pipeline, '_effective_extraction_context_budget',
+            lambda *_: 1000 if phase == 'interrupt' else 1)
+        patch.setattr(pipeline, '_record_adaptive_budget_feedback', lambda *a, **k: None)
+
+        def batches(window, records, budget):
+            if budget == 1:
+                raise AssertionError('recovery read the changed adaptive budget')
+            if budget == 1000 or len(records) == 1:
+                yield records
+            else:
+                middle = len(records) // 2
+                yield records[:middle]
+                yield records[middle:]
+
+        def extract(_text, _relay, _spec, item, records, _formula, *, references_only=False):
+            if len(records) > 1:
+                raise pipeline.SemanticArtifactError('refine evidence',
+                    code='MODEL_CONTEXT_BUDGET_EXCEEDED',
+                    diagnostic={'estimatedInputTokens': 60, 'inputTokenBudget': 40})
+            call = [item[0], item[1], pipeline.stable_digest(records)]
+            with calls_path.open('a') as handle:
+                handle.write(json.dumps(call) + '\n')
+            if phase == 'interrupt':
+                drain.stop(pipeline.SemanticArtifactError('test interruption', code='BUILD_DRAINING'))
+            return {'native_binding': {'window_start': item[0], 'window_end': item[1],
+                'grounding': pipeline.stable_digest(records)}, 'native_ranges': []}, [], False
+
+        def completion(_owner, selected, _formula, groundings=None):
+            return None if groundings is None else [
+                {**selected, 'grounding': grounding} for grounding in groundings]
+
+        patch.setattr(pipeline, '_extraction_context_batches', batches)
+        patch.setattr(pipeline, '_extract_window_context', extract)
+        patch.setattr(ExtractionRecords, 'window_completion', staticmethod(completion))
+        with native_extraction_owner(root / 'native', text=text) as store:
+            before = ExtractionRecords.work_plan(store, binding, False)
+            token = pipeline._active_build_drain.set(drain)
+            try:
+                args = (text, SimpleNamespace(model_id='test'), None, [], (0, len(text), text))
+                if phase == 'interrupt':
+                    with pytest.raises(pipeline.SemanticArtifactError, match='draining'):
+                        pipeline._extract_window(*args)
+                else:
+                    assert pipeline._extract_window(*args)[0].contributions
+            finally:
+                pipeline._active_build_drain.reset(token)
+            after = ExtractionRecords.work_plan(store, binding, False)
+            assert all(unit.get('contextBudget') is not None for unit in after['units'])
+            if phase == 'resume':
+                for unit in before['units']:
+                    assert 'contextBudget' in unit
+                    saved = next(value for value in after['units'] if value['id'] == unit['id'])
+                    assert saved['contextDigest'] == unit['contextDigest']
+                    assert saved['contextBudget'] == unit['contextBudget']
+                    if unit['status'] == 'succeeded':
+                        assert saved['attempts'] == unit['attempts']
+            parents = {unit.get('parentId') for unit in after['units']}
+            leaves = [unit for unit in after['units'] if unit['id'] not in parents]
+            (root / (phase + '.json')).write_text(json.dumps(after))
+            if phase == 'resume':
+                assert all(unit['status'] == 'succeeded' for unit in leaves)
+
+
+def test_nested_batches_resume_in_new_process_with_persisted_budget(tmp_path):
+    import json
+    import subprocess
+    import sys
+
+    for phase in ('interrupt', 'resume'):
+        result = subprocess.run([sys.executable, '-c',
+            'from tests.test_semantic_artifact_grounding_budget import _budget_restart_phase; '
+            'import sys; _budget_restart_phase(sys.argv[1], sys.argv[2])',
+            str(tmp_path), phase], capture_output=True, text=True, timeout=60)
+        assert result.returncode == 0, result.stdout + result.stderr
+    calls = [json.loads(line) for line in (tmp_path / 'calls.jsonl').read_text().splitlines()]
+    assert len(calls) == 4
+    assert len({tuple(call) for call in calls}) == 4
+    interrupted = json.loads((tmp_path / 'interrupt.json').read_text())
+    assert sum(unit['status'] == 'succeeded' for unit in interrupted['units']) == 1
+
+
+def test_unfinished_ledger_without_budget_fails_before_replanning(tmp_path, monkeypatch):
+    from semantica.triplet_store.extraction_records import ExtractionRecords
+    from tests.artifact_helpers import native_extraction_owner
+
+    text = 'report'
+    binding = dict(project='fixture-project', source='source', material='material',
+        representation='representation', recipe='recipe', model='test',
+        specification='none', parser='parser')
+    digest = pipeline.stable_digest({'start': 0, 'end': len(text)})
+    unit_id = pipeline.stable_digest({'stage': 'extracting', **binding,
+        'start': 0, 'end': len(text), 'contextDigest': digest})
+    monkeypatch.setattr(pipeline, '_window_grounding_context', lambda *_: [])
+
+    def unexpected(*args, **kwargs):
+        pytest.fail('an incomplete ledger must not guess a budget or execute a request')
+
+    monkeypatch.setattr(pipeline, '_effective_extraction_context_budget', unexpected)
+    monkeypatch.setattr(pipeline, '_extract_window_context', unexpected)
+    with native_extraction_owner(tmp_path / 'missing-budget', text=text) as store:
+        original = {'units': [{'id': unit_id, 'start': 0, 'end': len(text),
+            'contextDigest': digest, 'status': 'queued', 'attempts': 0, 'depth': 0}]}
+        ExtractionRecords.work_plan(store, binding, False, original)
+        with pytest.raises(pipeline.SemanticArtifactError) as failure:
+            pipeline._extract_window(text, SimpleNamespace(model_id='test'), None, [],
+                (0, len(text), text))
+        assert failure.value.code == 'EXTRACTION_WORK_PLAN_UNRESOLVABLE'
+        assert ExtractionRecords.work_plan(store, binding, False) == original
+
+
 def test_input_budget_failure_adaptively_splits_only_the_current_window(monkeypatch):
     calls = []
     monkeypatch.setattr(pipeline, '_window_grounding_context', lambda *_: [])
