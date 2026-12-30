@@ -198,6 +198,11 @@ def resolve_max_workers(
     local_config: Optional[Dict[str, Any]] = None,
     methods: Optional[Any] = None,
 ) -> int:
+    """Resolve bounded native workers for the declared extraction workload.
+
+    Pure LLM methods wait on model services, whose execution capacity is owned
+    by the provider. CPU and mixed-method workloads retain the local CPU cap.
+    """
     def to_int(val: Any, default: int) -> int:
         try:
             return int(val)
@@ -224,9 +229,10 @@ def resolve_max_workers(
     if value < 1:
         value = 1
 
-    cpu_count = multiprocessing.cpu_count() or 1
-    if value > cpu_count:
-        value = cpu_count
+    if not normalized_methods or any(method != "llm" for method in normalized_methods):
+        cpu_count = multiprocessing.cpu_count() or 1
+        if value > cpu_count:
+            value = cpu_count
     if value > 32:
         value = 32
 

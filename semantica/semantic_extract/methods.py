@@ -1847,7 +1847,7 @@ def _extract_entities_chunked(
     overlap = kwargs.pop('chunk_overlap', int(max_text_length * .1))
     if chunks is None:
         chunks = _llm_text_chunks(text, max_text_length, overlap)
-    max_workers = resolve_max_workers(explicit=kwargs.pop('max_workers', None))
+    max_workers = resolve_max_workers(explicit=kwargs.pop('max_workers', None), methods="llm")
     context = copy_context()
     def extract(chunk):
         if runner is not None:
@@ -3346,7 +3346,7 @@ def _extract_triplets_chunked(
     all_triplets = []
     
     from .config import resolve_max_workers
-    max_workers = resolve_max_workers(explicit=kwargs.get("max_workers"))
+    max_workers = resolve_max_workers(explicit=kwargs.get("max_workers"), methods="llm")
     
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         future_to_chunk = {}

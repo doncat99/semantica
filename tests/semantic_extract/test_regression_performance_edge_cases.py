@@ -24,6 +24,17 @@ def test_resolve_max_workers_defaults_and_clamps():
     assert resolve_max_workers(explicit=None, methods=["ml"]) == 1
 
 
+@pytest.mark.parametrize('cpu_count', [1, 8])
+def test_llm_request_concurrency_is_independent_of_cpu_count(monkeypatch, cpu_count):
+    monkeypatch.setattr(multiprocessing, 'cpu_count', lambda: cpu_count)
+    assert resolve_max_workers(explicit=16, methods='llm') == 16
+    assert resolve_max_workers(local_config={'max_workers': 16}, methods=['llm']) == 16
+    assert resolve_max_workers(explicit=10**9, methods='llm') == 32
+    assert resolve_max_workers(explicit=0, methods='llm') == 1
+    assert resolve_max_workers(explicit=16, methods='ml') == cpu_count
+    assert resolve_max_workers(explicit=16, methods=['llm', 'ml']) == cpu_count
+
+
 def test_filter_entities_for_text_keeps_short_tokens():
     text = "US AI lab in NY"
     entities = [
