@@ -656,6 +656,58 @@ def remove_filesystem_identity(request, *, execute=False, cancelled=lambda: Fals
         enforce_deadline=False, _execute_cleanup=execute)
 
 
+def readmit_extraction_budget(request, *, execute=False, cancelled=lambda: False):
+    """Offline selected-operation admission. No transport or credentials exist here."""
+    from types import SimpleNamespace
+    from .semantic_query_schema import DocumentReaderRequest
+    from .semantic_document_reader import read_source_header
+    from .semantic_source_artifact import _NativeSourceText, _NativeSourceLocations, _digest_file
+    from .semantic_publication_builder import _model_request_budget
+    from .semantic_extraction_recipe import extraction_recipe
+    from .semantic_extract.schema import ExtractionSpecification
+    from .triplet_store.oxigraph_store import OxigraphStore
+    from .triplet_store.extraction_records import ExtractionRecords
+    if (not isinstance(request, dict) or set(request) !=
+            {'semanticStorePath', 'binding', 'formula', 'reader', 'generation', 'extractionSpec'}
+            or type(request['formula']) is not bool):
+        raise ProcessingError('Budget readmission requires exact selected input identities')
+    path = Path(request['semanticStorePath'])
+    if not path.is_absolute() or path.is_symlink() or not path.is_dir():
+        raise ProcessingError('Budget readmission requires an installed native store')
+    generation = request['generation']
+    if (not isinstance(generation, dict) or set(generation) !=
+            {'binding_id', 'model_id', 'context_window_tokens', 'max_output_tokens'}):
+        raise ProcessingError('Invalid budget readmission generation identity')
+    relay = SimpleNamespace(**generation)
+    capacity = _model_request_budget(relay)
+    spec = ExtractionSpecification.model_validate(request['extractionSpec']) if request['extractionSpec'] is not None else None
+    recipe = extraction_recipe(SimpleNamespace(recipe=SimpleNamespace(extraction_spec=spec), relays={'model': relay}))
+    binding = request['binding']
+    reader = DocumentReaderRequest.model_validate(request['reader'])
+    if (binding.get('recipe') != recipe or binding.get('model') != relay.model_id
+            or binding.get('source') != reader.source_id or binding.get('material') != reader.material_revision
+            or binding.get('representation') != reader.representation_revision
+            or binding.get('specification') != (spec.digest if spec else 'none')):
+        raise ProcessingError('Budget readmission does not match the selected extraction recipe')
+    for artifact in (reader.artifact, reader.reader_index):
+        if _digest_file(Path(artifact.path)) != artifact.digest:
+            raise ProcessingError('Budget readmission source artifact digest differs')
+    header = read_source_header(reader)['header']
+    if header['processingRevision'] != binding.get('parser'):
+        raise ProcessingError('Budget readmission parser identity differs')
+    owner = OxigraphStore(path)
+    try:
+        result = ExtractionRecords.readmit_work_plan(owner, binding, request['formula'],
+            _NativeSourceText(reader, header['sourceCharCount']), _NativeSourceLocations(reader),
+            capacity, execute=execute, cancelled=cancelled)
+        manifests = result.pop('manifest')
+        return dict(**result, storePath=str(path),
+            backupCount=sum('backupPath' in r for r in manifests),
+            backupDirectory=str(path.parent/'extraction-ledger-backups') if execute and manifests else None)
+    finally:
+        owner.close()
+
+
 def upgrade_extraction_ledger(request, *, execute=False, topology_only=False, cancelled=lambda: False):
     """Offline ledger contract operation, isolated from ordinary worker reads."""
     from .triplet_store.oxigraph_store import OxigraphStore
@@ -720,20 +772,24 @@ def main():
     parser.add_argument('--remove-filesystem-identity', action='store_true',
         help='Offline removal of obsolete saved stat credentials; dry-run unless --execute')
     parser.add_argument('--upgrade-extraction-ledger', action='store_true')
+    parser.add_argument('--readmit-extraction-budget', action='store_true')
     parser.add_argument('--repair-extraction-topology', action='store_true',
         help='Offline topology repair independent of missing model budgets')
     parser.add_argument('--execute', action='store_true')
     args = parser.parse_args()
     if sum((args.index_source_projection, args.rebind_source_projection, args.index_embedding_scope,
             args.rebuild_keyword_index, args.rebuild_reader_index, args.upgrade_saved_source,
-            args.remove_filesystem_identity, args.upgrade_extraction_ledger, args.repair_extraction_topology)) > 1:
+            args.remove_filesystem_identity, args.upgrade_extraction_ledger, args.repair_extraction_topology,
+            args.readmit_extraction_budget)) > 1:
         parser.error('Choose exactly one maintenance operation')
     with open(args.request_file, 'rb') as stream:
         raw = stream.read(65537)
     if len(raw) > 65536:
         raise ProcessingError('Native maintenance request exceeds 64KiB')
     request=json.loads(raw)
-    if args.upgrade_extraction_ledger or args.repair_extraction_topology:
+    if args.readmit_extraction_budget:
+        result = readmit_extraction_budget(request, execute=args.execute)
+    elif args.upgrade_extraction_ledger or args.repair_extraction_topology:
         result = upgrade_extraction_ledger(request, execute=args.execute,
             topology_only=args.repair_extraction_topology)
     elif args.remove_filesystem_identity:

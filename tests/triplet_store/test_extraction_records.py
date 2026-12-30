@@ -601,7 +601,7 @@ def test_batch_admission_streams_receipts_within_per_record_byte_budget(tmp_path
 
 
 @pytest.mark.parametrize('missing_budget', [None, 'context', 'request'])
-def test_work_plan_offline_upgrade_is_lossless_or_reports_gap(tmp_path, missing_budget):
+def test_work_plan_offline_upgrade_preserves_optional_operation_budgets(tmp_path, missing_budget):
     import json, hashlib
     bound = {k: v for k, v in binding().items() if k != 'grounding'}
     unit = dict(id='sha256:'+'a'*64, start=0, end=24, contextDigest='sha256:'+'b'*64,
@@ -624,17 +624,11 @@ def test_work_plan_offline_upgrade_is_lossless_or_reports_gap(tmp_path, missing_
         dry = ExtractionRecords.upgrade_work_plans(store, 'p')
         assert dry['plans'] == 1 and dry['targetRevision'] == 1
         assert set(store.store) == before
-        if missing_budget:
-            reason = 'MISSING_CONTEXT_BUDGET' if missing_budget == 'context' else 'MISSING_REQUEST_BUDGET'
-            assert dry['gaps'][0]['reason'] == reason
-            with pytest.raises(ProcessingError, match=reason):
-                ExtractionRecords.upgrade_work_plans(store, 'p', execute=True)
-            assert set(store.store) == before
-        else:
-            ExtractionRecords.upgrade_work_plans(store, 'p', execute=True)
-            assert ExtractionRecords.work_plan(store, bound, False) == {'units':[unit]}
-            assert old not in set(store.store)
-            assert ExtractionRecords.upgrade_work_plans(store, 'p', execute=True)['plans'] == 0
+        assert dry['gaps'] == []
+        ExtractionRecords.upgrade_work_plans(store, 'p', execute=True)
+        assert ExtractionRecords.work_plan(store, bound, False) == {'units':[unit]}
+        assert old not in set(store.store)
+        assert ExtractionRecords.upgrade_work_plans(store, 'p', execute=True)['plans'] == 0
     finally:
         store.close()
 
@@ -924,7 +918,7 @@ def test_topology_repair_precedes_budget_conversion_and_preserves_paid_work(tmp_
         assert actual[0] == root
         assert actual[1] == dict(paid, depth=1)
         assert actual[2] == dict(unfinished, depth=1, status='interrupted')
-        assert ExtractionRecords.upgrade_work_plans(store, 'p')['gaps']
+        assert ExtractionRecords.upgrade_work_plans(store, 'p')['gaps'] == []
         assert ExtractionRecords.repair_work_topologies(store, 'p', execute=True)['plans'] == 0
     finally:
         store.close()
@@ -1043,7 +1037,7 @@ def test_topology_maintenance_restart_preserves_results_and_budget_gaps(tmp_path
         assert actual == dict(units=[dict(child, depth=1, status='interrupted'), root])
     finally:
         store.close()
-    assert upgrade_extraction_ledger(request)['gaps']
+    assert upgrade_extraction_ledger(request)['gaps'] == []
 
 
 def test_topology_budget_only_plan_is_not_rewritten(tmp_path):

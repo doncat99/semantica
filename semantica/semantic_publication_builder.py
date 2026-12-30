@@ -822,6 +822,12 @@ def _extraction_work_unit_id(binding, start, end, context_digest):
     })
 
 
+def _replay_extraction_batches(item, context, budget):
+    """Replay saved evidence; current wire admission must not repartition it."""
+    return [(item, batch, budget) for batch in
+        _extraction_context_batches(item[2], context, budget)]
+
+
 def _extract_window(text, model_relay, extraction_spec, locations, item, formula_semantics=False):
     start, end = item[:2]
     native = _native_build.get()
@@ -870,35 +876,6 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
             native_plan = ExtractionRecords.work_plan(native[1], plan_binding, formula_semantics,
                 native_plan, expected=previous_plan)
 
-    root_unit = (next((unit for unit in native_plan["units"] if unit["id"] == parent_id), None)
-        if native_plan is not None else None)
-    if (root_unit is not None and root_unit.get("status") != "succeeded"
-            and root_unit.get("contextBudget") is None):
-        raise SemanticArtifactError('durable extraction root has no context budget',
-            code='EXTRACTION_WORK_PLAN_UNRESOLVABLE', retryable=False,
-            diagnostic={'reason': 'MISSING_CONTEXT_BUDGET', 'workUnitId': root_unit['id'],
-                'upstreamRequestSent': False})
-
-    request_budget = root_unit.get('requestBudget') if root_unit is not None else _model_request_budget(model_relay)
-    if request_budget is None:
-        raise SemanticArtifactError('durable extraction root has no request capacity budget',
-            code='EXTRACTION_WORK_PLAN_UNRESOLVABLE', retryable=False,
-            diagnostic={'reason': 'MISSING_REQUEST_BUDGET', 'workUnitId': root_unit['id'],
-                'upstreamRequestSent': False})
-    if (request_budget['contextWindowTokens'] != model_relay.context_window_tokens
-            or request_budget['reservedOutputTokens'] != model_relay.max_output_tokens):
-        raise SemanticArtifactError('selected model capacity differs from durable request budget',
-            code='EXTRACTION_WORK_PLAN_UNRESOLVABLE', retryable=False,
-            diagnostic={'reason': 'MODEL_CAPACITY_CHANGED', 'upstreamRequestSent': False})
-
-    if native_plan is not None:
-        for unit in native_plan['units']:
-            if unit.get('requestBudget') != request_budget:
-                raise SemanticArtifactError('durable extraction child has a different request budget',
-                    code='EXTRACTION_WORK_PLAN_UNRESOLVABLE', retryable=False,
-                    diagnostic={'reason': 'INCONSISTENT_REQUEST_BUDGET', 'workUnitId': unit['id'],
-                        'upstreamRequestSent': False})
-
     plan_baseline = deepcopy(native_plan)
 
     def save_plan():
@@ -931,6 +908,35 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
                 restored_bindings.append((child_binding, None))
             return _AcceptedExtractionWindow(tuple(restored_bindings), extraction_spec,
                 _native_source_ranges.get()), [], True
+
+    root_unit = (next((unit for unit in native_plan["units"] if unit["id"] == parent_id), None)
+        if native_plan is not None else None)
+    if (root_unit is not None and root_unit.get("status") != "succeeded"
+            and root_unit.get("contextBudget") is None):
+        raise SemanticArtifactError('durable extraction root has no context budget',
+            code='EXTRACTION_WORK_PLAN_UNRESOLVABLE', retryable=False,
+            diagnostic={'reason': 'MISSING_CONTEXT_BUDGET', 'workUnitId': root_unit['id'],
+                'upstreamRequestSent': False})
+
+    request_budget = root_unit.get('requestBudget') if root_unit is not None else _model_request_budget(model_relay)
+    if request_budget is None:
+        raise SemanticArtifactError('durable extraction root has no request capacity budget',
+            code='EXTRACTION_WORK_PLAN_UNRESOLVABLE', retryable=False,
+            diagnostic={'reason': 'MISSING_REQUEST_BUDGET', 'workUnitId': root_unit['id'],
+                'upstreamRequestSent': False})
+    if (request_budget['contextWindowTokens'] != model_relay.context_window_tokens
+            or request_budget['reservedOutputTokens'] != model_relay.max_output_tokens):
+        raise SemanticArtifactError('selected model capacity differs from durable request budget',
+            code='EXTRACTION_WORK_PLAN_UNRESOLVABLE', retryable=False,
+            diagnostic={'reason': 'MODEL_CAPACITY_CHANGED', 'upstreamRequestSent': False})
+
+    if native_plan is not None:
+        for unit in native_plan['units']:
+            if unit.get('status') != 'succeeded' and unit.get('requestBudget') != request_budget:
+                raise SemanticArtifactError('durable extraction child has a different request budget',
+                    code='EXTRACTION_WORK_PLAN_UNRESOLVABLE', retryable=False,
+                    diagnostic={'reason': 'INCONSISTENT_REQUEST_BUDGET', 'workUnitId': unit['id'],
+                        'upstreamRequestSent': False})
 
     def mark_plan_unit(active_item, status, *, batch=None, grounding=None,
                        context_budget=None):
@@ -1107,7 +1113,8 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
                     if unit.get("contextBudget") is None:
                         raise SemanticArtifactError('durable extraction work unit has no context budget',
                             code='EXTRACTION_WORK_PLAN_UNRESOLVABLE', retryable=False)
-                    candidates = list(batch_work(range_item, context_budget=unit["contextBudget"]))
+                    candidates = _replay_extraction_batches(range_item,
+                        _window_grounding_context(locations, *range_item[:2]), unit["contextBudget"])
                 else:
                     parent_digest = stable_digest({"start": parent_unit["start"], "end": parent_unit["end"]})
                     if parent_unit["contextDigest"] == parent_digest and not parent_unit.get("baseContextDigest"):
@@ -1116,15 +1123,14 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
                         if unit.get("contextBudget") is None:
                             raise SemanticArtifactError('durable extraction work unit has no context budget',
                                 code='EXTRACTION_WORK_PLAN_UNRESOLVABLE', retryable=False)
-                        candidates = list(batch_work(parent_range,
-                            context_budget=unit["contextBudget"]))
+                        candidates = _replay_extraction_batches(parent_range,
+                            _window_grounding_context(locations, *parent_range[:2]), unit["contextBudget"])
                     else:
                         parent_batch = resolve_batch(parent_unit)
                         if unit.get("contextBudget") is None:
                             raise SemanticArtifactError('durable extraction work unit has no context budget',
                                 code='EXTRACTION_WORK_PLAN_UNRESOLVABLE', retryable=False)
-                        candidates = list(batch_work(range_item, parent_batch,
-                            context_budget=unit["contextBudget"]))
+                        candidates = _replay_extraction_batches(range_item, parent_batch, unit["contextBudget"])
                 matches = [(candidate_item, candidate_batch, candidate_budget)
                     for candidate_item, candidate_batch, candidate_budget in candidates
                     if not isinstance(candidate_batch, SemanticArtifactError)

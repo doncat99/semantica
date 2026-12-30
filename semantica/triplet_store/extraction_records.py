@@ -294,6 +294,8 @@ class ExtractionRecords:
                 f'VALUES ?unit {{ {addresses} }} GRAPH {graph} {{ ?unit ?p ?o }} }}')
         if remove_old:
             operations.append(f'DELETE WHERE {{ GRAPH {graph} {{ {node} <{F}workPlan> ?old }} }}')
+            operations.append(f'DELETE {{ GRAPH {graph} {{ {node} <{F}workUnitMember> ?unit . ?unit ?p ?o }} }} '
+                f'WHERE {{ GRAPH {graph} {{ {node} <{F}workUnitMember> ?unit . ?unit ?p ?o }} }}')
         operations.append(f'INSERT DATA {{ GRAPH {graph} {{ {" ".join(inserts)} }} }}')
         # Oxigraph commits the complete SPARQL Update request atomically. Use
         # INSERT DATA once, avoiding one insertion per deleted field/row.
@@ -301,7 +303,7 @@ class ExtractionRecords:
         owner.flush()
 
     @classmethod
-    def _work_topology_gaps(cls, units):
+    def _work_topology_gaps(cls, units, *, require_budgets=True):
         """Validate a complete source tree, never an active partial update."""
         by_id = {unit['id']: unit for unit in units}
         children = {}
@@ -309,9 +311,9 @@ class ExtractionRecords:
         def gap(unit, reason):
             gaps.append(dict(workUnitId=unit['id'], reason=reason))
         for unit in units:
-            if unit.get('contextBudget') is None:
+            if require_budgets and unit.get('contextBudget') is None:
                 gap(unit, 'MISSING_CONTEXT_BUDGET')
-            if unit.get('requestBudget') is None:
+            if require_budgets and unit.get('requestBudget') is None:
                 gap(unit, 'MISSING_REQUEST_BUDGET')
             parent = by_id.get(unit.get('parentId'))
             if unit.get('parentId') and parent is None:
@@ -322,7 +324,7 @@ class ExtractionRecords:
                     gap(unit, 'CHILD_RANGE_OUTSIDE_PARENT')
                 if unit['depth'] != parent['depth'] + 1:
                     gap(unit, 'INVALID_CHILD_DEPTH')
-                if unit.get('requestBudget') != parent.get('requestBudget'):
+                if require_budgets and unit.get('requestBudget') != parent.get('requestBudget'):
                     gap(unit, 'INCONSISTENT_REQUEST_BUDGET')
             seen = set()
             current = unit
@@ -490,12 +492,205 @@ class ExtractionRecords:
                 repairs=totals, budgetGapCount=budget_gaps, manifest=reports, executed=execute)
 
     @classmethod
+    def _readmit_work_units(cls, units, binding, text, locations, request_budget, *, cancelled=lambda: False):
+        """Offline replay proof, never an estimate of an unrecorded historical budget.
+
+        Newly admitted capacity applies to future requests. Exact evidence replay
+        is required before any incomplete unit can be made executable.
+        """
+        from copy import deepcopy
+        from ..semantic_artifact_schema import stable_digest
+        from ..semantic_artifact_errors import SemanticArtifactError
+        from ..semantic_publication_builder import (_extraction_context_batches,
+            _window_grounding_context, _context_size, _GroundingContext)
+        result = deepcopy(units)
+        by_id = {u['id']: u for u in result}
+        cache, repairs, gaps = {}, [], []
+        default = request_budget['inputTokenBudget']
+        steps = 0
+
+        def check():
+            if cancelled():
+                raise ProcessingError('Extraction budget readmission cancelled')
+
+        def resolve(unit):
+            nonlocal steps
+            check()
+            if unit['id'] in cache:
+                return cache[unit['id']]
+            start, end = unit['start'], unit['end']
+            parent = by_id.get(unit.get('parentId'))
+            ranged = unit['contextDigest'] == stable_digest(dict(start=start, end=end))
+            if ranged:
+                if unit.get('baseContextDigest'):
+                    context = resolve(parent)
+                    unit['baseContextDigest'] = parent['contextDigest']
+                else:
+                    context = _window_grounding_context(locations, start, end)
+                unit.setdefault('contextBudget', default)
+                cache[unit['id']] = context
+                return context
+            context = resolve(parent) if parent is not None else _window_grounding_context(locations, start, end)
+            if isinstance(context, _GroundingContext):
+                start, end = context.start, context.end
+            window = text[start:end]
+            records, size = [], 0
+            for record in context:
+                size += _context_size(record)
+                if len(records) >= 4096 or size > 2*1024*1024:
+                    raise ProcessingError('Evidence replay exceeds bounded record/byte budget')
+                records.append(record)
+            # Complete JSON sizes are replay boundaries, not model estimates.
+            budgets = [unit.get('contextBudget'), default,
+                request_budget['contextWindowTokens']-request_budget['reservedOutputTokens'],
+                *sorted({u['contextBudget'] for u in units if u.get('contextBudget')})]
+            fixed = _context_size(dict(text=window, structure=[]))
+            for lo in range(len(records) if len(records) <= 128 else 0):
+                total = fixed
+                for hi in range(lo, len(records)):
+                    total += _context_size(records[hi]) + (2 if hi > lo else 0)
+                    budgets.append(total)
+            tried = set()
+            for budget in budgets:
+                if budget is None or budget in tried:
+                    continue
+                tried.add(budget)
+                steps += 1
+                if steps > 100000:
+                    raise ProcessingError('Evidence replay exceeds operation work budget')
+                check()
+                try:
+                    candidates = list(_extraction_context_batches(window, context if isinstance(
+                        context, _GroundingContext) else records, budget))
+                except SemanticArtifactError as error:
+                    if error.code == 'EXTRACTION_CONTEXT_BUDGET_EXCEEDED':
+                        continue
+                    raise
+                matches = [batch for batch in candidates if stable_digest(batch) == unit['contextDigest']]
+                if not matches and len(candidates) > 1 and budget == unit.get('contextBudget') and unit.get('sequence') in (0, 1):
+                    sequence = unit['sequence']
+                    if sequence < len(candidates):
+                        batch = candidates[sequence]
+                        if len(batch) > 1 and stable_digest(batch[1]) == unit['contextDigest']:
+                            matches = [batch]
+                if len(matches) == 1:
+                    batch = matches[0]
+                    changes = {}
+                    if unit['contextDigest'] != stable_digest(batch):
+                        if unit['status'] == 'succeeded' or unit.get('grounding'):
+                            raise ProcessingError('Completed batch identity cannot be rewritten')
+                        changes['contextDigest'] = stable_digest(batch)
+                    if unit.get('contextBudget') != budget:
+                        changes['contextBudget'] = budget
+                    if changes:
+                        repairs.append(dict(workUnitId=unit['id'], before={k:unit.get(k) for k in changes}, after=changes))
+                        unit.update(changes)
+                    cache[unit['id']] = batch
+                    return batch
+            raise ProcessingError('Saved evidence digest cannot be replayed: '+unit['id'])
+
+        for unit in result:
+            if unit['status'] == 'succeeded':
+                continue
+            unit.setdefault('requestBudget', dict(request_budget))
+            if unit['requestBudget'] != request_budget:
+                gaps.append(dict(workUnitId=unit['id'], reason='INCONSISTENT_REQUEST_BUDGET'))
+        for root in [u for u in result if not u.get('parentId')]:
+            cache.clear()
+            children = [root]
+            for current in children:
+                children.extend(u for u in result if u.get('parentId') == current['id'])
+            for unit in children:
+                if unit['status'] == 'succeeded':
+                    continue
+                try:
+                    resolve(unit)
+                except ProcessingError as error:
+                    gaps.append(dict(workUnitId=unit['id'], reason=str(error)))
+        from ..semantic_publication_builder import _extraction_work_unit_id
+        rekeys = {unit['id']: _extraction_work_unit_id(binding, unit['start'], unit['end'], unit['contextDigest'])
+            for unit in result if any(r['workUnitId'] == unit['id'] and 'contextDigest' in r['after'] for r in repairs)}
+        # The faulty registration could coexist with the correctly executed
+        # unit. Remove only its zero-attempt, uncompleted placeholder, and move
+        # the actual unit under the proven evidence parent. Paid work is kept.
+        aliases = set()
+        for old_id, new_id in rekeys.items():
+            existing = by_id.get(new_id)
+            placeholder = by_id[old_id]
+            if existing is not None:
+                if placeholder['attempts'] or placeholder.get('grounding') or placeholder.get('children'):
+                    raise ProcessingError('Ambiguous paid work identity collision during recovery')
+                if any(u.get('parentId') == old_id for u in result):
+                    raise ProcessingError('Ambiguous expanded placeholder during recovery')
+                existing['parentId'] = placeholder['parentId']
+                existing['sequence'] = placeholder['sequence']
+                aliases.add(old_id)
+        result = [u for u in result if u['id'] not in aliases]
+        for unit in result:
+            if unit['id'] in rekeys:
+                unit['id'] = rekeys[unit['id']]
+            if unit.get('parentId') in rekeys:
+                unit['parentId'] = rekeys[unit['parentId']]
+            for child in unit.get('children', []):
+                if child['id'] in rekeys:
+                    raise ProcessingError('Completed child cannot be rekeyed')
+        result, _, structural, _ = cls._repair_work_topology(result)
+        gaps.extend(structural)
+        completed_before = {u['id']: u for u in units if u['status'] == 'succeeded'}
+        completed_after = {u['id']: u for u in result if u['status'] == 'succeeded'}
+        if completed_before != completed_after:
+            raise ProcessingError('Budget readmission cannot change completed work payloads')
+        cls._clean_work_units(dict(units=result))
+        return result, repairs, gaps
+
+    @classmethod
+    def readmit_work_plan(cls, owner, binding, formula, text, locations, request_budget, *,
+                          execute=False, cancelled=lambda: False):
+        """Explicit selected-plan maintenance; backs up before the atomic rewrite."""
+        node = cls._work_plan_node(owner, binding, formula)
+        graph = cls._plan_graph(owner, binding['project'])
+        ox = owner._oxigraph
+        with owner._publication_lock:
+            literal = cls._plan_value(owner, node, 'workPlan', graph)
+            if literal is not None:
+                units = cls._clean_work_units(json.loads(literal.value))
+            else:
+                plan = cls.work_plan(owner, binding, formula)
+                if plan is None:
+                    raise ProcessingError('Selected extraction plan is missing')
+                units = plan['units']
+                literal = ox.Literal(json.dumps(dict(units=units), sort_keys=True, separators=(',', ':')))
+            structural = cls._work_topology_gaps(units, require_budgets=False)
+            if structural:
+                raise ProcessingError('Repair extraction topology before budget readmission')
+            recovered, repairs, gaps = cls._readmit_work_units(units, binding, text, locations,
+                request_budget, cancelled=cancelled)
+            source_digest = 'sha256:'+hashlib.sha256(literal.value.encode()).hexdigest()
+            report = dict(plan=node.value, units=len(units), sourceDigest=source_digest,
+                admittedRequestBudget=request_budget, repairs=repairs)
+            changed = recovered != units
+            if execute and gaps:
+                raise ProcessingError('Extraction budget readmission gap: '+gaps[0]['reason'])
+            if execute and changed:
+                report['backupPath'] = cls._backup_work_plan(owner, node, graph, literal, dict(report))
+                if cancelled():
+                    raise ProcessingError('Extraction budget readmission cancelled')
+                cls._write_work_units(owner, node, graph,
+                    [(cls._unit_node(owner, node, u['id']), u) for u in recovered],
+                    unit_count=len(recovered), remove_old=True)
+                if cls.work_plan(owner, binding, formula) != dict(units=recovered):
+                    raise ProcessingError('Extraction budget readmission postcondition failed')
+            return dict(targetRevision=cls.work_plan_revision, plans=int(changed),
+                gaps=gaps, manifest=[report] if changed else [], executed=execute)
+
+    @classmethod
     def upgrade_work_plans(cls, owner, project, *, execute=False, cancelled=lambda: False, _graph=None):
         """Explicit offline conversion; ordinary reads never decode old plans.
 
         Dry-run reports source digests and exact unresolved units. Every plan
         converts in one native transaction; paid operations/facts/receipts are
-        untouched. A gap prevents any execution for the inspected project.
+        untouched. Structural gaps prevent conversion. Optional execution
+        budgets remain unchanged and are admitted separately per selected plan.
         """
         if (not _graph and (not isinstance(project, str) or not project)) or type(execute) is not bool:
             raise ProcessingError('Invalid extraction ledger upgrade scope')
@@ -511,7 +706,7 @@ class ExtractionRecords:
                 if cls._plan_value(owner, quad.subject, 'workPlanRevision', graph) is not None:
                     raise ProcessingError('Extraction ledger contains conflicting contracts')
                 gaps.extend(dict(plan=quad.subject.value, **gap)
-                    for gap in cls._work_topology_gaps(units))
+                    for gap in cls._work_topology_gaps(units, require_budgets=False))
                 reports.append(dict(plan=quad.subject.value, units=len(units),
                     sourceDigest='sha256:'+hashlib.sha256(quad.object.value.encode()).hexdigest()))
             # Readiness must inspect the current format too, including stores
@@ -542,7 +737,7 @@ class ExtractionRecords:
                     if size > 32*1024*1024:
                         raise ProcessingError('Extraction ledger validation exceeds byte budget')
                     units.append(unit)
-                gaps.extend(dict(plan=quad.subject.value, **gap) for gap in cls._work_topology_gaps(units))
+                gaps.extend(dict(plan=quad.subject.value, **gap) for gap in cls._work_topology_gaps(units, require_budgets=False))
             if execute and gaps:
                 raise ProcessingError('Extraction ledger recovery gap: '+gaps[0]['reason'])
             if execute:

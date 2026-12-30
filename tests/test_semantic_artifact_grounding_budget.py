@@ -338,7 +338,7 @@ def _budget_restart_phase(root, phase):
     calls_path = root / 'calls.jsonl'
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(pipeline, '_window_grounding_context', lambda *_: context)
-        patch.setattr(pipeline, '_entity_request_size', lambda *a: 0)
+        patch.setattr(pipeline, '_entity_request_size', lambda *a: 50000 if phase == 'resume' else 0)
         patch.setattr(pipeline, '_input_token_budget', lambda *a: 100000)
         patch.setattr(pipeline, '_effective_extraction_context_budget',
             lambda *_: 1000 if phase == 'interrupt' else 1)

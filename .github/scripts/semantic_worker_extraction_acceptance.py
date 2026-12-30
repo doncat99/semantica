@@ -155,6 +155,81 @@ def qualify_topology(directory):
         externalModelCalls=0)
 
 
+def qualify_budget_readmission(directory):
+    from types import SimpleNamespace
+    from semantica.semantic_artifact_schema import ParseSourceRequest, ParsedSourceRef, stable_digest
+    from semantica.semantic_source_artifact import parse_source_artifact, _source_reader_request, _NativeSourceLocations
+    from semantica.source import source_content_revision
+    from semantica.semantic_extraction_recipe import extraction_recipe
+    from semantica.semantic_publication_builder import _window_grounding_context, _extraction_work_unit_id
+    from semantica.triplet_store.extraction_records import ExtractionRecords, F
+    from semantica.triplet_store.oxigraph_store import OxigraphStore
+    root = Path(directory)/'budget-readmission'
+    root.mkdir()
+    source = root/'source.txt'
+    source.write_text(TEXT, encoding='utf-8')
+    parsed_request = ParseSourceRequest.model_validate(dict(source=dict(sourceId='source',
+        filePath=str(source), materialRevision=source_content_revision(source),
+        name='source.txt', mimeType='text/plain'), outputDir=str(root/'parsed'),
+        forceOcr=False, documentProcessing={'mode':'local'}))
+    parsed = parse_source_artifact(parsed_request)
+    ref = ParsedSourceRef.model_validate({k:parsed[k] for k in ('sourceId', 'artifactPath',
+        'artifactDigest', 'representationRevision', 'readerIndexPath', 'readerIndexDigest')})
+    reader = _source_reader_request(parsed_request.source, ref)
+    generation = dict(binding_id='fixture', model_id='fixture', context_window_tokens=16384, max_output_tokens=4096)
+    recipe = extraction_recipe(SimpleNamespace(recipe=SimpleNamespace(extraction_spec=None),
+        relays={'model':SimpleNamespace(**generation)}))
+    binding = dict(project='project', source='source', material=parsed_request.source.material_revision,
+        representation=ref.representation_revision, parser=parsed['processingRevision'],
+        model='fixture', recipe=recipe, specification='none')
+    context = list(_window_grounding_context(_NativeSourceLocations(reader), 0, len(TEXT)))
+    def unit(digest, **values):
+        return dict(id=_extraction_work_unit_id(binding, 0, len(TEXT), digest),
+            start=0, end=len(TEXT), contextDigest=digest, status='queued', attempts=0, depth=0, **values)
+    parent = unit(stable_digest(dict(start=0, end=len(TEXT))))
+    leaf = unit(stable_digest(context), parentId=parent['id'], sequence=0)
+    leaf['depth'] = 1
+    owner = OxigraphStore(root/'facts')
+    try:
+        ox = owner._oxigraph
+        graph = ExtractionRecords._plan_graph(owner, 'project')
+        node = ExtractionRecords._work_plan_node(owner, binding, False)
+        original = json.dumps(dict(units=[parent, leaf]))
+        owner.store.add(ox.Quad(node, ox.NamedNode(F+'workPlan'), ox.Literal(original), graph))
+        paid = ox.Quad(ox.NamedNode('urn:budget:paid'), ox.NamedNode(F+'receipt'), ox.Literal('preserved'), graph)
+        owner.store.add(paid)
+        owner.flush()
+        before = set(owner.store)
+    finally:
+        owner.close()
+    request = root/'request.json'
+    request.write_text(json.dumps(dict(semanticStorePath=str(root/'facts'), binding=binding,
+        formula=False, reader=reader.model_dump(mode='json', by_alias=True), generation=generation, extractionSpec=None)))
+    def run(execute=False):
+        response = subprocess.run([sys.executable, '-I', '-B', '-m', 'semantica.native_maintenance',
+            '--readmit-extraction-budget', '--request-file', str(request),
+            *(['--execute'] if execute else [])], capture_output=True, text=True, timeout=60)
+        assert response.returncode == 0, response.stderr
+        return json.loads(response.stdout)
+    assert run()['plans'] == 1
+    owner = OxigraphStore(root/'facts')
+    try:
+        assert set(owner.store) == before
+    finally:
+        owner.close()
+    executed = run(True)
+    assert executed['plans'] == 1 and executed['backupCount'] == 1 and not executed['gaps'], executed
+    assert run(True)['plans'] == 0
+    owner = OxigraphStore(root/'facts')
+    try:
+        assert paid in set(owner.store)
+        units = ExtractionRecords.work_plan(owner, binding, False)['units']
+        assert all(u.get('contextBudget') and u.get('requestBudget') for u in units)
+    finally:
+        owner.close()
+    return dict(separateProcessIdempotency=True, verifiedBackup=True, receiptsPreserved=True, externalModelCalls=0)
+
+
 def qualify():
     scenarios = []
     with tempfile.TemporaryDirectory(prefix='semantica-extraction-acceptance-') as directory:
@@ -175,7 +250,8 @@ def qualify():
                 assert calls == [['source-1', 'recipe-1', 'entities'], ['source-1', 'recipe-1', 'relations']], calls
                 scenarios.append(dict(stage=stage, fault=fault, calls=len(calls), restartReused=True))
         topology = qualify_topology(directory)
-    return dict(scenarios=scenarios, isolated=True, externalModelCalls=0, topologyRecovery=topology)
+        budgets = qualify_budget_readmission(directory)
+    return dict(scenarios=scenarios, isolated=True, externalModelCalls=0, topologyRecovery=topology, budgetReadmission=budgets)
 
 
 if __name__ == '__main__':
