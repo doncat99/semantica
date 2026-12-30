@@ -656,7 +656,7 @@ def remove_filesystem_identity(request, *, execute=False, cancelled=lambda: Fals
         enforce_deadline=False, _execute_cleanup=execute)
 
 
-def upgrade_extraction_ledger(request, *, execute=False, cancelled=lambda: False):
+def upgrade_extraction_ledger(request, *, execute=False, topology_only=False, cancelled=lambda: False):
     """Offline ledger contract operation, isolated from ordinary worker reads."""
     from .triplet_store.oxigraph_store import OxigraphStore
     from .triplet_store.extraction_records import ExtractionRecords, F
@@ -676,22 +676,27 @@ def upgrade_extraction_ledger(request, *, execute=False, cancelled=lambda: False
                 graphs.append(graph)
                 if len(graphs) > 128:
                     raise ProcessingError('Extraction ledger maintenance exceeds graph budget')
-        results = [ExtractionRecords.upgrade_work_plans(owner, None, _graph=g, cancelled=cancelled) for g in graphs]
+        operation = (ExtractionRecords.repair_work_topologies if topology_only
+            else ExtractionRecords.upgrade_work_plans)
+        results = [operation(owner, None, _graph=g, cancelled=cancelled) for g in graphs]
         gaps = [gap for r in results for gap in r['gaps']]
         if execute and gaps:
             raise ProcessingError('Extraction ledger recovery gap: '+gaps[0]['reason'])
         if execute:
-            results = [ExtractionRecords.upgrade_work_plans(owner, None, execute=True, _graph=graph,
+            results = [operation(owner, None, execute=True, _graph=graph,
                 cancelled=cancelled) for graph in graphs]
             owner.flush()
             for graph in graphs:
-                checked = ExtractionRecords.upgrade_work_plans(owner, None, _graph=graph, cancelled=cancelled)
+                checked = operation(owner, None, _graph=graph, cancelled=cancelled)
                 if checked['plans'] or checked['gaps']:
                     raise ProcessingError('Extraction ledger conversion postconditions failed')
         manifests = [item for result in results for item in result['manifest']]
         # Full identity-bound manifests are durable beside the store; keep the
         # control-plane acknowledgement bounded independently of plan count.
-        return dict(targetRevision=1, plans=sum(r['plans'] for r in results), gaps=gaps,
+        detail = dict(repairs={key: sum(r['repairs'][key] for r in results)
+            for key in ('depths', 'interruptedLeaves')},
+            budgetGapCount=sum(r['budgetGapCount'] for r in results)) if topology_only else {}
+        return dict(targetRevision=1, plans=sum(r['plans'] for r in results), gaps=gaps, **detail,
             backupCount=sum('backupPath' in item for item in manifests),
             backupDirectory=str(path.parent/'extraction-ledger-backups') if execute and manifests else None,
             executed=execute, storePath=str(path))
@@ -715,19 +720,22 @@ def main():
     parser.add_argument('--remove-filesystem-identity', action='store_true',
         help='Offline removal of obsolete saved stat credentials; dry-run unless --execute')
     parser.add_argument('--upgrade-extraction-ledger', action='store_true')
+    parser.add_argument('--repair-extraction-topology', action='store_true',
+        help='Offline topology repair independent of missing model budgets')
     parser.add_argument('--execute', action='store_true')
     args = parser.parse_args()
     if sum((args.index_source_projection, args.rebind_source_projection, args.index_embedding_scope,
             args.rebuild_keyword_index, args.rebuild_reader_index, args.upgrade_saved_source,
-            args.remove_filesystem_identity, args.upgrade_extraction_ledger)) > 1:
+            args.remove_filesystem_identity, args.upgrade_extraction_ledger, args.repair_extraction_topology)) > 1:
         parser.error('Choose exactly one maintenance operation')
     with open(args.request_file, 'rb') as stream:
         raw = stream.read(65537)
     if len(raw) > 65536:
         raise ProcessingError('Native maintenance request exceeds 64KiB')
     request=json.loads(raw)
-    if args.upgrade_extraction_ledger:
-        result = upgrade_extraction_ledger(request, execute=args.execute)
+    if args.upgrade_extraction_ledger or args.repair_extraction_topology:
+        result = upgrade_extraction_ledger(request, execute=args.execute,
+            topology_only=args.repair_extraction_topology)
     elif args.remove_filesystem_identity:
         last_phase = None
         last_percentage = None

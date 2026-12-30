@@ -895,3 +895,170 @@ def test_offline_upgrade_backup_is_durable_before_atomic_replacement(tmp_path, m
         assert len(list((tmp_path/'extraction-ledger-backups').glob('*.json'))) == 1
     finally:
         store.close()
+
+
+def test_topology_repair_precedes_budget_conversion_and_preserves_paid_work(tmp_path):
+    import json
+    root = dict(id='sha256:'+'a'*64, start=0, end=24, contextDigest='sha256:'+'b'*64,
+        status='expanded', attempts=2, depth=0)
+    paid = dict(root, id='sha256:'+'c'*64, parentId=root['id'], end=12,
+        status='succeeded', grounding='sha256:'+'d'*64, depth=0)
+    unfinished = dict(root, id='sha256:'+'e'*64, parentId=root['id'], start=12, depth=0)
+    store = OxigraphStore(tmp_path/'topology')
+    try:
+        node = ExtractionRecords._work_plan_node(store, {k:v for k,v in binding().items() if k != 'grounding'}, False)
+        graph = ExtractionRecords._plan_graph(store, 'p')
+        predicate = store._oxigraph.NamedNode(F+'workPlan')
+        original = store._oxigraph.Quad(node, predicate, store._oxigraph.Literal(json.dumps(
+            dict(units=[root, paid, unfinished]))), graph)
+        store.store.add(original)
+        before = set(store.store)
+        dry = ExtractionRecords.repair_work_topologies(store, 'p')
+        assert dry['plans'] == 1 and dry['gaps'] == []
+        assert dry['repairs'] == {'depths': 2, 'interruptedLeaves': 1}
+        assert dry['budgetGapCount'] == 6
+        assert set(store.store) == before
+        result = ExtractionRecords.repair_work_topologies(store, 'p', execute=True)
+        assert result['manifest'][0]['backupPath']
+        actual = json.loads(next(store.store.quads_for_pattern(node, predicate, None, graph)).object.value)['units']
+        assert actual[0] == root
+        assert actual[1] == dict(paid, depth=1)
+        assert actual[2] == dict(unfinished, depth=1, status='interrupted')
+        assert ExtractionRecords.upgrade_work_plans(store, 'p')['gaps']
+        assert ExtractionRecords.repair_work_topologies(store, 'p', execute=True)['plans'] == 0
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize('defect', ['missing-parent', 'cycle', 'range-gap', 'completion'])
+def test_topology_repair_keeps_unprovable_tree_unchanged(tmp_path, defect):
+    import json
+    root = dict(id='sha256:'+'a'*64, start=0, end=24, contextDigest='sha256:'+'b'*64,
+        status='expanded', attempts=2, depth=0)
+    child = dict(root, id='sha256:'+'c'*64, parentId=root['id'], depth=0)
+    if defect == 'missing-parent': child['parentId'] = 'sha256:'+'d'*64
+    if defect == 'cycle': root['parentId'] = child['id']
+    if defect == 'range-gap': child['end'] = 12
+    if defect == 'completion': child['grounding'] = 'sha256:'+'e'*64
+    store = OxigraphStore(tmp_path/'ambiguous')
+    try:
+        graph = ExtractionRecords._plan_graph(store, 'p')
+        node = store._oxigraph.NamedNode('urn:test:plan')
+        store.store.add(store._oxigraph.Quad(node, store._oxigraph.NamedNode(F+'workPlan'),
+            store._oxigraph.Literal(json.dumps(dict(units=[root, child]))), graph))
+        before = set(store.store)
+        assert ExtractionRecords.repair_work_topologies(store, 'p')['gaps']
+        with pytest.raises(ProcessingError, match='topology recovery gap'):
+            ExtractionRecords.repair_work_topologies(store, 'p', execute=True)
+        assert set(store.store) == before
+    finally:
+        store.close()
+
+
+def test_topology_maintenance_preflights_all_graphs_before_writes(tmp_path):
+    import json
+    from semantica.native_maintenance import upgrade_extraction_ledger
+    path = tmp_path/'multi'
+    store = OxigraphStore(path)
+    try:
+        for project, parent in [('good', None), ('bad', 'sha256:'+'c'*64)]:
+            unit = dict(id='sha256:'+'a'*64, start=0, end=24,
+                contextDigest='sha256:'+'b'*64, status='expanded', attempts=2, depth=4)
+            if parent:
+                unit['parentId'] = parent
+            store.store.add(store._oxigraph.Quad(store._oxigraph.NamedNode('urn:plan:'+project),
+                store._oxigraph.NamedNode(F+'workPlan'),
+                store._oxigraph.Literal(json.dumps(dict(units=[unit]))),
+                ExtractionRecords._plan_graph(store, project)))
+        store.flush()
+        before = set(store.store)
+    finally:
+        store.close()
+    with pytest.raises(ProcessingError, match='recovery gap'):
+        upgrade_extraction_ledger(dict(semanticStorePath=str(path)), execute=True, topology_only=True)
+    store = OxigraphStore(path)
+    try:
+        assert set(store.store) == before
+    finally:
+        store.close()
+    assert not (tmp_path/'extraction-ledger-backups').exists()
+
+
+def test_topology_maintenance_restart_preserves_results_and_budget_gaps(tmp_path, monkeypatch):
+    import json
+    import subprocess
+    import sys
+    from pathlib import Path
+    from semantica.native_maintenance import upgrade_extraction_ledger
+    path = tmp_path/'restart'
+    store = OxigraphStore(path)
+    root = dict(id='sha256:'+'a'*64, start=0, end=24, contextDigest='sha256:'+'b'*64,
+        status='expanded', attempts=2, depth=0)
+    child = dict(root, id='sha256:'+'c'*64, parentId=root['id'], depth=0)
+    try:
+        node = store._oxigraph.NamedNode('urn:test:plan')
+        graph = ExtractionRecords._plan_graph(store, 'p')
+        literal = json.dumps(dict(units=[child, root]))
+        store.store.add(store._oxigraph.Quad(node, store._oxigraph.NamedNode(F+'workPlan'),
+            store._oxigraph.Literal(literal), graph))
+        receipt = store._oxigraph.Quad(store._oxigraph.NamedNode('urn:paid:receipt'),
+            store._oxigraph.NamedNode(F+'grounding'), store._oxigraph.Literal('completed-paid-work'), graph)
+        store.store.add(receipt)
+        store.flush()
+        before = set(store.store)
+    finally:
+        store.close()
+    request = dict(semanticStorePath=str(path))
+    backup = ExtractionRecords._backup_work_plan
+    def crash(*args, **kwargs):
+        saved = backup(*args, **kwargs)
+        assert json.loads(Path(saved).read_text())['original'] == literal
+        raise RuntimeError('simulated interruption after backup')
+    with monkeypatch.context() as patch:
+        patch.setattr(ExtractionRecords, '_backup_work_plan', crash)
+        with pytest.raises(RuntimeError, match='after backup'):
+            upgrade_extraction_ledger(request, execute=True, topology_only=True)
+    store = OxigraphStore(path)
+    try:
+        assert set(store.store) == before
+    finally:
+        store.close()
+    request_file = tmp_path/'request.json'
+    request_file.write_text(json.dumps(request))
+    def run_separate_process():
+        completed = subprocess.run([sys.executable, '-m', 'semantica.native_maintenance',
+            '--repair-extraction-topology', '--execute', '--request-file', str(request_file)],
+            capture_output=True, text=True, timeout=20, check=True)
+        return json.loads(completed.stdout)
+    result = run_separate_process()
+    assert result['repairs'] == dict(depths=1, interruptedLeaves=1)
+    assert result['backupCount'] == 1 and result['budgetGapCount'] == 4
+    again = run_separate_process()
+    assert again['plans'] == 0 and again['gaps'] == [] and again['budgetGapCount'] == 4
+    store = OxigraphStore(path)
+    try:
+        assert receipt in set(store.store)
+        actual = json.loads(next(store.store.quads_for_pattern(node,
+            store._oxigraph.NamedNode(F+'workPlan'), None, graph)).object.value)
+        assert actual == dict(units=[dict(child, depth=1, status='interrupted'), root])
+    finally:
+        store.close()
+    assert upgrade_extraction_ledger(request)['gaps']
+
+
+def test_topology_budget_only_plan_is_not_rewritten(tmp_path):
+    import json
+    store = OxigraphStore(tmp_path/'budget-only')
+    try:
+        graph = ExtractionRecords._plan_graph(store, 'p')
+        unit = dict(id='sha256:'+'a'*64, start=0, end=24, contextDigest='sha256:'+'b'*64,
+            status='queued', attempts=0, depth=0)
+        store.store.add(store._oxigraph.Quad(store._oxigraph.NamedNode('urn:test:plan'),
+            store._oxigraph.NamedNode(F+'workPlan'),
+            store._oxigraph.Literal(json.dumps(dict(units=[unit]))), graph))
+        before = set(store.store)
+        result = ExtractionRecords.repair_work_topologies(store, 'p', execute=True)
+        assert result['plans'] == 0 and result['gaps'] == [] and result['budgetGapCount'] == 2
+        assert set(store.store) == before
+    finally:
+        store.close()

@@ -390,6 +390,106 @@ class ExtractionRecords:
         return str(target)
 
     @classmethod
+    def _repair_work_topology(cls, units):
+        """Derive structural metadata from explicit edges, without model budgets."""
+        units = [dict(unit) for unit in units]
+        children = {}
+        for unit in units:
+            children.setdefault(unit.get('parentId'), []).append(unit)
+        pending = [(unit, 0) for unit in children.get(None, [])]
+        repairs = dict(depths=0, interruptedLeaves=0)
+        visited, cursor = set(), 0
+        while cursor < len(pending):
+            unit, depth = pending[cursor]
+            cursor += 1
+            if unit['id'] in visited:
+                continue
+            visited.add(unit['id'])
+            if unit['depth'] != depth:
+                unit['depth'] = depth
+                repairs['depths'] += 1
+            pending.extend((child, depth+1) for child in children.get(unit['id'], []))
+        gaps = []
+        for unit in units:
+            if unit['status'] == 'expanded' and not children.get(unit['id']):
+                if unit.get('grounding') or unit.get('children'):
+                    gaps.append(dict(workUnitId=unit['id'], reason='EXPANDED_LEAF_HAS_COMPLETION'))
+                else:
+                    # No registered child exists to resume. Retain the exact
+                    # identity/attempt count and re-enter ordinary recovery
+                    # only after its independent budget prerequisites hold.
+                    unit['status'] = 'interrupted'
+                    repairs['interruptedLeaves'] += 1
+        budget_reasons = {'MISSING_CONTEXT_BUDGET', 'MISSING_REQUEST_BUDGET',
+            'INCONSISTENT_REQUEST_BUDGET'}
+        all_gaps = cls._work_topology_gaps(units)
+        gaps.extend(gap for gap in all_gaps if gap['reason'] not in budget_reasons)
+        return units, repairs, gaps, sum(gap['reason'] in budget_reasons for gap in all_gaps)
+
+    @classmethod
+    def _historical_work_plans(cls, owner, graph, cancelled):
+        ox = owner._oxigraph
+        for quad in owner.store.quads_for_pattern(None, ox.NamedNode(F+'workPlan'), None, graph):
+            if cancelled():
+                raise ProcessingError('Extraction ledger upgrade cancelled')
+            if not isinstance(quad.object, ox.Literal) or len(quad.object.value.encode()) > MAX_PAGE_BYTES:
+                raise ProcessingError('Historical extraction ledger exceeds byte budget')
+            try:
+                plan = json.loads(quad.object.value)
+            except ValueError as exc:
+                raise ProcessingError('Historical extraction ledger is corrupt') from exc
+            yield quad, cls._clean_work_units(plan)
+
+    @classmethod
+    def repair_work_topologies(cls, owner, project, *, execute=False, cancelled=lambda: False, _graph=None):
+        """Offline historical topology repair; leaves its storage contract unchanged."""
+        if (not _graph and (not isinstance(project, str) or not project)) or type(execute) is not bool:
+            raise ProcessingError('Invalid extraction topology repair scope')
+        graph = _graph or cls._plan_graph(owner, project)
+        ox = owner._oxigraph
+        reports, gaps = [], []
+        totals, budget_gaps = dict(depths=0, interruptedLeaves=0), 0
+        with owner._publication_lock:
+            for index, (quad, units) in enumerate(cls._historical_work_plans(owner, graph, cancelled)):
+                if index >= MAX_WORK_PLAN_UNITS:
+                    raise ProcessingError('Extraction upgrade exceeds plan budget')
+                if cls._plan_value(owner, quad.subject, 'workPlanRevision', graph) is not None:
+                    raise ProcessingError('Extraction ledger contains conflicting contracts')
+                repaired, counts, unresolved, deferred = cls._repair_work_topology(units)
+                gaps.extend(dict(plan=quad.subject.value, **gap) for gap in unresolved)
+                budget_gaps += deferred
+                for key in totals:
+                    totals[key] += counts[key]
+                if repaired != units:
+                    reports.append(dict(plan=quad.subject.value, units=len(units),
+                        sourceDigest='sha256:'+hashlib.sha256(quad.object.value.encode()).hexdigest()))
+            if execute and gaps:
+                raise ProcessingError('Extraction topology recovery gap: '+gaps[0]['reason'])
+            if execute:
+                for report in reports:
+                    if cancelled():
+                        raise ProcessingError('Extraction topology repair cancelled')
+                    node = ox.NamedNode(report['plan'])
+                    original = cls._plan_value(owner, node, 'workPlan', graph)
+                    if original is None or ('sha256:'+hashlib.sha256(original.value.encode()).hexdigest()) != report['sourceDigest']:
+                        raise ProcessingError('Historical extraction ledger changed during repair')
+                    units = cls._clean_work_units(json.loads(original.value))
+                    repaired, _, unresolved, _ = cls._repair_work_topology(units)
+                    if unresolved:
+                        raise ProcessingError('Extraction topology recovery gap: '+unresolved[0]['reason'])
+                    report['backupPath'] = cls._backup_work_plan(owner, node, graph, original, dict(report))
+                    replacement = ox.Literal(json.dumps(dict(units=repaired), sort_keys=True, separators=(',', ':')))
+                    if len(replacement.value.encode()) > MAX_PAGE_BYTES:
+                        raise ProcessingError('Repaired extraction ledger exceeds byte budget')
+                    if cancelled():
+                        raise ProcessingError('Extraction topology repair cancelled')
+                    owner.store.update(f'DELETE DATA {{ GRAPH {graph} {{ {node} <{F}workPlan> {original} }} }}; '
+                        f'INSERT DATA {{ GRAPH {graph} {{ {node} <{F}workPlan> {replacement} }} }}')
+                    owner.flush()
+            return dict(targetRevision=cls.work_plan_revision, plans=len(reports), gaps=gaps,
+                repairs=totals, budgetGapCount=budget_gaps, manifest=reports, executed=execute)
+
+    @classmethod
     def upgrade_work_plans(cls, owner, project, *, execute=False, cancelled=lambda: False, _graph=None):
         """Explicit offline conversion; ordinary reads never decode old plans.
 
@@ -403,17 +503,7 @@ class ExtractionRecords:
         ox = owner._oxigraph
         reports, gaps = [], []
         def legacy_plans():
-            for quad in owner.store.quads_for_pattern(None, ox.NamedNode(F+'workPlan'), None, graph):
-                if cancelled():
-                    raise ProcessingError('Extraction ledger upgrade cancelled')
-                if not isinstance(quad.object, ox.Literal) or len(quad.object.value.encode()) > MAX_PAGE_BYTES:
-                    raise ProcessingError('Historical extraction ledger exceeds byte budget')
-                try:
-                    plan = json.loads(quad.object.value)
-                except ValueError as exc:
-                    raise ProcessingError('Historical extraction ledger is corrupt') from exc
-                units = cls._clean_work_units(plan)
-                yield quad, units
+            yield from cls._historical_work_plans(owner, graph, cancelled)
         with owner._publication_lock:
             for quad, units in legacy_plans():
                 if len(reports) >= MAX_WORK_PLAN_UNITS:

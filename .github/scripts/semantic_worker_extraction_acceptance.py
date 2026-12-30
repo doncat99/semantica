@@ -96,6 +96,65 @@ def child(root, fault='none', fault_stage='entities', source='source-1', recipe=
 
 
 
+def qualify_topology(directory):
+    from semantica.triplet_store.oxigraph_store import OxigraphStore
+    from semantica.triplet_store.extraction_records import ExtractionRecords, F
+    root = Path(directory)/'historical-topology'
+    root.mkdir()
+    path = root/'facts'
+    parent = dict(id='sha256:'+'a'*64, start=0, end=24,
+        contextDigest='sha256:'+'b'*64, status='expanded', attempts=2, depth=0)
+    paid = dict(parent, id='sha256:'+'c'*64, parentId=parent['id'], end=12,
+        status='succeeded', grounding='sha256:'+'d'*64)
+    leaf = dict(parent, id='sha256:'+'e'*64, parentId=parent['id'], start=12)
+    original = json.dumps(dict(units=[paid, leaf, parent]))
+    owner = OxigraphStore(path)
+    try:
+        ox = owner._oxigraph
+        graph = ExtractionRecords._plan_graph(owner, 'topology-acceptance')
+        node = ox.NamedNode('urn:topology-acceptance:plan')
+        predicate = ox.NamedNode(F+'workPlan')
+        owner.store.add(ox.Quad(node, predicate, ox.Literal(original), graph))
+        receipt = ox.Quad(ox.NamedNode('urn:topology-acceptance:paid'),
+            ox.NamedNode(F+'receipt'), ox.Literal('retained'), graph)
+        owner.store.add(receipt)
+        owner.flush()
+        before = set(owner.store)
+    finally:
+        owner.close()
+    request = root/'request.json'
+    request.write_text(json.dumps(dict(semanticStorePath=str(path))))
+    def run(execute=False):
+        result = subprocess.run([sys.executable, '-I', '-B', '-m', 'semantica.native_maintenance',
+            '--repair-extraction-topology', '--request-file', str(request),
+            *(['--execute'] if execute else [])], text=True, capture_output=True, timeout=30, check=True)
+        return json.loads(result.stdout)
+    dry = run()
+    assert dry['plans'] == 1 and dry['gaps'] == [] and dry['budgetGapCount'] == 6, dry
+    owner = OxigraphStore(path)
+    try:
+        assert set(owner.store) == before
+    finally:
+        owner.close()
+    repaired = run(True)
+    assert repaired['repairs'] == dict(depths=2, interruptedLeaves=1), repaired
+    assert repaired['backupCount'] == 1 and repaired['budgetGapCount'] == 6, repaired
+    backups = list((root/'extraction-ledger-backups').glob('*.json'))
+    assert len(backups) == 1 and json.loads(backups[0].read_text())['original'] == original
+    repeated = run(True)
+    assert repeated['plans'] == 0 and repeated['gaps'] == [] and repeated['budgetGapCount'] == 6, repeated
+    owner = OxigraphStore(path)
+    try:
+        assert receipt in set(owner.store)
+        actual = json.loads(next(owner.store.quads_for_pattern(node, predicate, None, graph)).object.value)
+        assert actual == dict(units=[dict(paid, depth=1), dict(leaf, depth=1, status='interrupted'), parent])
+    finally:
+        owner.close()
+    return dict(repairedDepths=2, interruptedLeaves=1, deferredBudgetGaps=6,
+        verifiedBackup=True, paidResultPreserved=True, separateProcessIdempotency=True,
+        externalModelCalls=0)
+
+
 def qualify():
     scenarios = []
     with tempfile.TemporaryDirectory(prefix='semantica-extraction-acceptance-') as directory:
@@ -115,7 +174,8 @@ def qualify():
                 calls = [json.loads(line) for line in (root/'calls.jsonl').read_text().splitlines()]
                 assert calls == [['source-1', 'recipe-1', 'entities'], ['source-1', 'recipe-1', 'relations']], calls
                 scenarios.append(dict(stage=stage, fault=fault, calls=len(calls), restartReused=True))
-    return dict(scenarios=scenarios, isolated=True, externalModelCalls=0)
+        topology = qualify_topology(directory)
+    return dict(scenarios=scenarios, isolated=True, externalModelCalls=0, topologyRecovery=topology)
 
 
 if __name__ == '__main__':
