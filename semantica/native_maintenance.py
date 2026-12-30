@@ -656,6 +656,36 @@ def remove_filesystem_identity(request, *, execute=False, cancelled=lambda: Fals
         enforce_deadline=False, _execute_cleanup=execute)
 
 
+def upgrade_extraction_ledger(request, *, execute=False):
+    """Offline ledger contract operation, isolated from ordinary worker reads."""
+    from .triplet_store.oxigraph_store import OxigraphStore
+    from .triplet_store.extraction_records import ExtractionRecords, F
+    if not isinstance(request, dict) or set(request) != {'semanticStorePath'}:
+        raise ProcessingError('Extraction ledger maintenance requires the exact store path')
+    path = Path(request['semanticStorePath'])
+    if not path.is_absolute() or path.is_symlink() or not path.is_dir():
+        raise ProcessingError('Extraction ledger maintenance requires an installed native store')
+    owner = OxigraphStore(path)
+    try:
+        ox = owner._oxigraph
+        graphs = [g for g in owner.store.named_graphs()
+            if isinstance(g, ox.NamedNode) and g.value.startswith('urn:semantica:project:')
+            and g.value.endswith(':extraction-index')]
+        if len(graphs) > 128:
+            raise ProcessingError('Extraction ledger maintenance exceeds graph budget')
+        results = [ExtractionRecords.upgrade_work_plans(owner, None, _graph=g) for g in graphs]
+        gaps = [gap for r in results for gap in r['gaps']]
+        if execute and gaps:
+            raise ProcessingError('Extraction ledger recovery gap: '+gaps[0]['reason'])
+        if execute:
+            for graph in graphs:
+                ExtractionRecords.upgrade_work_plans(owner, None, execute=True, _graph=graph)
+        return dict(targetRevision=1, plans=sum(r['plans'] for r in results), gaps=gaps,
+            executed=execute, storePath=str(path))
+    finally:
+        owner.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--request-file', required=True)
@@ -671,18 +701,21 @@ def main():
     parser.add_argument('--upgrade-saved-source', action='store_true')
     parser.add_argument('--remove-filesystem-identity', action='store_true',
         help='Offline removal of obsolete saved stat credentials; dry-run unless --execute')
+    parser.add_argument('--upgrade-extraction-ledger', action='store_true')
     parser.add_argument('--execute', action='store_true')
     args = parser.parse_args()
     if sum((args.index_source_projection, args.rebind_source_projection, args.index_embedding_scope,
             args.rebuild_keyword_index, args.rebuild_reader_index, args.upgrade_saved_source,
-            args.remove_filesystem_identity)) > 1:
+            args.remove_filesystem_identity, args.upgrade_extraction_ledger)) > 1:
         parser.error('Choose exactly one maintenance operation')
     with open(args.request_file, 'rb') as stream:
         raw = stream.read(65537)
     if len(raw) > 65536:
         raise ProcessingError('Native maintenance request exceeds 64KiB')
     request=json.loads(raw)
-    if args.remove_filesystem_identity:
+    if args.upgrade_extraction_ledger:
+        result = upgrade_extraction_ledger(request, execute=args.execute)
+    elif args.remove_filesystem_identity:
         last_phase = None
         last_percentage = None
         last_emitted = 0.0

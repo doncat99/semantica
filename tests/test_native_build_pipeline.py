@@ -82,14 +82,14 @@ def test_pending_native_generation_activates_and_reads_back_after_reopen(tmp_pat
     from semantica.triplet_store.extraction_records import ExtractionRecords
     work_plan = ExtractionRecords.work_plan
     queued_roots = []
-    def observe_plan(store, binding, formula, plan=None):
+    def observe_plan(store, binding, formula, plan=None, **kwargs):
         if plan is not None:
             for unit in plan['units']:
                 if not unit.get('parentId') and unit['status'] == 'queued':
                     assert type(unit.get('contextBudget')) is int
                     assert unit['contextBudget'] > 0
                     queued_roots.append(unit['id'])
-        return work_plan(store, binding, formula, plan)
+        return work_plan(store, binding, formula, plan, **kwargs)
     monkeypatch.setattr(ExtractionRecords, 'work_plan', observe_plan)
     result = build_child(tmp_path, stop_before_publication=False, activate_publication=False)
     assert queued_roots

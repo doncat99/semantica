@@ -475,3 +475,66 @@ def test_planned_extraction_windows_are_stable_and_bounded():
     assert all(0 < end - start <= semantic_publication_builder.EXTRACTION_PLAN_WINDOW_CHARS
         for start, end in first_ranges)
     assert all(left[1] == right[0] for left, right in zip(first_ranges, first_ranges[1:]))
+
+
+@pytest.mark.parametrize('interrupt', [False, True])
+def test_split_native_windows_publish_nonempty_results_and_restore(tmp_path, monkeypatch, interrupt):
+    from tests.artifact_helpers import native_extraction_owner, stub_native_provider
+    pipeline = semantic_publication_builder
+    text = 'Acme owns Engine. Beta owns Motor.'
+    calls = []
+    drain = pipeline._BuildDrain()
+
+    def respond(stage, prompt):
+        calls.append((stage, prompt))
+        names = ('Acme', 'Engine') if 'Acme owns Engine.' in prompt else ('Beta', 'Motor')
+        if stage == 'entities':
+            return {'entities': [dict(text=name, label='ORG', occurrence=0,
+                attributes={}, confidence=.9) for name in names]}
+        return {'relations': [dict(subject_id='mention:0', predicate='owns',
+            object_id='mention:1', evidence=names[0] + ' owns ' + names[1] + '.',
+            evidence_occurrence=0, confidence=.9, qualifiers={'polarity': 'positive'},
+            supporting_refs=[])]}
+
+    stub_native_provider(monkeypatch, respond)
+    actual_extract = pipeline._extract_window_context
+
+    def extract(source, relay, spec, item, context, formula, *, references_only=False):
+        if len(item[2]) > 20:
+            raise pipeline.SemanticArtifactError('split', code='MODEL_OUTPUT_TRUNCATED')
+        result = actual_extract(source, relay, spec, item, context, formula,
+            references_only=references_only)
+        if interrupt and len(calls) == 2:
+            drain.stop(pipeline.SemanticArtifactError('fixture interruption', code='BUILD_DRAINING'))
+        return result
+
+    monkeypatch.setattr(pipeline, '_extract_window_context', extract)
+    monkeypatch.setattr(pipeline, '_window_grounding_context', lambda *_: [])
+    relay = SimpleNamespace(model_id='test', context_window_tokens=16384, max_output_tokens=4096)
+    item = (0, len(text), text)
+    if interrupt:
+        with native_extraction_owner(tmp_path / 'native-split', text=text):
+            token = pipeline._active_build_drain.set(drain)
+            try:
+                with pytest.raises(pipeline.SemanticArtifactError, match='draining'):
+                    pipeline._extract_window(text, relay, None, [], item)
+            finally:
+                pipeline._active_build_drain.reset(token)
+        assert len(calls) == 2
+    with native_extraction_owner(tmp_path / 'native-split', text=text):
+        result = pipeline._extract_window(text, relay, None, [], item)
+        assembled, receipts = pipeline._assemble_grounded_windows([item], [result])
+        assert {entity['name'] for entity in assembled['entities']} == {'Acme', 'Engine', 'Beta', 'Motor'}
+        assert all(text[entity['_start']:entity['_end']] == entity['name']
+            for entity in assembled['entities'])
+        assert len(assembled['relations']) == 2
+        assert len(receipts) == len({receipt.id for receipt in receipts}) == 4
+        operations = set(assembled['native_operations'])
+    with native_extraction_owner(tmp_path / 'native-split', text=text):
+        resumed = pipeline._extract_window(text, relay, None, [], item)
+        restored, restored_receipts = pipeline._assemble_grounded_windows([item], [resumed])
+        assert restored == assembled
+        assert restored_receipts == receipts
+        assert set(restored['native_operations']) == operations
+    assert len(calls) == 4
+    assert len(set(calls)) == 4

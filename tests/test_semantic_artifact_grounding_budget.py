@@ -42,7 +42,13 @@ class NativeUnitFixture:
 
 
 @pytest.fixture(autouse=True)
-def native_query_test_double(monkeypatch):
+def native_query_test_double(monkeypatch, request):
+    # Scheduler fixtures below intentionally use 80/1000-byte capacities and
+    # mock extraction. Keep their wire estimator in that fixture's units;
+    # separate preflight specs exercise the real prompt/schema/envelope.
+    if not request.node.name.startswith('test_preflight_'):
+        monkeypatch.setattr(pipeline, '_entity_request_size',
+            lambda relay, spec, formula, text, context: 0)
     from semantica import semantic_document_context as query
     native = query.iter_source_context_units
     def units(reader, *, start, end):
@@ -269,10 +275,14 @@ def test_refined_child_batches_are_durable_and_resume_without_replaying_extracti
             'native_ranges': [],
         }, [], False
 
+    completed_windows = {}
+
     def complete_window(_owner, binding, _formula, groundings=None):
+        key = pipeline.stable_digest(binding)
         if groundings is None:
-            return None
-        return [{**binding, 'grounding': grounding} for grounding in groundings]
+            return completed_windows.get(key)
+        completed_windows[key] = [{**binding, 'grounding': grounding} for grounding in groundings]
+        return completed_windows[key]
 
     monkeypatch.setattr(pipeline, '_extract_window_context', extract)
     monkeypatch.setattr(ExtractionRecords, 'window_completion', staticmethod(complete_window))
@@ -328,9 +338,15 @@ def _budget_restart_phase(root, phase):
     calls_path = root / 'calls.jsonl'
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(pipeline, '_window_grounding_context', lambda *_: context)
+        patch.setattr(pipeline, '_entity_request_size', lambda *a: 0)
+        patch.setattr(pipeline, '_input_token_budget', lambda *a: 100000)
         patch.setattr(pipeline, '_effective_extraction_context_budget',
             lambda *_: 1000 if phase == 'interrupt' else 1)
         patch.setattr(pipeline, '_record_adaptive_budget_feedback', lambda *a, **k: None)
+        if phase == 'resume':
+            def changed_capacity_policy(*args):
+                raise AssertionError('recovery recalculated persisted capacity buffer')
+            patch.setattr(pipeline, '_model_request_budget', changed_capacity_policy)
 
         def batches(window, records, budget):
             if budget == 1:
@@ -343,6 +359,8 @@ def _budget_restart_phase(root, phase):
                 yield records[middle:]
 
         def extract(_text, _relay, _spec, item, records, _formula, *, references_only=False):
+            assert pipeline._active_request_budget.get() == dict(contextWindowTokens=10000,
+                reservedOutputTokens=1000, capacityBufferTokens=900, inputTokenBudget=8100)
             if len(records) > 1:
                 raise pipeline.SemanticArtifactError('refine evidence',
                     code='MODEL_CONTEXT_BUDGET_EXCEEDED',
@@ -366,12 +384,14 @@ def _budget_restart_phase(root, phase):
             before = ExtractionRecords.work_plan(store, binding, False)
             token = pipeline._active_build_drain.set(drain)
             try:
-                args = (text, SimpleNamespace(model_id='test'), None, [], (0, len(text), text))
+                args = (text, SimpleNamespace(model_id='test', context_window_tokens=10000, max_output_tokens=1000), None, [], (0, len(text), text))
                 if phase == 'interrupt':
                     with pytest.raises(pipeline.SemanticArtifactError, match='draining'):
                         pipeline._extract_window(*args)
                 else:
-                    assert pipeline._extract_window(*args)[0].contributions
+                    result = pipeline._extract_window(*args)[0]
+                    assert len(result.contributions) == 4
+                    assert len({binding['grounding'] for binding, _ in result.contributions}) == 4
             finally:
                 pipeline._active_build_drain.reset(token)
             after = ExtractionRecords.work_plan(store, binding, False)
@@ -382,6 +402,7 @@ def _budget_restart_phase(root, phase):
                     saved = next(value for value in after['units'] if value['id'] == unit['id'])
                     assert saved['contextDigest'] == unit['contextDigest']
                     assert saved['contextBudget'] == unit['contextBudget']
+                    assert saved['requestBudget'] == unit['requestBudget']
                     if unit['status'] == 'succeeded':
                         assert saved['attempts'] == unit['attempts']
             parents = {unit.get('parentId') for unit in after['units']}
@@ -699,9 +720,9 @@ def test_recovers_parent_completion_when_all_children_succeeded_before_window_co
     actual_work_plan = ExtractionRecords.work_plan
     interrupt_after_leaf_commit = True
 
-    def commit_then_interrupt(owner, binding, formula, plan=None):
+    def commit_then_interrupt(owner, binding, formula, plan=None, **kwargs):
         nonlocal interrupt_after_leaf_commit
-        saved = actual_work_plan(owner, binding, formula, plan)
+        saved = actual_work_plan(owner, binding, formula, plan, **kwargs)
         if plan is not None and interrupt_after_leaf_commit and saved:
             roots = [unit for unit in saved['units'] if not unit.get('parentId')]
             parents = {unit.get('parentId') for unit in saved['units'] if unit.get('parentId')}
@@ -777,8 +798,8 @@ def test_incomplete_generation_is_a_recoverable_extraction_failure():
 def test_input_budget_keeps_context_capacity_separate_from_output_reservation():
     relay = SimpleNamespace(context_window_tokens=16_384, max_output_tokens=4_096,
                             model_id='model', base_url='http://relay', binding_id='binding')
-    assert pipeline._input_token_budget(relay) == 12_288
-    assert pipeline._effective_extraction_context_budget(relay) == 12_288
+    assert pipeline._input_token_budget(relay) == 11_059
+    assert pipeline._effective_extraction_context_budget(relay) == 11_059
 
 
 def test_learned_extraction_budget_persists_and_is_scoped_to_relay_binding(tmp_path):
@@ -790,7 +811,7 @@ def test_learned_extraction_budget_persists_and_is_scoped_to_relay_binding(tmp_p
     cache = ExtractionCache(backend=SqliteCacheBackend(str(database)), ttl=None)
     token = pipeline._native_build.set((None, None, cache))
     try:
-        assert pipeline._effective_extraction_context_budget(relay) == 9000
+        assert pipeline._effective_extraction_context_budget(relay) == 8100
         pipeline._record_adaptive_budget_feedback(relay, 8000, accepted=False)
         assert pipeline._effective_extraction_context_budget(relay) == 4000
         pipeline._record_adaptive_budget_feedback(relay, 3700, accepted=True)
@@ -808,8 +829,8 @@ def test_learned_extraction_budget_persists_and_is_scoped_to_relay_binding(tmp_p
         learned = pipeline._effective_extraction_context_budget(relay)
         assert learned < learned_context
         assert pipeline._effective_extraction_context_budget(SimpleNamespace(**{
-            **vars(relay), 'binding_id': 'binding-b'})) == 9000
-        assert pipeline._effective_extraction_context_budget(relay, extraction_spec={'kind': 'different'}) == 9000
+            **vars(relay), 'binding_id': 'binding-b'})) == 8100
+        assert pipeline._effective_extraction_context_budget(relay, extraction_spec={'kind': 'different'}) == 8100
     finally:
         pipeline._native_build.reset(token)
         cache._backend.close()
@@ -899,3 +920,75 @@ def test_oversized_row_splits_at_cell_boundaries_and_stops_hydrating_tail_for_fi
     rest = list(batches)
     refs = {item['ref'] for batch in [first, *rest] for item in batch}
     assert refs == {item['ref'] for item in records}
+
+
+def test_preflight_uses_exact_entity_prompt_schema_and_wire_envelope():
+    from semantica.semantic_extract.methods import entity_extraction_prompt
+    from semantica.semantic_extract.schemas import grounded_entities_wire
+    relay = SimpleNamespace(model_id='fixture', context_window_tokens=16384, max_output_tokens=8192)
+    context = [{'ref':'r', 'quote':'a'*500}]
+    actual = pipeline._request_size(pipeline._generation_payload(relay,
+        entity_extraction_prompt('report', grounding='strict', grounding_context=context),
+        grounded_entities_wire().model_json_schema()))
+    assert pipeline._entity_request_size(relay, None, False, 'report', context) == actual
+    assert actual > pipeline._context_size({'text':'report', 'structure':context})
+
+
+def test_preflight_plans_admissible_full_requests_without_losing_evidence(monkeypatch):
+    relay = SimpleNamespace(model_id='fixture', context_window_tokens=22000, max_output_tokens=4000)
+    records = [dict(ref=str(i), start=i, end=i+1, page=1, quote='evidence '*120, structure={}) for i in range(24)]
+    monkeypatch.setattr(pipeline, '_window_grounding_context', lambda *_: records)
+    calls = []
+    def accept(text, model, spec, item, context, formula, **kwargs):
+        size = pipeline._entity_request_size(model, spec, formula, item[2], context)
+        assert size <= pipeline._input_token_budget(model)
+        calls.append(context)
+        return {'entities':[], 'relations':[]}, [], False
+    monkeypatch.setattr(pipeline, '_extract_window_context', accept)
+    pipeline._extract_window('report', relay, None, [], (0,6,'report'))
+    assert len(calls) > 1
+    assert {r['ref'] for batch in calls for r in batch} == {r['ref'] for r in records}
+
+
+def test_preflight_capacity_buffer_is_separate_from_output_reservation():
+    relay = SimpleNamespace(context_window_tokens=16384, max_output_tokens=4096)
+    assert pipeline._model_request_budget(relay) == {
+        'contextWindowTokens': 16384, 'reservedOutputTokens': 4096,
+        'capacityBufferTokens': 1229, 'inputTokenBudget': 11059}
+    assert pipeline._input_token_budget(relay) == 11059
+
+
+def test_preflight_relay_rejects_buffer_space_before_network(monkeypatch):
+    relay = SimpleNamespace(context_window_tokens=1000, max_output_tokens=100,
+        authorization_env='TEST', base_url='http://not-used')
+    monkeypatch.setattr('semantica.semantic_worker_context.relay_token', lambda *_: 'fixture')
+    def forbidden(*args, **kwargs):
+        pytest.fail('buffer overflow must be rejected before network')
+    monkeypatch.setattr(pipeline.urllib.request, 'urlopen', forbidden)
+    payload = {'prompt': 'x'*820}
+    with pytest.raises(pipeline.SemanticArtifactError) as failure:
+        pipeline._relay_uncached(relay, payload, 'structured_extraction')
+    assert failure.value.code == 'MODEL_CONTEXT_BUDGET_EXCEEDED'
+    assert failure.value.diagnostic['capacityBufferTokens'] == 90
+    assert failure.value.diagnostic['inputTokenBudget'] == 810
+    assert failure.value.diagnostic['upstreamRequestSent'] is False
+
+
+def test_preflight_relay_uses_frozen_extraction_budget(monkeypatch):
+    relay = SimpleNamespace(context_window_tokens=1000, max_output_tokens=100,
+        authorization_env='TEST', base_url='http://not-used')
+    monkeypatch.setattr('semantica.semantic_worker_context.relay_token', lambda *_: 'fixture')
+    def forbidden_policy(*args):
+        pytest.fail('active extraction must use the persisted budget')
+    monkeypatch.setattr(pipeline, '_model_request_budget', forbidden_policy)
+    frozen = dict(contextWindowTokens=1000, reservedOutputTokens=100,
+        capacityBufferTokens=90, inputTokenBudget=810)
+    token = pipeline._active_request_budget.set(frozen)
+    try:
+        with pytest.raises(pipeline.SemanticArtifactError) as failure:
+            pipeline._relay_uncached(relay, {'prompt': 'x'*820}, 'structured_extraction')
+        assert failure.value.diagnostic['capacityBufferTokens'] == 90
+        assert failure.value.diagnostic['inputTokenBudget'] == 810
+    finally:
+        pipeline._active_request_budget.reset(token)
+    assert pipeline._active_request_budget.get() is None

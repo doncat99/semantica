@@ -600,6 +600,71 @@ def test_batch_admission_streams_receipts_within_per_record_byte_budget(tmp_path
         store.close()
 
 
+@pytest.mark.parametrize('missing_budget', [None, 'context', 'request'])
+def test_work_plan_offline_upgrade_is_lossless_or_reports_gap(tmp_path, missing_budget):
+    import json, hashlib
+    bound = {k: v for k, v in binding().items() if k != 'grounding'}
+    unit = dict(id='sha256:'+'a'*64, start=0, end=24, contextDigest='sha256:'+'b'*64,
+        status='running', attempts=1, depth=0)
+    if missing_budget != 'context':
+        unit['contextBudget'] = 1000
+    if missing_budget != 'request':
+        unit['requestBudget'] = dict(contextWindowTokens=10000, reservedOutputTokens=1000,
+            capacityBufferTokens=900, inputTokenBudget=8100)
+    store = OxigraphStore(tmp_path/'historical-ledger')
+    try:
+        node = ExtractionRecords._work_plan_node(store, bound, False)
+        graph = store._oxigraph.NamedNode('urn:semantica:project:'+hashlib.sha256(b'p').hexdigest()+':extraction-index')
+        old = store._oxigraph.Quad(node, store._oxigraph.NamedNode(F+'workPlan'),
+            store._oxigraph.Literal(json.dumps({'units':[unit]})), graph)
+        store.store.add(old)
+        before = set(store.store)
+        with pytest.raises(ProcessingError, match='offline.*upgrade'):
+            ExtractionRecords.work_plan(store, bound, False)
+        dry = ExtractionRecords.upgrade_work_plans(store, 'p')
+        assert dry['plans'] == 1 and dry['targetRevision'] == 1
+        assert set(store.store) == before
+        if missing_budget:
+            reason = 'MISSING_CONTEXT_BUDGET' if missing_budget == 'context' else 'MISSING_REQUEST_BUDGET'
+            assert dry['gaps'][0]['reason'] == reason
+            with pytest.raises(ProcessingError, match=reason):
+                ExtractionRecords.upgrade_work_plans(store, 'p', execute=True)
+            assert set(store.store) == before
+        else:
+            ExtractionRecords.upgrade_work_plans(store, 'p', execute=True)
+            assert ExtractionRecords.work_plan(store, bound, False) == {'units':[unit]}
+            assert old not in set(store.store)
+            assert ExtractionRecords.upgrade_work_plans(store, 'p', execute=True)['plans'] == 0
+    finally:
+        store.close()
+
+
+def test_large_work_plan_uses_individual_records_and_scoped_updates(tmp_path):
+    from copy import deepcopy
+    import json
+    bound = {k: v for k, v in binding().items() if k != 'grounding'}
+    units = [dict(id='sha256:' + format(i, '064x'), start=i, end=i+1,
+        contextDigest='sha256:'+'b'*64, contextBudget=1000, status='queued',
+        attempts=0, depth=0) for i in range(980)]
+    assert len(json.dumps(units).encode()) > 262144
+    store = OxigraphStore(tmp_path/'large-ledger')
+    try:
+        ExtractionRecords.work_plan(store, bound, False, {'units': units})
+        before = ExtractionRecords.work_plan(store, bound, False, root_id=units[819]['id'])
+        assert before == {'units': [units[819]]}
+        after = deepcopy(before)
+        after['units'][0]['status'] = 'running'
+        ExtractionRecords.work_plan(store, bound, False, after, expected=before)
+        assert not list(store.store.quads_for_pattern(None, store._oxigraph.NamedNode(F+'workPlan'), None, None))
+        store.close()
+        store = OxigraphStore(tmp_path/'large-ledger')
+        actual = ExtractionRecords.work_plan(store, bound, False)['units']
+        assert len(actual) == 980
+        assert sum(u['status'] == 'running' for u in actual) == 1
+    finally:
+        store.close()
+
+
 def test_work_plan_survives_restart_and_rejects_identity_change(tmp_path):
     bound = {key: value for key, value in binding().items() if key != 'grounding'}
     plan = {'units': [{'id': 'sha256:' + 'a' * 64, 'start': 100, 'end': 124,
@@ -611,9 +676,11 @@ def test_work_plan_survives_restart_and_rejects_identity_change(tmp_path):
     store.close()
     store = OxigraphStore(tmp_path / 'ledger')
     assert ExtractionRecords.work_plan(store, bound, False) == plan
+    from copy import deepcopy
+    baseline = deepcopy(plan)
     plan['units'][0]['status'] = 'running'
     plan['units'][0]['attempts'] = 1
-    ExtractionRecords.work_plan(store, bound, False, plan)
+    ExtractionRecords.work_plan(store, bound, False, plan, expected=baseline)
     assert ExtractionRecords.work_plan(store, bound, False) == plan
     changed = {**bound, 'material': 'different'}
     assert ExtractionRecords.work_plan(store, changed, False) is None
@@ -636,9 +703,113 @@ def test_oversized_work_plan_replacement_preserves_last_recoverable_plan(tmp_pat
          'contextDigest': 'sha256:' + 'd' * 64}
         for index in range(1, 2049)]}
     with pytest.raises(ProcessingError, match='byte budget'):
-        ExtractionRecords.work_plan(store, bound, False, {'units': [oversized]})
+        ExtractionRecords.work_plan(store, bound, False, {'units': [oversized]},
+            expected={'units': [unit]})
     store.close()
 
     store = OxigraphStore(tmp_path / 'bounded-ledger')
     assert ExtractionRecords.work_plan(store, bound, False) == {'units': [unit]}
     store.close()
+
+
+def test_stale_work_plan_writer_cannot_requeue_expanded_work(tmp_path):
+    from copy import deepcopy
+    bound = {key: value for key, value in binding().items() if key != 'grounding'}
+    units = [dict(id='sha256:' + character * 64, start=0, end=24,
+        contextDigest='sha256:' + 'c' * 64, contextBudget=1000,
+        status='queued', attempts=0, depth=0) for character in ('a', 'b')]
+    store = OxigraphStore(tmp_path / 'concurrent-ledger')
+    try:
+        ExtractionRecords.work_plan(store, bound, False, {'units': units})
+        first = ExtractionRecords.work_plan(store, bound, False)
+        stale = deepcopy(first)
+        baseline = deepcopy(first)
+        first['units'][0]['status'] = 'expanded'
+        ExtractionRecords.work_plan(store, bound, False, first, expected=baseline)
+        stale['units'][1]['status'] = 'running'
+        ExtractionRecords.work_plan(store, bound, False, stale, expected=baseline)
+        actual = ExtractionRecords.work_plan(store, bound, False)
+        assert [unit['status'] for unit in actual['units']] == ['expanded', 'running']
+    finally:
+        store.close()
+
+
+def test_eight_stale_workers_commit_only_their_changed_units(tmp_path):
+    from copy import deepcopy
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    bound = {key: value for key, value in binding().items() if key != 'grounding'}
+    units = [dict(id='sha256:' + format(index, '064x'), start=index, end=index + 1,
+        contextDigest='sha256:' + 'c' * 64, contextBudget=1000,
+        status='queued', attempts=0, depth=0) for index in range(8)]
+    store = OxigraphStore(tmp_path / 'eight-writers')
+    try:
+        ExtractionRecords.work_plan(store, bound, False, {'units': units})
+        barrier = threading.Barrier(8)
+
+        def advance(index):
+            before = ExtractionRecords.work_plan(store, bound, False)
+            after = deepcopy(before)
+            after['units'][index]['status'] = 'running'
+            barrier.wait(timeout=10)
+            ExtractionRecords.work_plan(store, bound, False, after, expected=before)
+
+        with ThreadPoolExecutor(max_workers=8) as workers:
+            list(workers.map(advance, range(8)))
+        assert all(unit['status'] == 'running' for unit in
+            ExtractionRecords.work_plan(store, bound, False)['units'])
+        prior = ExtractionRecords.work_plan(store, bound, False)
+        first, stale = deepcopy(prior), deepcopy(prior)
+        first['units'][0]['status'] = 'expanded'
+        stale['units'][0]['status'] = 'failed'
+        ExtractionRecords.work_plan(store, bound, False, first, expected=prior)
+        with pytest.raises(ProcessingError, match='concurrent modification'):
+            ExtractionRecords.work_plan(store, bound, False, stale, expected=prior)
+        assert ExtractionRecords.work_plan(store, bound, False)['units'][0]['status'] == 'expanded'
+    finally:
+        store.close()
+
+
+def test_stale_conflict_rejection_does_not_change_successful_result(tmp_path):
+    from copy import deepcopy
+    bound = {key: value for key, value in binding().items() if key != 'grounding'}
+    unit = dict(id='sha256:' + 'a' * 64, start=0, end=24,
+        contextDigest='sha256:' + 'b' * 64, contextBudget=1000,
+        status='running', attempts=1, depth=0)
+    store = OxigraphStore(tmp_path / 'terminal-conflict')
+    try:
+        before = {'units': [unit]}
+        ExtractionRecords.work_plan(store, bound, False, before)
+        completed = deepcopy(before)
+        completed['units'][0].update(status='succeeded', grounding='sha256:' + 'c' * 64)
+        ExtractionRecords.work_plan(store, bound, False, completed, expected=before)
+        stale = deepcopy(before)
+        stale['units'][0]['status'] = 'retrying'
+        with pytest.raises(ProcessingError, match='concurrent modification'):
+            ExtractionRecords.work_plan(store, bound, False, stale, expected=before)
+        assert ExtractionRecords.work_plan(store, bound, False) == completed
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize('invalid', [False, True])
+def test_request_budget_is_validated_and_immutable(tmp_path, invalid):
+    from copy import deepcopy
+    bound = {k: v for k, v in binding().items() if k != 'grounding'}
+    plan = {'units': [dict(id='sha256:'+'a'*64, start=0, end=24,
+        contextDigest='sha256:'+'b'*64, contextBudget=1000, status='queued',
+        attempts=0, depth=0, requestBudget=dict(contextWindowTokens=10000,
+            reservedOutputTokens=1000, capacityBufferTokens=900, inputTokenBudget=8100))]}
+    store = OxigraphStore(tmp_path/'immutable-budget')
+    try:
+        ExtractionRecords.work_plan(store, bound, False, plan)
+        after = deepcopy(plan)
+        after['units'][0]['requestBudget']['capacityBufferTokens'] = 901
+        if not invalid:
+            after['units'][0]['requestBudget']['inputTokenBudget'] -= 1
+        with pytest.raises(ProcessingError, match='budget is invalid' if invalid else 'identity changed'):
+            ExtractionRecords.work_plan(store, bound, False, after, expected=plan)
+        assert ExtractionRecords.work_plan(store, bound, False) == plan
+    finally:
+        store.close()

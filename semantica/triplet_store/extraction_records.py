@@ -78,119 +78,279 @@ class ExtractionRecords:
         return owner._oxigraph.NamedNode('urn:semantica:extraction-plan:' +
             hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(',', ':')).encode()).hexdigest())
 
-    @classmethod
-    def work_plan(cls, owner, binding, formula, plan=None):
-        """Read or atomically replace the bounded extraction work ledger.
+    work_plan_revision = 1
 
-        The ledger contains identities, ranges and state only. Source text and
-        model output remain in their native stores and are never copied into
-        the recovery record.
+    @classmethod
+    def _clean_work_units(cls, plan):
+        if not isinstance(plan, dict) or set(plan) != {'units'} or not isinstance(plan['units'], list) or not plan['units']:
+            raise ProcessingError('Native extraction work plan is incomplete')
+        if len(plan['units']) > MAX_WORK_PLAN_UNITS:
+            raise ProcessingError('Native extraction work plan exceeds unit budget')
+        allowed = {'id', 'start', 'end', 'contextDigest', 'status', 'attempts', 'depth',
+                   'parentId', 'grounding', 'children', 'sequence', 'contextBudget',
+                   'baseContextDigest', 'requestBudget'}
+        clean = []
+        seen = set()
+        for unit in plan['units']:
+            required = {'id', 'start', 'end', 'contextDigest', 'status', 'attempts', 'depth'}
+            if not isinstance(unit, dict) or set(unit) - allowed or required - set(unit):
+                raise ProcessingError('Native extraction work unit has invalid fields')
+            if (not isinstance(unit['id'], str) or re.fullmatch('sha256:[0-9a-f]{64}', unit['id']) is None
+                    or unit['id'] in seen or type(unit['start']) is not int or type(unit['end']) is not int
+                    or unit['start'] < 0 or unit['end'] <= unit['start']
+                    or not isinstance(unit['contextDigest'], str)
+                    or re.fullmatch('sha256:[0-9a-f]{64}', unit['contextDigest']) is None
+                    or unit['status'] not in {'queued', 'running', 'retrying', 'expanded', 'failed', 'interrupted', 'succeeded'}
+                    or type(unit['attempts']) is not int or unit['attempts'] < 0
+                    or type(unit['depth']) is not int or unit['depth'] < 0
+                    or ('sequence' in unit and (type(unit['sequence']) is not int or unit['sequence'] < 0))
+                    or ('contextBudget' in unit and (type(unit['contextBudget']) is not int or unit['contextBudget'] <= 0))
+                    or ('baseContextDigest' in unit and (not isinstance(unit['baseContextDigest'], str)
+                        or re.fullmatch('sha256:[0-9a-f]{64}', unit['baseContextDigest']) is None))
+                    or (unit.get('parentId') is not None and
+                        (not isinstance(unit['parentId'], str) or re.fullmatch('sha256:[0-9a-f]{64}', unit['parentId']) is None))
+                    or (unit.get('grounding') is not None and
+                        (not isinstance(unit['grounding'], str) or re.fullmatch('sha256:[0-9a-f]{64}', unit['grounding']) is None))
+                    or not isinstance(unit.get('children', []), list) or len(unit.get('children', [])) > MAX_RECORDS):
+                raise ProcessingError('Native extraction work unit identity is invalid')
+            budget = unit.get('requestBudget')
+            if budget is not None:
+                keys = {'contextWindowTokens', 'reservedOutputTokens', 'capacityBufferTokens', 'inputTokenBudget'}
+                if (not isinstance(budget, dict) or set(budget) != keys
+                        or any(type(budget[k]) is not int for k in keys)
+                        or budget['reservedOutputTokens'] <= 0 or budget['inputTokenBudget'] <= 0
+                        or budget['capacityBufferTokens'] < 0
+                        or sum(budget[k] for k in keys-{'contextWindowTokens'}) != budget['contextWindowTokens']):
+                    raise ProcessingError('Native extraction request budget is invalid')
+            children = []
+            for child in unit.get('children', []):
+                if (not isinstance(child, dict) or set(child) != {'id', 'start', 'end', 'grounding', 'contextDigest'}
+                        or not isinstance(child['id'], str)
+                        or re.fullmatch('sha256:[0-9a-f]{64}', child['id']) is None
+                        or type(child['start']) is not int or type(child['end']) is not int
+                        or child['start'] < 0 or child['end'] <= child['start']
+                        or not isinstance(child['grounding'], str)
+                        or re.fullmatch('sha256:[0-9a-f]{64}', child['grounding']) is None
+                        or not isinstance(child['contextDigest'], str)
+                        or re.fullmatch('sha256:[0-9a-f]{64}', child['contextDigest']) is None):
+                    raise ProcessingError('Native extraction work unit child identity is invalid')
+                children.append(dict(child))
+            seen.add(unit['id'])
+            normalized = dict(unit)
+            if 'children' in unit:
+                normalized['children'] = children
+            clean.append(normalized)
+        return clean
+
+    @staticmethod
+    def _plan_graph(owner, project):
+        return owner._oxigraph.NamedNode('urn:semantica:project:' +
+            hashlib.sha256(project.encode()).hexdigest() + ':extraction-index')
+
+    @staticmethod
+    def _unit_node(owner, plan_node, identity):
+        return owner._oxigraph.NamedNode(plan_node.value + ':unit:' + identity.removeprefix('sha256:'))
+
+    @staticmethod
+    def _plan_value(owner, node, field, graph):
+        values = list(islice(owner.store.quads_for_pattern(node,
+            owner._oxigraph.NamedNode(F + field), None, graph), 2))
+        if len(values) > 1:
+            raise ProcessingError('Native extraction ledger field is duplicated')
+        return values[0].object if values else None
+
+    @classmethod
+    def _read_work_unit(cls, owner, node, graph):
+        value = cls._plan_value(owner, node, 'workUnit', graph)
+        if value is None:
+            return None
+        if not isinstance(value, owner._oxigraph.Literal) or len(value.value.encode()) > MAX_PAGE_BYTES:
+            raise ProcessingError('Native extraction work unit exceeds byte budget')
+        try:
+            unit = json.loads(value.value)
+        except ValueError as exc:
+            raise ProcessingError('Native extraction work unit is corrupt') from exc
+        cls._clean_work_units({'units': [unit]})
+        return unit
+
+    @classmethod
+    def work_plan(cls, owner, binding, formula, plan=None, *, expected=None, root_id=None):
+        """Read a source plan/subtree, or atomically CAS only changed units.
+
+        Each unit has a separate native address, with indexed membership and
+        parent edges. Whole-plan traversal is reserved for initial scheduling
+        and recovery; active windows acquire only their own subtree. No source
+        text or model output is copied into the ledger.
         """
         if type(formula) is not bool:
             raise ProcessingError('Native extraction work plan formula is invalid')
         node = cls._work_plan_node(owner, binding, formula)
-        graph = owner._oxigraph.NamedNode('urn:semantica:project:' + hashlib.sha256(
-            binding['project'].encode()).hexdigest() + ':extraction-index')
-        predicate = owner._oxigraph.NamedNode(F + 'workPlan')
+        graph = cls._plan_graph(owner, binding['project'])
+        ox = owner._oxigraph
         with owner._publication_lock:
-            values = list(islice(owner.store.quads_for_pattern(node, predicate, None, graph), 2))
-            if len(values) > 1:
-                raise ProcessingError('Native extraction work plan is duplicated')
+            if cls._plan_value(owner, node, 'workPlan', graph) is not None:
+                raise ProcessingError('Native extraction ledger requires explicit offline contract upgrade')
+            revision = cls._plan_value(owner, node, 'workPlanRevision', graph)
+            if revision is not None and revision != ox.Literal(cls.work_plan_revision):
+                raise ProcessingError('Native extraction ledger revision is unsupported')
             if plan is None:
-                if not values:
+                if revision is None:
                     return None
-                value = values[0].object
-                if not isinstance(value, owner._oxigraph.Literal) or len(value.value.encode()) > MAX_PAGE_BYTES:
-                    raise ProcessingError('Native extraction work plan exceeds budget')
-                try:
-                    return json.loads(value.value)
-                except ValueError as exc:
-                    raise ProcessingError('Native extraction work plan is corrupt') from exc
-            if not isinstance(plan, dict) or set(plan) != {'units'} or not isinstance(plan['units'], list) or not plan['units']:
-                raise ProcessingError('Native extraction work plan is incomplete')
-            if len(plan['units']) > MAX_WORK_PLAN_UNITS:
-                raise ProcessingError('Native extraction work plan exceeds unit budget')
-            allowed = {'id', 'start', 'end', 'contextDigest', 'status', 'attempts', 'depth',
-                       'parentId', 'grounding', 'children', 'sequence', 'contextBudget',
-                       'baseContextDigest'}
-            clean = []
-            seen = set()
-            for unit in plan['units']:
-                required = {'id', 'start', 'end', 'contextDigest', 'status', 'attempts', 'depth'}
-                if not isinstance(unit, dict) or set(unit) - allowed or required - set(unit):
-                    raise ProcessingError('Native extraction work unit has invalid fields')
-                if (not isinstance(unit['id'], str) or re.fullmatch('sha256:[0-9a-f]{64}', unit['id']) is None
-                        or unit['id'] in seen or type(unit['start']) is not int or type(unit['end']) is not int
-                        or unit['start'] < 0 or unit['end'] <= unit['start']
-                        or not isinstance(unit['contextDigest'], str)
-                        or re.fullmatch('sha256:[0-9a-f]{64}', unit['contextDigest']) is None
-                        or unit['status'] not in {'queued', 'running', 'retrying', 'expanded', 'failed', 'interrupted', 'succeeded'}
-                        or type(unit['attempts']) is not int or unit['attempts'] < 0
-                        or type(unit['depth']) is not int or unit['depth'] < 0
-                        or ('sequence' in unit and (type(unit['sequence']) is not int or unit['sequence'] < 0))
-                        or ('contextBudget' in unit and (type(unit['contextBudget']) is not int or unit['contextBudget'] <= 0))
-                        or ('baseContextDigest' in unit and (not isinstance(unit['baseContextDigest'], str)
-                            or re.fullmatch('sha256:[0-9a-f]{64}', unit['baseContextDigest']) is None))
-                        or (unit.get('parentId') is not None and
-                            (not isinstance(unit['parentId'], str) or re.fullmatch('sha256:[0-9a-f]{64}', unit['parentId']) is None))
-                        or (unit.get('grounding') is not None and
-                            (not isinstance(unit['grounding'], str) or re.fullmatch('sha256:[0-9a-f]{64}', unit['grounding']) is None))
-                        or not isinstance(unit.get('children', []), list) or len(unit.get('children', [])) > MAX_RECORDS):
-                    raise ProcessingError('Native extraction work unit identity is invalid')
-                children = []
-                for child in unit.get('children', []):
-                    if (not isinstance(child, dict) or set(child) != {'id', 'start', 'end', 'grounding', 'contextDigest'}
-                            or not isinstance(child['id'], str)
-                            or re.fullmatch('sha256:[0-9a-f]{64}', child['id']) is None
-                            or type(child['start']) is not int or type(child['end']) is not int
-                            or child['start'] < 0 or child['end'] <= child['start']
-                            or not isinstance(child['grounding'], str)
-                            or re.fullmatch('sha256:[0-9a-f]{64}', child['grounding']) is None
-                            or not isinstance(child['contextDigest'], str)
-                            or re.fullmatch('sha256:[0-9a-f]{64}', child['contextDigest']) is None):
-                        raise ProcessingError('Native extraction work unit child identity is invalid')
-                    children.append(dict(child))
-                seen.add(unit['id'])
-                normalized = dict(unit)
-                if 'children' in unit:
-                    normalized['children'] = children
-                clean.append(normalized)
-            canonical = {'units': clean}
-            if values:
-                current = json.loads(values[0].object.value)
-                current_units = {item['id']: item for item in current.get('units', [])}
-                incoming_units = {item['id']: item for item in clean}
-                merged_units = dict(current_units)
-                for unit_id, incoming in incoming_units.items():
-                    prior = current_units.get(unit_id)
-                    if prior is not None:
-                        if any(prior.get(key) != incoming.get(key) for key in ('start', 'end', 'contextDigest', 'depth', 'parentId', 'sequence', 'contextBudget', 'baseContextDigest')):
-                            raise ProcessingError('Native extraction work unit identity changed')
-                        if prior['status'] == 'succeeded':
-                            incoming = {**incoming, 'status': 'succeeded'}
-                        incoming = {**incoming, 'attempts': max(prior['attempts'], incoming['attempts'])}
-                        if prior.get('grounding') and not incoming.get('grounding'):
-                            incoming = {**incoming, 'grounding': prior['grounding']}
-                        if 'children' in prior or 'children' in incoming:
-                            incoming['children'] = list({json.dumps(child, sort_keys=True): child
-                                for child in [*prior.get('children', []), *incoming.get('children', [])]}.values())
-                    merged_units[unit_id] = incoming
-                clean = list(merged_units.values())
-                if len(clean) > MAX_WORK_PLAN_UNITS:
+                if root_id is None:
+                    addresses = [q.object for q in islice(owner.store.quads_for_pattern(
+                        node, ox.NamedNode(F+'workUnitMember'), None, graph), MAX_WORK_PLAN_UNITS+1)]
+                else:
+                    if not isinstance(root_id, str) or re.fullmatch('sha256:[0-9a-f]{64}', root_id) is None:
+                        raise ProcessingError('Invalid extraction subtree identity')
+                    root = cls._unit_node(owner, node, root_id)
+                    addresses, pending, seen = [], [root], set()
+                    while pending:
+                        current = pending.pop()
+                        if current in seen:
+                            raise ProcessingError('Native extraction work plan contains a cycle')
+                        seen.add(current)
+                        if cls._read_work_unit(owner, current, graph) is None:
+                            if current == root:
+                                return {'units': []}
+                            raise ProcessingError('Native extraction child is missing')
+                        addresses.append(current)
+                        if len(addresses) > MAX_WORK_PLAN_UNITS:
+                            raise ProcessingError('Native extraction work plan exceeds unit budget')
+                        pending.extend(q.subject for q in islice(owner.store.quads_for_pattern(
+                            None, ox.NamedNode(F+'workUnitParent'), current, graph), MAX_WORK_PLAN_UNITS+1))
+                if len(addresses) > MAX_WORK_PLAN_UNITS:
                     raise ProcessingError('Native extraction work plan exceeds unit budget')
-                canonical = {'units': clean}
-            encoded = json.dumps(canonical, sort_keys=True, separators=(',', ':'))
-            if len(encoded.encode()) > MAX_PAGE_BYTES:
-                raise ProcessingError('Native extraction work plan exceeds byte budget')
-            literal = str(owner._oxigraph.Literal(encoded))
-            # Validate the fully merged replacement before touching the prior
-            # durable plan. A rejected growth update must never erase accepted
-            # work or the last recoverable checkpoint.
-            owner.store.update(f'''DELETE {{ GRAPH {graph} {{ {node} {predicate} ?old }} }}
-                INSERT {{ GRAPH {graph} {{ {node} {predicate} {literal} }} }}
-                WHERE {{ OPTIONAL {{ GRAPH {graph} {{ {node} {predicate} ?old }} }} }}''')
-            owner.flush()
-            return canonical
+                units, total_bytes = [], 0
+                for address in addresses:
+                    unit = cls._read_work_unit(owner, address, graph)
+                    if unit is None:
+                        raise ProcessingError('Native extraction member is missing')
+                    total_bytes += len(json.dumps(unit).encode())
+                    if total_bytes > 32*1024*1024:
+                        raise ProcessingError('Native extraction recovery exceeds byte budget')
+                    units.append(unit)
+                units.sort(key=lambda u: (u['start'], u['depth'], u.get('sequence', 0), u['id']))
+                return {'units': units}
+
+            clean = cls._clean_work_units(plan)
+            baseline = {u['id']: u for u in cls._clean_work_units(expected)} if expected and expected['units'] else {}
+            changed, saved = [], []
+            for unit in clean:
+                if len(json.dumps(unit).encode()) > MAX_PAGE_BYTES:
+                    raise ProcessingError('Native extraction work unit exceeds byte budget')
+                previous = baseline.get(unit['id'])
+                if previous == unit:
+                    saved.append(unit)
+                    continue
+                address = cls._unit_node(owner, node, unit['id'])
+                current = cls._read_work_unit(owner, address, graph)
+                if current == unit:
+                    saved.append(current)
+                    continue
+                if current is not None:
+                    if previous != current:
+                        raise ProcessingError('Native extraction work unit concurrent modification')
+                    if any(current.get(key) != unit.get(key) for key in
+                            ('start', 'end', 'contextDigest', 'depth', 'parentId', 'sequence',
+                             'contextBudget', 'baseContextDigest', 'requestBudget')):
+                        raise ProcessingError('Native extraction work unit identity changed')
+                    if current['status'] == 'succeeded' and current != unit:
+                        raise ProcessingError('Native extraction completed work unit is immutable')
+                    if unit['attempts'] < current['attempts']:
+                        raise ProcessingError('Native extraction attempts cannot decrease')
+                changed.append((address, unit))
+                saved.append(unit)
+            if changed:
+                additions = sum(cls._read_work_unit(owner, address, graph) is None for address, _ in changed)
+                count_value = cls._plan_value(owner, node, 'workUnitCount', graph)
+                if revision is not None and count_value is None:
+                    raise ProcessingError('Native extraction ledger count is missing')
+                try:
+                    count = int(count_value.value) if count_value is not None else 0
+                except ValueError as exc:
+                    raise ProcessingError('Native extraction ledger count is invalid') from exc
+                if not 0 <= count <= MAX_WORK_PLAN_UNITS or count + additions > MAX_WORK_PLAN_UNITS:
+                    raise ProcessingError('Native extraction work plan exceeds unit budget')
+                cls._write_work_units(owner, node, graph, changed, unit_count=count+additions)
+            return {'units': saved}
+
+    @classmethod
+    def _write_work_units(cls, owner, node, graph, changes, *, unit_count, remove_old=False):
+        ox = owner._oxigraph
+        inserts = [f'{node} <{F}workPlanRevision> {ox.Literal(cls.work_plan_revision)} .',
+            f'{node} <{F}workUnitCount> {ox.Literal(unit_count)} .']
+        for address, unit in changes:
+            inserts.extend([f'{node} <{F}workUnitMember> {address} .',
+                f'{address} <{F}workUnit> {ox.Literal(json.dumps(unit, sort_keys=True, separators=(",", ":")))} .'])
+            if unit.get('parentId'):
+                inserts.append(f'{address} <{F}workUnitParent> {cls._unit_node(owner, node, unit["parentId"])} .')
+        addresses = ' '.join(str(address) for address, _ in changes)
+        operations = [f'DELETE WHERE {{ GRAPH {graph} {{ {node} <{F}workUnitCount> ?count }} }}']
+        if addresses:
+            operations.append(f'DELETE {{ GRAPH {graph} {{ ?unit ?p ?o }} }} WHERE {{ '
+                f'VALUES ?unit {{ {addresses} }} GRAPH {graph} {{ ?unit ?p ?o }} }}')
+        if remove_old:
+            operations.append(f'DELETE WHERE {{ GRAPH {graph} {{ {node} <{F}workPlan> ?old }} }}')
+        operations.append(f'INSERT DATA {{ GRAPH {graph} {{ {" ".join(inserts)} }} }}')
+        # Oxigraph commits the complete SPARQL Update request atomically. Use
+        # INSERT DATA once, avoiding one insertion per deleted field/row.
+        owner.store.update('; '.join(operations))
+        owner.flush()
+
+    @classmethod
+    def upgrade_work_plans(cls, owner, project, *, execute=False, cancelled=lambda: False, _graph=None):
+        """Explicit offline conversion; ordinary reads never decode old plans.
+
+        Dry-run reports source digests and exact unresolved units. Every plan
+        converts in one native transaction; paid operations/facts/receipts are
+        untouched. A gap prevents any execution for the inspected project.
+        """
+        if (not _graph and (not isinstance(project, str) or not project)) or type(execute) is not bool:
+            raise ProcessingError('Invalid extraction ledger upgrade scope')
+        graph = _graph or cls._plan_graph(owner, project)
+        ox = owner._oxigraph
+        reports, gaps = [], []
+        def legacy_plans():
+            for quad in owner.store.quads_for_pattern(None, ox.NamedNode(F+'workPlan'), None, graph):
+                if cancelled():
+                    raise ProcessingError('Extraction ledger upgrade cancelled')
+                if not isinstance(quad.object, ox.Literal) or len(quad.object.value.encode()) > MAX_PAGE_BYTES:
+                    raise ProcessingError('Historical extraction ledger exceeds byte budget')
+                try:
+                    plan = json.loads(quad.object.value)
+                except ValueError as exc:
+                    raise ProcessingError('Historical extraction ledger is corrupt') from exc
+                units = cls._clean_work_units(plan)
+                yield quad, units
+        with owner._publication_lock:
+            for quad, units in legacy_plans():
+                if len(reports) >= MAX_WORK_PLAN_UNITS:
+                    raise ProcessingError('Extraction upgrade exceeds plan budget')
+                if cls._plan_value(owner, quad.subject, 'workPlanRevision', graph) is not None:
+                    raise ProcessingError('Extraction ledger contains conflicting contracts')
+                ids = {u['id'] for u in units}
+                for unit in units:
+                    reason = None
+                    if unit.get('contextBudget') is None:
+                        reason = 'MISSING_CONTEXT_BUDGET'
+                    elif unit.get('requestBudget') is None:
+                        reason = 'MISSING_REQUEST_BUDGET'
+                    elif unit.get('parentId') is not None and unit['parentId'] not in ids:
+                        reason = 'MISSING_PARENT'
+                    if reason:
+                        gaps.append(dict(plan=quad.subject.value, workUnitId=unit['id'], reason=reason))
+                reports.append(dict(plan=quad.subject.value, units=len(units),
+                    sourceDigest='sha256:'+hashlib.sha256(quad.object.value.encode()).hexdigest()))
+            if execute and gaps:
+                raise ProcessingError('Extraction ledger recovery gap: '+gaps[0]['reason'])
+            if execute:
+                # Re-read one bounded source plan at a time; never retain all
+                # project units in memory. The owner lock excludes mutation.
+                for quad, units in legacy_plans():
+                    changes = [(cls._unit_node(owner, quad.subject, u['id']), u) for u in units]
+                    cls._write_work_units(owner, quad.subject, graph, changes, unit_count=len(units), remove_old=True)
+            return dict(targetRevision=cls.work_plan_revision, plans=len(reports),
+                gaps=gaps, manifest=reports, executed=execute)
 
     @staticmethod
     def source_projection_identity(*, project, source, material, mime_type, representation,
