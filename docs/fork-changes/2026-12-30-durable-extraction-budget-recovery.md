@@ -64,3 +64,10 @@ through evidence and source-range splitting.
 
 - 2026-12-30: Implemented budget propagation and separate-process restart
   regression; artifact publication and packaged acceptance remain outstanding.
+- 2026-12-30: Native release acceptance exposed the outer source scheduler's
+  root-plan producer, which still omitted contextBudget. Reproduced with the
+  full native build/reopen test, fixed that producer, and added an assertion
+  that every newly queued root has its actual positive budget before persistence.
+  The full-build/reopen regression and the two focused extraction/ledger modules
+  passed together: 59 tests in 4.74 seconds. Native artifact acceptance remains
+  required before packaging.

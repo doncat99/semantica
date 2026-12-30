@@ -1652,7 +1652,9 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
                     if identity not in known:
                         plan["units"].append({"id": identity, "start": start, "end": end,
                             "contextDigest": context_digest, "status": "queued",
-                            "attempts": 0, "depth": 0})
+                            "attempts": 0, "depth": 0,
+                            "contextBudget": _effective_extraction_context_budget(
+                                request.relays["model"], request.recipe.extraction_spec, formula)})
                         known.add(identity)
                 # A process-local running/retrying status cannot prove an active
                 # request after recovery. Requeue those exact units; successful

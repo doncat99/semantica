@@ -66,7 +66,7 @@ def test_build_can_leave_native_generation_pending_for_human_review(tmp_path, mo
     assert activations == []
 
 
-def test_pending_native_generation_activates_and_reads_back_after_reopen(tmp_path):
+def test_pending_native_generation_activates_and_reads_back_after_reopen(tmp_path, monkeypatch):
     from hashlib import file_digest
     import json
     from tests.test_native_extraction_handoff import build_child
@@ -79,7 +79,20 @@ def test_pending_native_generation_activates_and_reads_back_after_reopen(tmp_pat
 
     source = tmp_path / 'source.txt'
     source.write_text('Ada Lovelace designed the Analytical Engine.')
+    from semantica.triplet_store.extraction_records import ExtractionRecords
+    work_plan = ExtractionRecords.work_plan
+    queued_roots = []
+    def observe_plan(store, binding, formula, plan=None):
+        if plan is not None:
+            for unit in plan['units']:
+                if not unit.get('parentId') and unit['status'] == 'queued':
+                    assert type(unit.get('contextBudget')) is int
+                    assert unit['contextBudget'] > 0
+                    queued_roots.append(unit['id'])
+        return work_plan(store, binding, formula, plan)
+    monkeypatch.setattr(ExtractionRecords, 'work_plan', observe_plan)
     result = build_child(tmp_path, stop_before_publication=False, activate_publication=False)
+    assert queued_roots
     activation = SemanticPublicationActivationRequest.model_validate({
         'projectId': 'project-1', 'generation': result['publication']['generation'],
         'nativeStorePath': result['semantic_store']['path'],
