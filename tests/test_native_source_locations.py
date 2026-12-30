@@ -298,6 +298,32 @@ def test_indivisible_oversized_location_rejected_without_truncation(tmp_path):
         read_source_locations(selected, limit=1)
 
 
+def test_multirow_window_resolves_each_table_header_set_once(tmp_path):
+    from semantica.semantic_source_artifact import _NativeSourceLocations
+    native = DoclingDocument(name='table-window')
+    for index in range(2):
+        cells = [TableCell(text=f'{index}-{row}-{col}', start_row_offset_idx=row,
+            end_row_offset_idx=row+1, start_col_offset_idx=col, end_col_offset_idx=col+1,
+            column_header=row == 0, row_header=col == 0, row_section=row == 1)
+            for row in range(16) for col in range(7)]
+        native.add_table(data=TableData(num_rows=16, num_cols=7, table_cells=cells))
+    document = dict(format='docling', document=native.export_to_dict(), pages=[])
+    path = tmp_path/'table-window.json'
+    digests = write_reader_artifact(path, payload(document))
+    text = native_text_projection(document)[0]
+    expected = _docling_locations(document, text)
+    first = next(item for item in expected if item.get('quote') == '1-3-0')
+    last = next(item for item in expected if item.get('quote') == '1-15-6')
+    start, end = first['start'], last['end']
+    assert 0 < end-start <= 4096
+    locations = _NativeSourceLocations(request(path, digests, 'source_windows'))
+    addresses = list(locations.context_addresses(start, end))
+    selected = [item for item in expected if item.get('table_id') == first['table_id'] and item.get('cell')]
+    required = {item['ref'] for item in selected if item['start'] < end and item['end'] > start
+        or item['structure'].get('column_header') or item['structure'].get('row_section')}
+    assert {item['ref'] for item in addresses} == required
+
+
 def test_context_address_hydration_preserves_each_native_record(tmp_path):
     from semantica.semantic_source_artifact import _NativeSourceLocations
     path, digests, text, expected = fixture(tmp_path)

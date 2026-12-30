@@ -69,6 +69,24 @@ to supporting extraction/reader evidence. No baseline or hard-gate change. The
 full primary owner and change-verification selection are not claimed passed;
 packaged execution still requires the exact newly published artifact.
 
+### 2026-12-30 complete-source reader qualification correction
+
+Read-only verification of all 848 CFA fixed windows exposed two remaining
+multirow table failures. Materializing only overlap still rescanned a table's
+cells and nearest section for each overlapping cell. The first artifact build
+was cancelled before consumption. A 2-table, 16-row, 7-column synthetic reader
+regression reproduced the same budget failure before the correction.
+
+The reader now materializes each touched table's header-only metadata once,
+then joins the bounded intersections to that metadata. Native table identities,
+required headers/sections/dependencies and existing SQL work limits are retained.
+No persistent index, schema increment or customer-data change is needed. All
+18 source-location regressions passed. A fresh complete-source read-only pass
+returned 848/848 windows without failure, maximum 4095 characters and 108
+evidence records per window, in 8.981s (slowest window 0.181s). No model calls
+or profile writes. This proves reader qualification, not model extraction or
+packaged acceptance.
+
 ## Upstream merge assessment
 
 Adapt: retain only product-required provenance and persistence integration;

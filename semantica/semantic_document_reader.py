@@ -669,36 +669,42 @@ def _read_source_native_ranges(db, selection, after, limit, start, end, check):
 
 
 def _location_context_cte():
-    return '''WITH RECURSIVE overlap AS MATERIALIZED (
+    # Materialize window intersections and each touched table's header metadata
+    # once. Joining every cell back to the full table made multirow windows
+    # quadratic and repeatedly recomputed the nearest section header.
+    return """WITH RECURSIVE overlap AS MATERIALIZED (
             SELECT l.* FROM source_location_bounds b CROSS JOIN source_locations l ON l.ordinal=b.ordinal
                 WHERE b.start_min<? AND b.start_max>?
                 AND NOT (l.table_id IS NOT NULL AND json_extract(l.descriptor,'$.cell') IS NULL)),
+            headers AS MATERIALIZED (
+                SELECT h.ref,h.table_id,
+                    json_extract(h.descriptor,'$.structure.column_header') AS is_column,
+                    json_extract(h.descriptor,'$.structure.row_header') AS is_row,
+                    json_extract(h.descriptor,'$.structure.row_section') AS is_section,
+                    json_extract(h.descriptor,'$.structure.start_col_offset_idx') AS col_start,
+                    json_extract(h.descriptor,'$.structure.end_col_offset_idx') AS col_end,
+                    json_extract(h.descriptor,'$.structure.start_row_offset_idx') AS row_start,
+                    json_extract(h.descriptor,'$.structure.end_row_offset_idx') AS row_end
+                FROM (SELECT DISTINCT table_id FROM overlap WHERE table_id IS NOT NULL) t
+                CROSS JOIN source_locations h INDEXED BY source_locations_table ON h.table_id=t.table_id
+                WHERE json_extract(h.descriptor,'$.cell') IS NOT NULL AND (
+                    json_extract(h.descriptor,'$.structure.column_header')=1
+                    OR json_extract(h.descriptor,'$.structure.row_header')=1
+                    OR json_extract(h.descriptor,'$.structure.row_section')=1)),
             initial(ref) AS (SELECT ref FROM overlap UNION
-                SELECT h.ref FROM overlap o
-                CROSS JOIN source_locations h INDEXED BY source_locations_table ON h.table_id=o.table_id
-                WHERE o.table_id IS NOT NULL AND json_extract(h.descriptor,'$.cell') IS NOT NULL AND (
-                    (json_extract(h.descriptor,'$.structure.column_header')=1
-                        AND json_extract(h.descriptor,'$.structure.start_col_offset_idx') <
-                            json_extract(o.descriptor,'$.structure.end_col_offset_idx')
-                        AND json_extract(h.descriptor,'$.structure.end_col_offset_idx') >
-                            json_extract(o.descriptor,'$.structure.start_col_offset_idx'))
-                    OR (json_extract(h.descriptor,'$.structure.row_header')=1
-                        AND json_extract(h.descriptor,'$.structure.start_row_offset_idx') <
-                            json_extract(o.descriptor,'$.structure.end_row_offset_idx')
-                        AND json_extract(h.descriptor,'$.structure.end_row_offset_idx') >
-                            json_extract(o.descriptor,'$.structure.start_row_offset_idx'))
-                    OR (json_extract(h.descriptor,'$.structure.row_section')=1
-                        AND json_extract(h.descriptor,'$.structure.start_row_offset_idx')=(
-                            SELECT MAX(json_extract(s.descriptor,'$.structure.start_row_offset_idx'))
-                            FROM source_locations s WHERE s.table_id=o.table_id
-                            AND json_extract(s.descriptor,'$.structure.row_section')=1
-                            AND json_extract(s.descriptor,'$.structure.start_row_offset_idx') <=
-                                json_extract(o.descriptor,'$.structure.start_row_offset_idx'))))),
+                SELECT h.ref FROM overlap o JOIN headers h ON h.table_id=o.table_id WHERE
+                    (h.is_column=1 AND h.col_start < json_extract(o.descriptor,'$.structure.end_col_offset_idx')
+                        AND h.col_end > json_extract(o.descriptor,'$.structure.start_col_offset_idx'))
+                    OR (h.is_row=1 AND h.row_start < json_extract(o.descriptor,'$.structure.end_row_offset_idx')
+                        AND h.row_end > json_extract(o.descriptor,'$.structure.start_row_offset_idx'))
+                    OR (h.is_section=1 AND h.row_start=(SELECT MAX(s.row_start) FROM headers s
+                        WHERE s.table_id=o.table_id AND s.is_section=1
+                        AND s.row_start <= json_extract(o.descriptor,'$.structure.start_row_offset_idx')))),
             selected(ref) AS (SELECT ref FROM initial
                 UNION SELECT d.ref FROM selected s JOIN source_locations x ON x.ordinal=
                     (SELECT MAX(ordinal) FROM source_locations WHERE ref=s.ref)
                     JOIN source_location_dependencies d ON d.ordinal=x.ordinal)
-            '''
+            """
 
 
 def _read_source_locations(db, stream, selection, query, check):
