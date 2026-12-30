@@ -113,7 +113,7 @@ def test_cached_macos_python_requires_matching_source_receipt_and_sqlite_feature
     import json
 
     output = tmp_path / "native-inputs"
-    python = output / "python/bin/python3"
+    python = output / "python/bin/python3.12"
     python.parent.mkdir(parents=True)
     python.touch()
     lock = {

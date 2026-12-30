@@ -9,9 +9,9 @@
     "directml": {"extra": "semantic-worker-directml", "torchBackend": "cpu", "targets": ["win-x64"]}
   },
   "targets": {
-    "darwin-arm64": {"runtimeTarget": "darwin-arm64", "python": "python/bin/python3", "defaultAcceleration": "cpu"},
-    "linux-x64": {"runtimeTarget": "linux-x64", "python": "python/bin/python3", "defaultAcceleration": "cpu"},
-    "linux-arm64": {"runtimeTarget": "linux-arm64", "python": "python/bin/python3", "defaultAcceleration": "cuda"},
+    "darwin-arm64": {"runtimeTarget": "darwin-arm64", "python": "python/bin/python3.12", "defaultAcceleration": "cpu"},
+    "linux-x64": {"runtimeTarget": "linux-x64", "python": "python/bin/python3.12", "defaultAcceleration": "cpu"},
+    "linux-arm64": {"runtimeTarget": "linux-arm64", "python": "python/bin/python3.12", "defaultAcceleration": "cuda"},
     "win-x64": {"runtimeTarget": "win32-x64", "python": "python/python.exe", "defaultAcceleration": "cpu"}
   }
 }

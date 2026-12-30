@@ -13,6 +13,7 @@ from semantica.bundle import (
     validate_acceleration_profile,
     parser_dependency_files,
     validate_macos_headless_runtime,
+    prune_duplicate_generic_python_interpreter,
 )
 
 
@@ -20,7 +21,7 @@ def test_bundle_sealing_is_idempotent_and_never_inventories_its_own_manifest(tmp
     import json
     import semantica.bundle as bundle
 
-    runtime = tmp_path / "python/bin/python3"
+    runtime = tmp_path / "python/bin/python3.12"
     runtime.parent.mkdir(parents=True)
     runtime.write_bytes(b"private runtime")
     (tmp_path / "manifest.json").write_text("previous inventory")
@@ -34,8 +35,47 @@ def test_bundle_sealing_is_idempotent_and_never_inventories_its_own_manifest(tmp
     first = bundle.seal_bundle_inventory(tmp_path)
     second = bundle.seal_bundle_inventory(tmp_path)
     assert first == second
-    assert [item["path"] for item in second["files"]] == ["python/bin/python3"]
+    assert [item["path"] for item in second["files"]] == ["python/bin/python3.12"]
     bundle.verify_bundle_inventory(tmp_path, second)
+
+
+def test_bundle_sealing_rejects_generic_python_executable(tmp_path):
+    from semantica.bundle import seal_bundle_inventory
+
+    runtime = tmp_path / "python/bin"
+    runtime.mkdir(parents=True)
+    (runtime / "python3").write_bytes(b"generic")
+    (runtime / "python3.12").write_bytes(b"versioned")
+
+    with pytest.raises(ValueError, match="generic python3 executable"):
+        seal_bundle_inventory(tmp_path)
+
+
+def test_duplicate_generic_python_interpreter_is_removed_and_versioned_one_is_kept(tmp_path):
+    generic = tmp_path / "python/bin/python3"
+    versioned = tmp_path / "python/bin/python3.12"
+    generic.parent.mkdir(parents=True)
+    generic.write_bytes(b"interpreter")
+    versioned.write_bytes(b"interpreter")
+
+    result = prune_duplicate_generic_python_interpreter(tmp_path)
+
+    assert result == {"removed": ["python/bin/python3"], "bytesRemoved": len(b"interpreter")}
+    assert not generic.exists()
+    assert versioned.read_bytes() == b"interpreter"
+
+
+def test_duplicate_generic_python_interpreter_rejects_different_bytes(tmp_path):
+    generic = tmp_path / "python/bin/python3"
+    versioned = tmp_path / "python/bin/python3.12"
+    generic.parent.mkdir(parents=True)
+    generic.write_bytes(b"generic interpreter")
+    versioned.write_bytes(b"versioned interpreter")
+
+    with pytest.raises(ValueError, match="not an identical alias"):
+        prune_duplicate_generic_python_interpreter(tmp_path)
+    assert generic.read_bytes() == b"generic interpreter"
+    assert versioned.read_bytes() == b"versioned interpreter"
 
 
 @pytest.mark.parametrize("site_packages", ["lib/python3.12/site-packages", "Lib/site-packages"])
@@ -232,7 +272,7 @@ def test_parser_recipe_ignores_installation_location_and_time_metadata(relative)
 
 
 def test_parser_recipe_ignores_size_reduction_report():
-    files = [{"path": "python/bin/python3", "size": 4, "sha256": "runtime"},
+    files = [{"path": "python/bin/python3.12", "size": 4, "sha256": "runtime"},
              {"path": "size-reduction.json", "size": 10, "sha256": "report-a"}]
     changed = [files[0], {**files[1], "size": 20, "sha256": "report-b"}]
     assert document_parser_digest(files) == document_parser_digest(changed)
@@ -240,7 +280,7 @@ def test_parser_recipe_ignores_size_reduction_report():
 
 @pytest.mark.parametrize("script", ["python/bin/docling", "python/Scripts/docling.exe"])
 def test_parser_recipe_ignores_only_declared_unused_console_wrappers(script):
-    files = [{"path": "python/bin/python3", "size": 4, "sha256": "interpreter"},
+    files = [{"path": "python/bin/python3.12", "size": 4, "sha256": "interpreter"},
              {"path": script, "size": 10, "sha256": "staging-path-a"},
              {"path": "python/bin/ffprobe", "size": 4, "sha256": "media-tool"}]
     changed = [files[0], {**files[1], "sha256": "staging-path-b"}, files[2]]
@@ -251,7 +291,7 @@ def test_parser_recipe_ignores_only_declared_unused_console_wrappers(script):
 
 
 @pytest.mark.parametrize("relative", [
-    "python/bin/python3", "python/python.exe", "python/lib/python3.12/os.py",
+    "python/bin/python3.12", "python/python.exe", "python/lib/python3.12/os.py",
     "python/lib/site-packages/docling/core.py", "python/lib/site-packages/docling-1.dist-info/METADATA",
     "python/lib/site-packages/docling-1.dist-info/entry_points.txt", "python/lib/site-packages/native/runtime.dylib",
     "models/layout/model.bin", "office/receipt.json", "office/soffice",
@@ -374,6 +414,7 @@ def test_bundle_installs_only_the_complete_lock_without_dependency_resolution(tm
     python_root = tmp_path / 'input-python'
     (python_root / 'bin').mkdir(parents=True)
     (python_root / 'bin/python3').write_bytes(b'python')
+    (python_root / 'bin/python3.12').write_bytes(b'python')
     wheel = tmp_path / 'semantica-1-py3-none-any.whl'
     wheel.write_bytes(b'wheel')
     models = tmp_path / 'models'
@@ -391,9 +432,12 @@ def test_bundle_installs_only_the_complete_lock_without_dependency_resolution(tm
             raise InstalledLock
 
     monkeypatch.setattr(bundle.subprocess, 'run', install)
+    output = tmp_path / 'bundle'
     with pytest.raises(InstalledLock):
         bundle.build_bundle(python_root=python_root, wheel=wheel, models_root=models,
-                            output=tmp_path / 'bundle', uv='uv', source_revision='a' * 40)
+                            output=output, uv='uv', source_revision='a' * 40)
+    assert (output / 'python/bin/python3.12').read_bytes() == b'python'
+    assert not (output / 'python/bin/python3').exists()
 
 
 @pytest.mark.parametrize('relative', [
@@ -501,7 +545,7 @@ def test_worker_prunes_development_payload_without_removing_shared_runtime(tmp_p
         f"python/{stdlib}/site-packages/pymupdf/mupdf-devel/include/mupdf/fitz.h",
     }
     kept = {
-        "python/bin/python3", "python/python.exe", "python/python312.dll",
+        "python/bin/python3.12", "python/python.exe", "python/python312.dll",
         "python/lib/libpython3.12.so", "python/lib/libpython3.12.dylib",
         "python/libs/vendor.lib",
         f"python/{stdlib}/sysconfig.py",

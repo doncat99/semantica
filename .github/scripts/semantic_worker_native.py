@@ -118,7 +118,7 @@ def build_headless_macos_python(platform_lock, output):
     subprocess.run(["make", "-j2"], cwd=source, env=build_env, check=True)
     subprocess.run(["make", "install", "BINLIBDEST=" + str(install_root / "lib/python3.12")],
                    cwd=source, env=build_env, check=True)
-    subprocess.run([str(install_root / "bin/python3"), "-c",
+    subprocess.run([str(install_root / "bin/python3.12"), "-c",
                     "import sqlite3; c=sqlite3.connect(':memory:'); "
                     "assert callable(sqlite3.Connection.enable_load_extension); "
                     "c.execute('CREATE VIRTUAL TABLE t USING rtree_i32(id,min,max)')"],
@@ -154,7 +154,7 @@ def build_headless_macos_python(platform_lock, output):
 
 def cached_headless_macos_python_is_valid(platform_lock, output):
     receipt_path = output / "python-release.json"
-    python = output / "python/bin/python3"
+    python = output / "python/bin/python3.12"
     if not receipt_path.is_file() or not python.is_file():
         return False
     try:

@@ -216,7 +216,7 @@ def test_offline_acceptance_uses_the_installed_parser_recipe(tmp_path):
     from semantica.bundle import document_parser_digest
 
     files = [
-        {"path": "python/bin/python3", "size": 10, "sha256": "interpreter"},
+        {"path": "python/bin/python3.12", "size": 10, "sha256": "interpreter"},
         {"path": "python/bin/docling", "size": 20, "sha256": "installation-path"},
     ]
     scripts = {"python/bin/docling"}
@@ -354,7 +354,7 @@ def test_single_platform_qualification_keeps_exact_target_and_rejects_unknown():
 def test_linux_arm64_qualification_uses_cuda_and_arm_runner(include_gpu):
     assert module.release_matrix(include_gpu, "linux-arm64")["include"] == [{
         "runner": '["self-hosted", "linux", "arm64", "dgx-spark"]', "target": "linux-arm64",
-        "python": "python/bin/python3", "acceleration": "cuda",
+        "python": "python/bin/python3.12", "acceleration": "cuda",
     }]
 
 

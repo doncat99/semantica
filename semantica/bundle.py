@@ -476,6 +476,23 @@ def prune_worker_models(root: Path) -> None:
                     duplicate.unlink()
 
 
+def prune_duplicate_generic_python_interpreter(root: Path) -> dict:
+    """Keep the version-pinned executable and remove its identical generic alias."""
+    if os.name == "nt":
+        return {"removed": [], "bytesRemoved": 0}
+    generic = root / "python/bin/python3"
+    versioned = root / "python/bin/python3.12"
+    if not generic.exists():
+        return {"removed": [], "bytesRemoved": 0}
+    if not versioned.is_file():
+        raise ValueError("Python runtime is missing the required python/bin/python3.12 executable")
+    if not generic.is_file() or digest_file(generic) != digest_file(versioned):
+        raise ValueError("python/bin/python3 is not an identical alias of python/bin/python3.12")
+    size = generic.stat().st_size
+    generic.unlink()
+    return {"removed": ["python/bin/python3"], "bytesRemoved": size}
+
+
 def validate_pdf_runtime_files(paths) -> None:
     """Reject transitive PDFium packages and native payloads on every platform."""
     prohibited = [path for path in paths if any(
@@ -578,7 +595,7 @@ def build_bundle(*, python_root: Path, wheel: Path, models_root: Path, output: P
         raise ValueError("source revision must be a complete Git commit")
     if (python_root / "pyvenv.cfg").exists():
         raise ValueError("a relocatable CPython distribution is required, not a venv")
-    python_name = "python.exe" if os.name == "nt" else "bin/python3"
+    python_name = "python.exe" if os.name == "nt" else "bin/python3.12"
     if not (python_root / python_name).is_file():
         raise ValueError("CPython distribution has no interpreter")
     if (office_root is None) != (office_receipt is None):
@@ -597,6 +614,7 @@ def build_bundle(*, python_root: Path, wheel: Path, models_root: Path, output: P
     if runtime_receipt.is_file():
         python_runtime = json.loads(runtime_receipt.read_text(encoding="utf-8"))
         shutil.copy2(runtime_receipt, output / "python-release.json")
+    interpreter_aliases = prune_duplicate_generic_python_interpreter(output)
     if office_root is not None and office_receipt is not None:
         shutil.copytree(office_root, output / "office", symlinks=False)
         shutil.copy2(office_receipt, output / "office-release.json")
@@ -644,7 +662,10 @@ def build_bundle(*, python_root: Path, wheel: Path, models_root: Path, output: P
         shutil.copytree(models_root / name, output / "models" / name, symlinks=False,
                         ignore=shutil.ignore_patterns(".cache", ".git"))
     prune_worker_models(output)
-    size_reduction = {"runtimePrune": prune_worker_runtime(output)}
+    size_reduction = {
+        "pythonInterpreterAliases": interpreter_aliases,
+        "runtimePrune": prune_worker_runtime(output),
+    }
     audit = size_reduction["runtimePrune"].pop("dependencyAudit")
     # Keep complete build evidence without adding megabytes of JSON to the App.
     (output / "dependency-size-audit.json.gz").write_bytes(gzip.compress(
@@ -659,8 +680,12 @@ def build_bundle(*, python_root: Path, wheel: Path, models_root: Path, output: P
 def seal_bundle_inventory(output: Path) -> dict:
     """Inventory a fully assembled private bundle using the canonical recipe."""
     output = output.resolve()
-    python_name = "python.exe" if os.name == "nt" else "bin/python3"
+    python_name = "python.exe" if os.name == "nt" else "bin/python3.12"
     python = output / "python" / python_name
+    if not python.is_file():
+        raise ValueError(f"bundle is missing its pinned interpreter: python/{python_name}")
+    if os.name != "nt" and (output / "python/bin/python3").exists():
+        raise ValueError("bundle still contains the generic python3 executable")
     # CPython -I removes ambient Python paths; -B keeps the immutable tree clean.
     probe = subprocess.run([str(python), "-I", "-B", "-c",
         "import json; from semantica.semantic_artifact_schema import build_request_json_schema; print(json.dumps(build_request_json_schema(), sort_keys=True, separators=(',', ':')))"],
