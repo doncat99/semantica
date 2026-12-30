@@ -686,6 +686,77 @@ class ExtractionRecords:
                 gaps=gaps, manifest=[report] if changed else [], executed=execute)
 
     @classmethod
+    def reconcile_fixed_work_plan(cls, owner, binding, formula, windows, request_budget, *,
+                                  execute=False, cancelled=lambda: False):
+        """Explicitly replace unfinished scheduling; accepted native data is immutable.
+
+        The ordinary native splitter supplies the new windows. Completed original
+        windows and their scheduling records survive byte-for-byte. A partial
+        accepted evidence batch is a recovery gap, never permission to charge
+        again or pretend its entire source window is complete.
+        """
+        from ..semantic_publication_builder import _planned_extraction_windows, _extraction_work_unit_id
+        from ..semantic_artifact_schema import stable_digest
+        node = cls._work_plan_node(owner, binding, formula)
+        graph = cls._plan_graph(owner, binding['project'])
+        with owner._publication_lock:
+            saved = cls.work_plan(owner, binding, formula)
+            if saved is None:
+                raise ProcessingError('Selected extraction plan is missing')
+            units = saved['units']
+            by_id = {unit['id']: unit for unit in units}
+            accepted = []
+            for start, end in windows.ranges:
+                if cancelled():
+                    raise ProcessingError('Fixed extraction reconciliation cancelled')
+                if cls.window_completion(owner, {**binding, 'window_start': start,
+                        'window_end': end}, formula) is not None:
+                    accepted.append((start, end))
+            def covered(unit):
+                return any(start <= unit['start'] < unit['end'] <= end for start, end in accepted)
+            gaps = [dict(workUnitId=unit['id'], reason='PARTIAL_ACCEPTED_WINDOW')
+                for unit in units if unit['status'] == 'succeeded' and not covered(unit)]
+            replacement = [unit for unit in units if covered(unit)]
+            retained = {unit['id'] for unit in replacement}
+            for start, end in _planned_extraction_windows(windows, preserve_ranges=accepted).ranges:
+                if cancelled():
+                    raise ProcessingError('Fixed extraction reconciliation cancelled')
+                if (start, end) in accepted:
+                    continue
+                context = stable_digest(dict(start=start, end=end))
+                identity = _extraction_work_unit_id(binding, start, end, context)
+                old = by_id.get(identity)
+                if old is not None and not old.get('parentId') and not old.get('children') and old['status'] in {
+                        'queued', 'running', 'retrying', 'failed'} and old.get('requestBudget'):
+                    replacement.append(old)
+                else:
+                    replacement.append(dict(id=identity, start=start, end=end, contextDigest=context,
+                        status='queued', attempts=0, depth=0, requestBudget=dict(request_budget),
+                        contextBudget=request_budget['inputTokenBudget']))
+            # Canonical ordering makes interruption/re-entry independent of RDF order.
+            replacement.sort(key=lambda u: (u['start'], u['depth'], u.get('sequence', 0), u['id']))
+            cls._clean_work_units(dict(units=replacement))
+            changed = replacement != units
+            original = owner._oxigraph.Literal(json.dumps(saved, sort_keys=True, separators=(',', ':')))
+            report = dict(plan=node.value, units=len(units), replacementUnits=len(replacement),
+                retainedUnits=len(retained), completedWindows=len(accepted),
+                sourceDigest='sha256:'+hashlib.sha256(original.value.encode()).hexdigest(),
+                operation='fixed-window-reconciliation')
+            if execute and gaps:
+                raise ProcessingError('Fixed extraction reconciliation gap: '+gaps[0]['reason'])
+            if execute and changed:
+                report['backupPath'] = cls._backup_work_plan(owner, node, graph, original, dict(report))
+                if cancelled():
+                    raise ProcessingError('Fixed extraction reconciliation cancelled')
+                cls._write_work_units(owner, node, graph,
+                    [(cls._unit_node(owner, node, u['id']), u) for u in replacement],
+                    unit_count=len(replacement), remove_old=True)
+                if cls.work_plan(owner, binding, formula) != dict(units=replacement):
+                    raise ProcessingError('Fixed extraction reconciliation postcondition failed')
+            return dict(targetRevision=cls.work_plan_revision, plans=int(changed), gaps=gaps,
+                manifest=[report] if changed else [], executed=execute)
+
+    @classmethod
     def upgrade_work_plans(cls, owner, project, *, execute=False, cancelled=lambda: False, _graph=None):
         """Explicit offline conversion; ordinary reads never decode old plans.
 

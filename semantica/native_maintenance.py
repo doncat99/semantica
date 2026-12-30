@@ -658,6 +658,15 @@ def remove_filesystem_identity(request, *, execute=False, cancelled=lambda: Fals
 
 def readmit_extraction_budget(request, *, execute=False, cancelled=lambda: False):
     """Offline selected-operation admission. No transport or credentials exist here."""
+    return _maintain_selected_extraction(request, execute=execute, cancelled=cancelled)
+
+
+def reconcile_extraction_windows(request, *, execute=False, cancelled=lambda: False):
+    """Offline conversion to the current native fixed-window scheduler."""
+    return _maintain_selected_extraction(request, execute=execute, cancelled=cancelled, fixed_windows=True)
+
+
+def _maintain_selected_extraction(request, *, execute=False, cancelled=lambda: False, fixed_windows=False):
     from types import SimpleNamespace
     from .semantic_query_schema import DocumentReaderRequest
     from .semantic_document_reader import read_source_header
@@ -697,9 +706,15 @@ def readmit_extraction_budget(request, *, execute=False, cancelled=lambda: False
         raise ProcessingError('Budget readmission parser identity differs')
     owner = OxigraphStore(path)
     try:
-        result = ExtractionRecords.readmit_work_plan(owner, binding, request['formula'],
-            _NativeSourceText(reader, header['sourceCharCount']), _NativeSourceLocations(reader),
-            capacity, execute=execute, cancelled=cancelled)
+        text = _NativeSourceText(reader, header['sourceCharCount'])
+        if fixed_windows:
+            from .semantic_publication_builder import _source_windows
+            windows = _source_windows(SimpleNamespace(reader=reader, text=text))
+            result = ExtractionRecords.reconcile_fixed_work_plan(owner, binding, request['formula'],
+                windows, capacity, execute=execute, cancelled=cancelled)
+        else:
+            result = ExtractionRecords.readmit_work_plan(owner, binding, request['formula'],
+                text, _NativeSourceLocations(reader), capacity, execute=execute, cancelled=cancelled)
         manifests = result.pop('manifest')
         return dict(**result, storePath=str(path),
             backupCount=sum('backupPath' in r for r in manifests),
@@ -773,6 +788,7 @@ def main():
         help='Offline removal of obsolete saved stat credentials; dry-run unless --execute')
     parser.add_argument('--upgrade-extraction-ledger', action='store_true')
     parser.add_argument('--readmit-extraction-budget', action='store_true')
+    parser.add_argument('--reconcile-extraction-windows', action='store_true')
     parser.add_argument('--repair-extraction-topology', action='store_true',
         help='Offline topology repair independent of missing model budgets')
     parser.add_argument('--execute', action='store_true')
@@ -780,14 +796,16 @@ def main():
     if sum((args.index_source_projection, args.rebind_source_projection, args.index_embedding_scope,
             args.rebuild_keyword_index, args.rebuild_reader_index, args.upgrade_saved_source,
             args.remove_filesystem_identity, args.upgrade_extraction_ledger, args.repair_extraction_topology,
-            args.readmit_extraction_budget)) > 1:
+            args.readmit_extraction_budget, args.reconcile_extraction_windows)) > 1:
         parser.error('Choose exactly one maintenance operation')
     with open(args.request_file, 'rb') as stream:
         raw = stream.read(65537)
     if len(raw) > 65536:
         raise ProcessingError('Native maintenance request exceeds 64KiB')
     request=json.loads(raw)
-    if args.readmit_extraction_budget:
+    if args.reconcile_extraction_windows:
+        result = reconcile_extraction_windows(request, execute=args.execute)
+    elif args.readmit_extraction_budget:
         result = readmit_extraction_budget(request, execute=args.execute)
     elif args.upgrade_extraction_ledger or args.repair_extraction_topology:
         result = upgrade_extraction_ledger(request, execute=args.execute,

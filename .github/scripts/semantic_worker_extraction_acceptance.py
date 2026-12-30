@@ -242,9 +242,9 @@ def qualify_budget_readmission(directory):
     request = root/'request.json'
     request.write_text(json.dumps(dict(semanticStorePath=str(root/'facts'), binding=binding,
         formula=False, reader=reader.model_dump(mode='json', by_alias=True), generation=generation, extractionSpec=None)))
-    def run(execute=False):
+    def run(execute=False, operation='--readmit-extraction-budget'):
         response = subprocess.run([sys.executable, '-I', '-B', '-m', 'semantica.native_maintenance',
-            '--readmit-extraction-budget', '--request-file', str(request),
+            operation, '--request-file', str(request),
             *(['--execute'] if execute else [])], capture_output=True, text=True, timeout=60)
         assert response.returncode == 0, response.stderr
         return json.loads(response.stdout)
@@ -264,7 +264,21 @@ def qualify_budget_readmission(directory):
         assert all(u.get('contextBudget') and u.get('requestBudget') for u in units)
     finally:
         owner.close()
-    return dict(separateProcessIdempotency=True, verifiedBackup=True, receiptsPreserved=True, externalModelCalls=0)
+    fixed = '--reconcile-extraction-windows'
+    assert run(operation=fixed)['plans'] == 1
+    reconciled = run(True, operation=fixed)
+    assert reconciled['plans'] == reconciled['backupCount'] == 1 and not reconciled['gaps'], reconciled
+    assert run(True, operation=fixed)['plans'] == 0
+    owner = OxigraphStore(root/'facts')
+    try:
+        assert paid in set(owner.store)
+        units = ExtractionRecords.work_plan(owner, binding, False)['units']
+        assert units and all(u['depth'] == 0 and not u.get('parentId') and
+            u['end']-u['start'] <= 4096 and u.get('requestBudget') for u in units)
+    finally:
+        owner.close()
+    return dict(separateProcessIdempotency=True, verifiedBackup=True, receiptsPreserved=True,
+        fixedWindowReconciliation=True, externalModelCalls=0)
 
 
 def qualify_fixed_windows(directory):

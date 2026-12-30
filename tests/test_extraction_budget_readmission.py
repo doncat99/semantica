@@ -125,3 +125,59 @@ def test_readmitted_split_plan_requires_explicit_reconciliation_without_calls(tm
             assert next(u for u in after if u['id'] == units[-1]['id']) == next(u for u in recovered if u['id'] == units[-1]['id'])
         finally:
             pipeline._native_source_binding.reset(token)
+
+
+def test_fixed_reconciliation_is_offline_atomic_and_retains_completed_windows(tmp_path, monkeypatch):
+    from semantica.semantic_source_artifact import _NativeSourceWindows
+    text, binding, units = fixture(monkeypatch)
+    # The first original window is already accepted; all its scheduling records
+    # and native receipts must survive. The second window has an unfinished tree.
+    units[0]['status'] = 'succeeded'
+    units[1]['status'] = 'succeeded'
+    units[2]['status'] = 'succeeded'
+    units[3]['status'] = 'succeeded'
+    pending = dict(id='sha256:'+'9'*64, start=len(text), end=9000,
+        contextDigest='sha256:'+'8'*64, status='expanded', attempts=0, depth=0)
+    units.append(pending)
+    text += 'x'*(9000-len(text))
+    windows = _NativeSourceWindows(text, [(0, 6), (6, 9000)])
+    budget = pipeline._model_request_budget(SimpleNamespace(context_window_tokens=16000, max_output_tokens=4000))
+    monkeypatch.setattr(ExtractionRecords, 'window_completion', staticmethod(
+        lambda _o,b,_f: ['accepted'] if (b['window_start'],b['window_end']) == (0,6) else None))
+    with closing(OxigraphStore(tmp_path/'store')) as owner:
+        ExtractionRecords.work_plan(owner, binding, False, dict(units=units))
+        before = set(owner.store)
+        def reconcile(**kwargs):
+            return ExtractionRecords.reconcile_fixed_work_plan(owner, binding, False, windows, budget, **kwargs)
+        dry = reconcile()
+        assert dry['plans'] == 1 and not dry['gaps'] and set(owner.store) == before
+        with monkeypatch.context() as patch:
+            patch.setattr(ExtractionRecords, '_backup_work_plan', staticmethod(
+                lambda *args: (_ for _ in ()).throw(RuntimeError('backup failed'))))
+            with pytest.raises(RuntimeError, match='backup failed'):
+                reconcile(execute=True)
+        assert set(owner.store) == before
+        result = reconcile(execute=True)
+        assert result['manifest'][0]['backupPath']
+        after = ExtractionRecords.work_plan(owner, binding, False)['units']
+        for paid in units[:-1]:
+            assert paid in after
+        queued = [u for u in after if u['status'] != 'succeeded']
+        assert [(u['start'],u['end']) for u in queued] == [(6,4102),(4102,8198),(8198,9000)]
+        assert all(u['depth'] == 0 and not u.get('parentId') and u['requestBudget'] == budget for u in queued)
+        assert reconcile(execute=True)['plans'] == 0
+
+
+def test_fixed_reconciliation_refuses_to_repeat_partial_paid_batches(tmp_path, monkeypatch):
+    from semantica.semantic_source_artifact import _NativeSourceWindows
+    text, binding, units = fixture(monkeypatch)
+    budget = pipeline._model_request_budget(SimpleNamespace(context_window_tokens=16000, max_output_tokens=4000))
+    with closing(OxigraphStore(tmp_path/'store')) as owner:
+        ExtractionRecords.work_plan(owner, binding, False, dict(units=units))
+        before = set(owner.store)
+        windows = _NativeSourceWindows(text, [(0,len(text))])
+        result = ExtractionRecords.reconcile_fixed_work_plan(owner, binding, False, windows, budget)
+        assert result['gaps'][0]['reason'] == 'PARTIAL_ACCEPTED_WINDOW'
+        with pytest.raises(ProcessingError, match='PARTIAL_ACCEPTED_WINDOW'):
+            ExtractionRecords.reconcile_fixed_work_plan(owner, binding, False, windows, budget, execute=True)
+        assert set(owner.store) == before
