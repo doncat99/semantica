@@ -51,7 +51,7 @@ def test_split_window_releases_entities_then_restores_all_semantics_without_gene
         objects.extend(weakref.ref(item) for item in [*entities, *relations])
         return entities, relations, provider
     monkeypatch.setattr(builder, 'extract_grounded_window', tracked)
-    args = (text, SimpleNamespace(model_id='test', context_window_tokens=8192, max_output_tokens=100), None, SimpleNamespace(context=lambda *_: []), (0, len(text), text))
+    args = (text, SimpleNamespace(model_id='test', context_window_tokens=16384, max_output_tokens=100), None, SimpleNamespace(context=lambda *_: []), (0, len(text), text))
     with native_extraction_owner(tmp_path / 'native', text=text) as store:
         handoff, receipts, reused = builder._extract_window(*args)
         gc.collect()
@@ -94,7 +94,7 @@ def test_completed_window_reuses_only_native_references(tmp_path, monkeypatch, e
             return dict(entities=[] if empty else [dict(text='Acme', label='ORG', occurrence=0, confidence=.9, attributes={})])
         return dict(relations=[])
     stub_native_provider(monkeypatch, respond)
-    args = (text, SimpleNamespace(model_id='test', context_window_tokens=8192, max_output_tokens=100),
+    args = (text, SimpleNamespace(model_id='test', context_window_tokens=16384, max_output_tokens=100),
         None, SimpleNamespace(context=lambda *_: []), (0, len(text), text))
     with native_extraction_owner(tmp_path / 'native', text=text) as store:
         expected, _, _ = builder._extract_window(*args)
@@ -130,7 +130,7 @@ def test_entity_completion_alone_does_not_skip_unfinished_relations(tmp_path, mo
             raise RuntimeError('interrupted before relation acceptance')
         return dict(relations=[])
     stub_native_provider(monkeypatch, respond)
-    args = (text, SimpleNamespace(model_id='test', context_window_tokens=8192, max_output_tokens=100),
+    args = (text, SimpleNamespace(model_id='test', context_window_tokens=16384, max_output_tokens=100),
         None, SimpleNamespace(context=lambda *_: []), (0, len(text), text))
     with native_extraction_owner(tmp_path / 'native', text=text) as store:
         with pytest.raises(builder.ProcessingError, match='interrupted'):
@@ -147,7 +147,7 @@ def test_completed_split_window_skips_input_preparation_after_restart(tmp_path, 
     contexts = [[dict(ref=f'#/texts/{index}', quote=text, start=0, end=len(text), page=1)] for index in range(2)]
     monkeypatch.setattr(builder, '_extraction_context_batches', lambda *_: contexts)
     stub_native_provider(monkeypatch, lambda stage, prompt: dict(entities=[]) if stage == 'entities' else dict(relations=[]))
-    relay = SimpleNamespace(model_id='test', context_window_tokens=8192, max_output_tokens=100)
+    relay = SimpleNamespace(model_id='test', context_window_tokens=16384, max_output_tokens=100)
     with native_extraction_owner(tmp_path / 'native', text=text) as store:
         expected, _, reused = builder._extract_window(text, relay, None, None, (0, len(text), text))
         assert not reused and len(expected.contributions) == 2
@@ -172,7 +172,7 @@ def test_window_completion_is_bound_to_every_immutable_input(tmp_path, monkeypat
     text = 'Acme owns Engine.'
     monkeypatch.setattr(builder, '_extraction_context_batches', lambda *_: [[]])
     stub_native_provider(monkeypatch, lambda *_: dict(entities=[]))
-    relay = SimpleNamespace(model_id='test', context_window_tokens=8192, max_output_tokens=100)
+    relay = SimpleNamespace(model_id='test', context_window_tokens=16384, max_output_tokens=100)
     with native_extraction_owner(tmp_path / 'native', text=text) as store:
         result, _, _ = builder._extract_window(text, relay, None, None, (0, len(text), text))
         binding = {k: v for k, v in result.contributions[0][0].items() if k != 'grounding'}
@@ -186,7 +186,7 @@ def test_completed_window_with_missing_batch_fails_without_repurchase(tmp_path, 
     text = 'Acme owns Engine.'
     monkeypatch.setattr(builder, '_extraction_context_batches', lambda *_: [[]])
     stub_native_provider(monkeypatch, lambda *_: dict(entities=[]))
-    relay = SimpleNamespace(model_id='test', context_window_tokens=8192, max_output_tokens=100)
+    relay = SimpleNamespace(model_id='test', context_window_tokens=16384, max_output_tokens=100)
     with native_extraction_owner(tmp_path / 'native', text=text) as store:
         result, _, _ = builder._extract_window(text, relay, None, None, (0, len(text), text))
         binding = result.contributions[0][0]

@@ -183,3 +183,44 @@ acceptance are pending. Full conversion backup/manifest/graph validation,
 aggregate request/depth/cost bounds, plan-scoped progress and comprehensive
 relation-stage recovery still require completion; these checks are not claimed
 by the 96 source tests. Native-first/upstream merge assessment remains unchanged.
+
+
+### Completion follow-up — structural bounds and installed acceptance
+
+Native owners inspected at ac7c119b: ExtractionRecords, _extract_window,
+_relay_uncached and extract_grounded_window.run_stage. Reused their existing
+Oxigraph ledger, CAS updates and SQLite accepted handoff; no second scheduler
+or knowledge store was introduced. Readiness now verifies current member
+counts/addresses/parent indexes and topology as well as old plans. Offline
+conversion writes and fsyncs an identity-bound original manifest before atomic
+replacement; its directory/count are acknowledged, and all converted graphs
+are validated before readiness succeeds. Missing historical budgets still block
+only the affected readiness upgrade without guessing or discarding paid work.
+
+Each original window has a cumulative 256 request reservation budget, eight
+per unit, 512 units and depth 16. Both entity and relation sends consume these
+persisted reservations before transport; restart does not reset them. These
+are explicit resource ceilings, not recall truncation: exhaustion returns a
+typed failure with completed results retained. At most 256 times the frozen
+output-token allowance is reserved per window; actual provider cost is not
+inferred from this bound. Crash after reservation may conservatively consume a
+slot without an upstream call, avoiding unaccounted retry loops. Initial unit
+registration and adaptive expansion share the same limits.
+
+Progress metadata binds counters to project, source/recipe identity, model and
+stage through workPlanId. Changed phases cannot be compared as one denominator.
+The existing native accepted handoff already recovers both entity and relation
+stages after process exit without repeating accepted calls. Its fixture is now
+shared with the relocated artifact qualification script, which runs isolated
+fresh processes for after-accept and after-adopt interruption in both stages.
+A relation-stage capacity/output failure is attributed explicitly and preserves
+the accepted entity binding; it does not repartition the whole window and pay
+for its entities again. Such a relation remains a typed failure requiring an
+explicit retry/adequate model, not fabricated completeness or silently omitted
+cross-batch relations. Automatic relation repartitioning is not claimed.
+
+Focused source evidence before this follow-up: 139 passed in 26.63 seconds.
+Further focused checks and immutable artifact/App qualification are recorded by
+the host delivery receipt; publication alone is not product acceptance.
+Upstream merge: retain these native-owner invariants and shared acceptance when
+resolving changes to extraction, maintenance or request transport.

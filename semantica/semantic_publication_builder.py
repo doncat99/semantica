@@ -194,6 +194,14 @@ _native_build: ContextVar[Any] = ContextVar("native_build", default=None)
 _native_source_binding: ContextVar[Any] = ContextVar("native_source_binding", default=None)
 _native_source_ranges: ContextVar[Any] = ContextVar("native_source_ranges", default=None)
 _active_request_budget = ContextVar("active_request_budget", default=None)
+# Limits bound worst-case paid tokens as well as request fanout. They apply to
+# one stable root across restarts; attempts are reserved before opening transport.
+EXTRACTION_MAX_ROOT_REQUESTS = 256
+EXTRACTION_MAX_UNIT_REQUESTS = 8
+EXTRACTION_MAX_ROOT_UNITS = 512
+EXTRACTION_MAX_DEPTH = 16
+_active_request_reservation = ContextVar('active_request_reservation', default=None)
+
 _active_work_unit_event: ContextVar[Any] = ContextVar("active_work_unit_event", default=None)
 _adaptive_budget_lock = threading.RLock()
 
@@ -924,7 +932,7 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
             return _AcceptedExtractionWindow(tuple(restored_bindings), extraction_spec,
                 _native_source_ranges.get()), [], True
 
-    def mark_plan_unit(active_item, status, *, batch=None, increment_attempt=False, grounding=None,
+    def mark_plan_unit(active_item, status, *, batch=None, grounding=None,
                        context_budget=None):
         if native_plan is None:
             return
@@ -947,11 +955,12 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
                 "contextDigest": context_digest, "status": status, "attempts": 0,
                 "requestBudget": dict(request_budget),
                 "depth": next((item["depth"] for item in native_plan["units"]
-                    if item["id"] == window_id), 0),
+                    if item["id"] == window_id), -1) + (1 if unit_id != window_id else 0),
                 "sequence": len(siblings),
                 **({"parentId": window_id} if unit_id != window_id else {}),
                 **({"contextBudget": context_budget} if context_budget is not None else {}),
                 **({"grounding": grounding} if grounding is not None else {})}
+            check_expansion(unit["depth"], 1)
             native_plan["units"].append(unit)
         else:
             unit["status"] = status
@@ -959,9 +968,15 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
                 unit["contextBudget"] = context_budget
             if grounding is not None:
                 unit["grounding"] = grounding
-        if increment_attempt:
-            unit["attempts"] += 1
         save_plan()
+
+    def check_expansion(depth, additions):
+        count = len(native_plan['units']) if native_plan is not None else 0
+        if depth > EXTRACTION_MAX_DEPTH or count + additions > EXTRACTION_MAX_ROOT_UNITS:
+            raise SemanticArtifactError('extraction refinement budget exhausted; completed results retained',
+                code='EXTRACTION_REFINEMENT_BUDGET_EXCEEDED', retryable=False,
+                diagnostic={'maxDepth': EXTRACTION_MAX_DEPTH, 'maxWorkUnits': EXTRACTION_MAX_ROOT_UNITS,
+                    'workUnitId': parent_id, 'upstreamRequestSent': False})
 
     def register_children(active_item, children, *, batch=None, context_budget=None):
         if native_plan is None:
@@ -973,6 +988,7 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
             if batch is not None else window_id)
         current_unit = next((unit for unit in native_plan["units"] if unit["id"] == active_id), None)
         depth = (current_unit or {}).get("depth", 0) + 1
+        check_expansion(depth, len(children))
         if current_unit is not None:
             current_unit["status"] = "expanded"
         for sequence, (child_start, child_end, _) in enumerate(children):
@@ -1001,8 +1017,9 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
         if parent.get("contextBudget") is None:
             raise SemanticArtifactError('durable extraction batch has no context budget',
                 code='EXTRACTION_WORK_PLAN_UNRESOLVABLE', retryable=False)
-        parent["status"] = "expanded"
         depth = parent["depth"] + 1
+        check_expansion(depth, len(children))
+        parent["status"] = "expanded"
         for sequence, child_batch in enumerate(children):
             digest = stable_digest(child_batch)
             child_id = _extraction_work_unit_id(plan_binding, active_item[0], active_item[1], digest)
@@ -1174,6 +1191,21 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
                     context_budget=planned_budget)
         pending = [iter(initial_work)]
 
+    def reserve_request(active_item, batch):
+        if native_plan is None:
+            return
+        identity = _extraction_work_unit_id(plan_binding, active_item[0], active_item[1], stable_digest(batch))
+        unit = next(u for u in native_plan['units'] if u['id'] == identity)
+        total = sum(u['attempts'] for u in native_plan['units'])
+        if total >= EXTRACTION_MAX_ROOT_REQUESTS or unit['attempts'] >= EXTRACTION_MAX_UNIT_REQUESTS:
+            raise SemanticArtifactError('extraction request budget exhausted; completed results retained',
+                code='EXTRACTION_REQUEST_BUDGET_EXCEEDED', retryable=False,
+                diagnostic={'workUnitId': identity, 'reservedRequests': total,
+                    'maxRequests': EXTRACTION_MAX_ROOT_REQUESTS, 'upstreamRequestSent': False,
+                    'maxReservedOutputTokens': EXTRACTION_MAX_ROOT_REQUESTS * request_budget['reservedOutputTokens']})
+        unit['attempts'] += 1
+        save_plan()
+
     def next_work():
         while pending:
             work = next(pending[-1], None)
@@ -1208,7 +1240,7 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
                 raise error
             if work_event is not None:
                 work_event("expanded", active_item, children)
-            mark_plan_unit(active_item, "retrying", increment_attempt=True,
+            mark_plan_unit(active_item, "retrying",
                 context_budget=context_budget)
             register_children(active_item, children, context_budget=context_budget)
             pending.append(iter(chain(batch_work(children[0], context_budget=context_budget),
@@ -1221,17 +1253,24 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
             work_event("running", active_item, batch=batch)
         try:
             budget_token = _active_request_budget.set(request_budget)
+            reservation_token = _active_request_reservation.set(lambda: reserve_request(active_item, batch))
             try:
                 extracted, batch_receipts, batch_restored = _extract_window_context(
                     text, model_relay, extraction_spec, active_item, batch, formula_semantics,
                     references_only=_native_build.get() is not None)
             finally:
                 _active_request_budget.reset(budget_token)
+                _active_request_reservation.reset(reservation_token)
         except (SemanticArtifactError, ProcessingError) as exc:
             error = _typed_extraction_error(exc) if isinstance(exc, ProcessingError) else exc
             if error.code not in {"MODEL_CONTEXT_BUDGET_EXCEEDED", "MODEL_OUTPUT_TRUNCATED",
                                   "MODEL_OUTPUT_INCOMPLETE"}:
                 raise
+            if (error.diagnostic or {}).get('extractionStage') == 'relations':
+                # Keep the accepted entity identity and recover the unfinished
+                # relation stage in place; splitting the entire window would
+                # repeat paid entity work and change relation coverage.
+                raise error
             _record_adaptive_budget_feedback(model_relay,
                 _context_size({"text": active_item[2], "structure": batch}), accepted=False,
                 feedback_kind='context' if error.code == 'MODEL_CONTEXT_BUDGET_EXCEEDED' else 'output',
@@ -1295,8 +1334,8 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
                     _context_size({"text": active_item[2], "structure": child})
                     for child in refined
                 ]
-                if len(refined) > 1 and any(size < current_bytes for size in refined_sizes):
-                    mark_plan_unit(active_item, "retrying", batch=batch, increment_attempt=True,
+                if len(refined) > 1 and all(size < current_bytes for size in refined_sizes):
+                    mark_plan_unit(active_item, "retrying", batch=batch,
                         context_budget=context_budget)
                     register_batch_children(active_item, batch, refined, context_budget=refined_budget)
                     pending.append(iter([(active_item, child, refined_budget) for child in refined]))
@@ -1313,7 +1352,7 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
                 raise error
             if work_event is not None:
                 work_event("expanded", active_item, children, batch=batch)
-            mark_plan_unit(active_item, "retrying", batch=batch, increment_attempt=True,
+            mark_plan_unit(active_item, "retrying", batch=batch,
                 context_budget=context_budget)
             register_children(active_item, children, batch=batch, context_budget=context_budget)
             pending.append(iter(((children[0], batch, context_budget),
@@ -1787,6 +1826,10 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
                 durable_units[source.source_id] = ExtractionRecords.work_plan(native[1],
                     {**bindings[source_index], "model": request.relays["model"].model_id}, formula)["units"]
 
+        progress_plan_id = stable_digest({'project': request.project_id, 'stage': stage,
+            'sources': bindings, 'model': getattr(request.relays.get('model' if stage == 'extracting' else 'embedding'), 'model_id', None),
+            'formulaSources': sorted(getattr(request.recipe, 'formula_semantics_source_ids', ()))})
+
         def progress_snapshot(source_id=None):
             units = [unit for current_source, source_units in durable_units.items()
                 if source_id is None or current_source == source_id for unit in source_units]
@@ -1863,7 +1906,9 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
                         row["workUnitPercent"] = source_snapshot["percent"]
                     event = {"stage": stage, "percent": base + round(overall["percent"] / 100 * span),
                           "detail": f"{stage.capitalize()} {ledger_completed} / {ledger_total} work units",
-                          "metadata": {"completedChunks": completed, "restoredChunks": restored,
+                          "metadata": {"workPlanId": progress_plan_id, "workPlanStage": stage,
+                                       "workUnitPercent": overall['percent'],
+                                       "completedChunks": completed, "restoredChunks": restored,
                                        "retryCount": retry_count,
                                        "state": 'failed' if settled and phase_failure else 'completed' if settled else 'draining' if drain.failure else 'running',
                                        **({"failure": {"code": getattr(drain.failure or phase_failure, 'code', None),
@@ -2306,6 +2351,9 @@ def _relay_uncached(relay, payload, operation):
                         "tokenCounting": "utf8-byte-upper-bound",
                         "upstreamRequestSent": False},
         )
+    reservation = _active_request_reservation.get() if operation == 'structured_extraction' else None
+    if reservation is not None:
+        reservation()
     request = urllib.request.Request(
         relay.base_url,
         data=request_bytes,

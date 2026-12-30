@@ -992,3 +992,69 @@ def test_preflight_relay_uses_frozen_extraction_budget(monkeypatch):
     finally:
         pipeline._active_request_budget.reset(token)
     assert pipeline._active_request_budget.get() is None
+
+
+def test_root_request_budget_is_reserved_before_transport_and_survives_reopen(tmp_path, monkeypatch):
+    from tests.artifact_helpers import native_extraction_owner
+    from semantica.triplet_store.extraction_records import ExtractionRecords
+    text = 'One fact.'
+    calls = []
+    monkeypatch.setattr(pipeline, 'EXTRACTION_MAX_ROOT_REQUESTS', 2)
+    monkeypatch.setattr(pipeline, '_window_grounding_context', lambda *_: [])
+    monkeypatch.setattr(pipeline, '_entity_request_size', lambda *_: 0)
+    def extract(_text, relay, _spec, item, records, _formula, **kwargs):
+        # Reserve the exact transport attempt, including retries, before IO.
+        reserve = pipeline._active_request_reservation.get()
+        reserve()
+        calls.append('sent')
+        raise RuntimeError('process interrupted after transport reservation')
+    monkeypatch.setattr(pipeline, '_extract_window_context', extract)
+    relay = SimpleNamespace(model_id='test', context_window_tokens=10000, max_output_tokens=1000)
+    for _ in range(2):
+        with native_extraction_owner(tmp_path/'native', text=text):
+            with pytest.raises(RuntimeError, match='interrupted'):
+                pipeline._extract_window(text, relay, None, [], (0, len(text), text))
+    with native_extraction_owner(tmp_path/'native', text=text):
+        with pytest.raises(pipeline.SemanticArtifactError) as failure:
+            pipeline._extract_window(text, relay, None, [], (0, len(text), text))
+        assert failure.value.code == 'EXTRACTION_REQUEST_BUDGET_EXCEEDED'
+        assert failure.value.diagnostic['reservedRequests'] == 2
+        assert failure.value.diagnostic['upstreamRequestSent'] is False
+    assert calls == ['sent', 'sent']
+
+
+def test_refinement_depth_stops_before_new_child_requests(tmp_path, monkeypatch):
+    from tests.artifact_helpers import native_extraction_owner
+    calls = []
+    monkeypatch.setattr(pipeline, 'EXTRACTION_MAX_DEPTH', 1)
+    monkeypatch.setattr(pipeline, '_window_grounding_context', lambda *_: [])
+    monkeypatch.setattr(pipeline, '_entity_request_size', lambda *_: 0)
+    def extract(*args, **kwargs):
+        calls.append(args[3][:2])
+        raise pipeline.SemanticArtifactError('truncated', code='MODEL_OUTPUT_TRUNCATED')
+    monkeypatch.setattr(pipeline, '_extract_window_context', extract)
+    text = 'First sentence. Second sentence.'
+    with native_extraction_owner(tmp_path/'native', text=text):
+        with pytest.raises(pipeline.SemanticArtifactError) as failure:
+            pipeline._extract_window(text, SimpleNamespace(model_id='test', context_window_tokens=10000,
+                max_output_tokens=1000), None, [], (0, len(text), text))
+    assert failure.value.code == 'EXTRACTION_REFINEMENT_BUDGET_EXCEEDED'
+    assert len(calls) == 1
+
+
+def test_relation_failure_does_not_repartition_accepted_entity_work(tmp_path, monkeypatch):
+    from tests.artifact_helpers import native_extraction_owner
+    text = 'First sentence. Second sentence.'
+    calls = []
+    monkeypatch.setattr(pipeline, '_window_grounding_context', lambda *_: [])
+    def extract(*args, **kwargs):
+        calls.append(args[3][:2])
+        raise pipeline.SemanticArtifactError('relation truncated', code='MODEL_OUTPUT_TRUNCATED',
+            diagnostic={'extractionStage': 'relations', 'completedEntitiesPreserved': True})
+    monkeypatch.setattr(pipeline, '_extract_window_context', extract)
+    with native_extraction_owner(tmp_path, text=text):
+        with pytest.raises(pipeline.SemanticArtifactError) as failure:
+            pipeline._extract_window(text, SimpleNamespace(model_id='test',
+                context_window_tokens=10000, max_output_tokens=1000), None, [], (0, len(text), text))
+    assert failure.value.diagnostic['completedEntitiesPreserved'] is True
+    assert calls == [(0, len(text))]

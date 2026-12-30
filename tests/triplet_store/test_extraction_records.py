@@ -813,3 +813,85 @@ def test_request_budget_is_validated_and_immutable(tmp_path, invalid):
         assert ExtractionRecords.work_plan(store, bound, False) == plan
     finally:
         store.close()
+
+@pytest.mark.parametrize('defect', ['cycle', 'outside-parent', 'orphan', 'expanded-leaf'])
+def test_offline_upgrade_rejects_broken_topology_without_mutation(tmp_path, defect):
+    from copy import deepcopy
+    import json
+    bound = {k: v for k, v in binding().items() if k != 'grounding'}
+    root = dict(id='sha256:'+'a'*64, start=0, end=24, contextDigest='sha256:'+'b'*64,
+        contextBudget=1000, requestBudget=dict(contextWindowTokens=10000,
+        reservedOutputTokens=1000, capacityBufferTokens=900, inputTokenBudget=8100),
+        status='expanded', attempts=1, depth=0)
+    child = dict(deepcopy(root), id='sha256:'+'c'*64, parentId=root['id'], status='queued', depth=1)
+    if defect == 'cycle': root['parentId'] = child['id']
+    if defect == 'outside-parent': child['end'] = 25
+    if defect == 'orphan': child['parentId'] = 'sha256:'+'d'*64
+    units = [root] if defect == 'expanded-leaf' else [root, child]
+    store = OxigraphStore(tmp_path/'broken')
+    try:
+        node = ExtractionRecords._work_plan_node(store, bound, False)
+        graph = ExtractionRecords._plan_graph(store, 'p')
+        store.store.add(store._oxigraph.Quad(node, store._oxigraph.NamedNode(F+'workPlan'),
+            store._oxigraph.Literal(json.dumps(dict(units=units))), graph))
+        before = set(store.store)
+        assert ExtractionRecords.upgrade_work_plans(store, 'p')['gaps']
+        with pytest.raises(ProcessingError, match='recovery gap'):
+            ExtractionRecords.upgrade_work_plans(store, 'p', execute=True)
+        assert set(store.store) == before
+    finally:
+        store.close()
+
+
+def test_current_ledger_readiness_validates_member_count(tmp_path):
+    bound = {k: v for k, v in binding().items() if k != 'grounding'}
+    unit = dict(id='sha256:'+'a'*64, start=0, end=24, contextDigest='sha256:'+'b'*64,
+        contextBudget=1000, requestBudget=dict(contextWindowTokens=10000,
+        reservedOutputTokens=1000, capacityBufferTokens=900, inputTokenBudget=8100),
+        status='queued', attempts=0, depth=0)
+    store = OxigraphStore(tmp_path/'broken-current')
+    try:
+        ExtractionRecords.work_plan(store, bound, False, dict(units=[unit]))
+        node = ExtractionRecords._work_plan_node(store, bound, False)
+        graph = ExtractionRecords._plan_graph(store, 'p')
+        store.store.update(f'DELETE WHERE {{ GRAPH {graph} {{ {node} <{F}workUnitCount> ?n }} }}; '
+            f'INSERT DATA {{ GRAPH {graph} {{ {node} <{F}workUnitCount> 2 }} }}')
+        with pytest.raises(ProcessingError, match='count'):
+            ExtractionRecords.upgrade_work_plans(store, 'p')
+    finally:
+        store.close()
+
+
+def test_offline_upgrade_backup_is_durable_before_atomic_replacement(tmp_path, monkeypatch):
+    import json
+    bound = {k: v for k, v in binding().items() if k != 'grounding'}
+    unit = dict(id='sha256:'+'a'*64, start=0, end=24, contextDigest='sha256:'+'b'*64,
+        contextBudget=1000, requestBudget=dict(contextWindowTokens=10000,
+        reservedOutputTokens=1000, capacityBufferTokens=900, inputTokenBudget=8100),
+        status='queued', attempts=0, depth=0)
+    store = OxigraphStore(tmp_path/'facts')
+    try:
+        node = ExtractionRecords._work_plan_node(store, bound, False)
+        graph = ExtractionRecords._plan_graph(store, 'p')
+        literal = json.dumps(dict(units=[unit]))
+        old = store._oxigraph.Quad(node, store._oxigraph.NamedNode(F+'workPlan'), store._oxigraph.Literal(literal), graph)
+        store.store.add(old)
+        original = ExtractionRecords._write_work_units
+        def crash(*args, **kwargs):
+            backups = list((tmp_path/'extraction-ledger-backups').glob('*.json'))
+            assert len(backups) == 1
+            assert json.loads(backups[0].read_text())['original'] == literal
+            raise RuntimeError('before atomic replacement')
+        with monkeypatch.context() as patch:
+            patch.setattr(ExtractionRecords, '_write_work_units', crash)
+            with pytest.raises(RuntimeError, match='atomic replacement'):
+                ExtractionRecords.upgrade_work_plans(store, 'p', execute=True)
+        assert old in set(store.store)
+        assert ExtractionRecords.work_plan_revision == 1
+        result = ExtractionRecords.upgrade_work_plans(store, 'p', execute=True)
+        assert result['manifest'][0]['backupPath']
+        assert old not in set(store.store)
+        assert ExtractionRecords.work_plan(store, bound, False) == dict(units=[unit])
+        assert len(list((tmp_path/'extraction-ledger-backups').glob('*.json'))) == 1
+    finally:
+        store.close()

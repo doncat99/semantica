@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any, Callable
 
 from ..utils.exceptions import ProcessingError
+from ..semantic_artifact_errors import SemanticArtifactError
 from ..semantic_artifact_errors import model_output_cause
 from .methods import extract_entities_llm, extract_relations_llm
 from .schema import ExtractionSpecification
@@ -161,7 +162,18 @@ def extract_grounded_window(
             ), current_provider, entities)
             _record_rejections(current_provider)
             return entities, relations, current_provider
-        except ProcessingError as exc:
+        except (ProcessingError, SemanticArtifactError) as exc:
+            # Attribute capacity/output failure to its actual stage. The outer
+            # scheduler must not repartition accepted entity work to repair a
+            # failed relation request and charge for those entities again.
+            current = exc
+            while current is not None:
+                if isinstance(current, SemanticArtifactError):
+                    current.diagnostic = {**(current.diagnostic or {}),
+                        'extractionStage': stage,
+                        'completedEntitiesPreserved': durable and stage == 'relations'}
+                    break
+                current = current.__cause__
             last_error = exc
             reject = getattr(current_provider, "reject_last", None)
             if callable(reject) and not _retryable_failure(exc):

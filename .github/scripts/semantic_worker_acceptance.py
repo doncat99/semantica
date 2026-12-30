@@ -234,12 +234,17 @@ with tempfile.TemporaryDirectory(prefix="semantica-native-acceptance-") as direc
     subprocess.run([sys.executable, "-I", "-B",
         str(Path(__file__).with_name("semantic_worker_model_acceptance.py")),
         str(root), str(model_result)], check=True, timeout=240)
+    extraction_result = scratch / "extraction-acceptance.json"
+    subprocess.run([sys.executable, "-I", "-B",
+        str(Path(__file__).with_name("semantic_worker_extraction_acceptance.py")),
+        str(extraction_result)], check=True, timeout=240)
     verify_bundle_inventory(root, manifest)
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(json.dumps({"artifactDigest": manifest["artifactDigest"], "schemaDigest": manifest["schemaDigest"],
         "parsers": parsed, "pendingPublicationRejected": True, "documentQualityAdmission": True,
         "representationRevisions": True, "postRunInventoryVerified": True, "deterministicProtocolOnly": False,
         "modelPathAcceptance": json.loads(model_result.read_text()),
+        "extractionRecoveryAcceptance": json.loads(extraction_result.read_text()),
         "accelerationProfile": profile,
         "accelerationCapabilities": capabilities,
         "qualificationStatus": "passed" if accelerator_forward_calls > 0 or profile != "cuda" else "package-only",

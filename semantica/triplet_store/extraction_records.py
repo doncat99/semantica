@@ -10,6 +10,9 @@ import hashlib
 import json
 import math
 import re
+import os
+import tempfile
+from pathlib import Path
 from datetime import date
 from itertools import islice
 
@@ -298,6 +301,95 @@ class ExtractionRecords:
         owner.flush()
 
     @classmethod
+    def _work_topology_gaps(cls, units):
+        """Validate a complete source tree, never an active partial update."""
+        by_id = {unit['id']: unit for unit in units}
+        children = {}
+        gaps = []
+        def gap(unit, reason):
+            gaps.append(dict(workUnitId=unit['id'], reason=reason))
+        for unit in units:
+            if unit.get('contextBudget') is None:
+                gap(unit, 'MISSING_CONTEXT_BUDGET')
+            if unit.get('requestBudget') is None:
+                gap(unit, 'MISSING_REQUEST_BUDGET')
+            parent = by_id.get(unit.get('parentId'))
+            if unit.get('parentId') and parent is None:
+                gap(unit, 'MISSING_PARENT')
+            if parent is not None:
+                children.setdefault(parent['id'], []).append(unit)
+                if not parent['start'] <= unit['start'] < unit['end'] <= parent['end']:
+                    gap(unit, 'CHILD_RANGE_OUTSIDE_PARENT')
+                if unit['depth'] != parent['depth'] + 1:
+                    gap(unit, 'INVALID_CHILD_DEPTH')
+                if unit.get('requestBudget') != parent.get('requestBudget'):
+                    gap(unit, 'INCONSISTENT_REQUEST_BUDGET')
+            seen = set()
+            current = unit
+            while current is not None:
+                if current['id'] in seen:
+                    gap(unit, 'WORK_PLAN_CYCLE')
+                    break
+                seen.add(current['id'])
+                current = by_id.get(current.get('parentId'))
+        for unit in units:
+            descendants = children.get(unit['id'], [])
+            if unit['status'] == 'expanded' and not descendants:
+                gap(unit, 'EXPANDED_UNIT_WITHOUT_CHILDREN')
+            if unit['status'] == 'succeeded' and descendants:
+                if any(child['status'] not in {'expanded', 'succeeded'} for child in descendants):
+                    gap(unit, 'COMPLETED_PARENT_HAS_UNFINISHED_CHILDREN')
+            if descendants:
+                # Evidence batches share a range; source splits partition it.
+                ranges = sorted(set((c['start'], c['end']) for c in descendants))
+                if (ranges[0][0] != unit['start'] or ranges[-1][1] != unit['end']
+                        or any(a[1] != b[0] for a, b in zip(ranges, ranges[1:]))):
+                    gap(unit, 'CHILD_RANGE_COVERAGE_DIFFERS')
+            for ref in unit.get('children', []):
+                child = by_id.get(ref['id'])
+                if child is None or any(child.get(k) != ref[k] for k in ref if k != 'id'):
+                    gap(unit, 'CHILD_COMPLETION_REFERENCE_DIFFERS')
+        return gaps
+
+    @staticmethod
+    def _backup_work_plan(owner, node, graph, literal, report):
+        """Durable identity-bound original; written and verified before conversion."""
+        if not owner.path:
+            raise ProcessingError('Extraction ledger conversion requires persistent backup storage')
+        directory = Path(owner.path).parent / 'extraction-ledger-backups'
+        directory.mkdir(mode=0o700, exist_ok=True)
+        if directory.is_symlink():
+            raise ProcessingError('Extraction ledger backup directory must not be symlinked')
+        payload = json.dumps(dict(**report, graph=graph.value, original=literal.value),
+            ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()
+        target = directory / (hashlib.sha256((graph.value+node.value+report['sourceDigest']).encode()).hexdigest()+'.json')
+        if target.is_symlink():
+            raise ProcessingError('Extraction ledger backup must not be symlinked')
+        if target.exists():
+            if target.read_bytes() != payload:
+                raise ProcessingError('Extraction ledger backup digest mismatch')
+        else:
+            descriptor, name = tempfile.mkstemp(prefix=target.stem+'.', suffix='.pending', dir=directory)
+            temporary = Path(name)
+            try:
+                with os.fdopen(descriptor, 'wb') as stream:
+                    stream.write(payload)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(temporary, target)
+                if os.name != 'nt':
+                    descriptor = os.open(directory, os.O_RDONLY)
+                    try:
+                        os.fsync(descriptor)
+                    finally:
+                        os.close(descriptor)
+            finally:
+                temporary.unlink(missing_ok=True)
+        if target.read_bytes() != payload:
+            raise ProcessingError('Extraction ledger backup verification failed')
+        return str(target)
+
+    @classmethod
     def upgrade_work_plans(cls, owner, project, *, execute=False, cancelled=lambda: False, _graph=None):
         """Explicit offline conversion; ordinary reads never decode old plans.
 
@@ -328,25 +420,51 @@ class ExtractionRecords:
                     raise ProcessingError('Extraction upgrade exceeds plan budget')
                 if cls._plan_value(owner, quad.subject, 'workPlanRevision', graph) is not None:
                     raise ProcessingError('Extraction ledger contains conflicting contracts')
-                ids = {u['id'] for u in units}
-                for unit in units:
-                    reason = None
-                    if unit.get('contextBudget') is None:
-                        reason = 'MISSING_CONTEXT_BUDGET'
-                    elif unit.get('requestBudget') is None:
-                        reason = 'MISSING_REQUEST_BUDGET'
-                    elif unit.get('parentId') is not None and unit['parentId'] not in ids:
-                        reason = 'MISSING_PARENT'
-                    if reason:
-                        gaps.append(dict(plan=quad.subject.value, workUnitId=unit['id'], reason=reason))
+                gaps.extend(dict(plan=quad.subject.value, **gap)
+                    for gap in cls._work_topology_gaps(units))
                 reports.append(dict(plan=quad.subject.value, units=len(units),
                     sourceDigest='sha256:'+hashlib.sha256(quad.object.value.encode()).hexdigest()))
+            # Readiness must inspect the current format too, including stores
+            # converted by an interrupted earlier maintenance invocation.
+            for index, quad in enumerate(owner.store.quads_for_pattern(
+                    None, ox.NamedNode(F+'workPlanRevision'), None, graph)):
+                if cancelled():
+                    raise ProcessingError('Extraction ledger upgrade cancelled')
+                if index >= MAX_WORK_PLAN_UNITS:
+                    raise ProcessingError('Extraction upgrade exceeds plan budget')
+                if quad.object != ox.Literal(cls.work_plan_revision):
+                    raise ProcessingError('Extraction ledger revision is unsupported')
+                members = list(islice(owner.store.quads_for_pattern(quad.subject,
+                    ox.NamedNode(F+'workUnitMember'), None, graph), MAX_WORK_PLAN_UNITS+1))
+                count = cls._plan_value(owner, quad.subject, 'workUnitCount', graph)
+                if not members or len(members) > MAX_WORK_PLAN_UNITS or count != ox.Literal(len(members)):
+                    raise ProcessingError('Extraction ledger member count differs')
+                units, size = [], 0
+                for member in members:
+                    unit = cls._read_work_unit(owner, member.object, graph)
+                    if unit is None or member.object != cls._unit_node(owner, quad.subject, unit['id']):
+                        raise ProcessingError('Extraction ledger member identity differs')
+                    parent = cls._plan_value(owner, member.object, 'workUnitParent', graph)
+                    expected_parent = cls._unit_node(owner, quad.subject, unit['parentId']) if unit.get('parentId') else None
+                    if parent != expected_parent:
+                        raise ProcessingError('Extraction ledger parent index differs')
+                    size += len(json.dumps(unit).encode())
+                    if size > 32*1024*1024:
+                        raise ProcessingError('Extraction ledger validation exceeds byte budget')
+                    units.append(unit)
+                gaps.extend(dict(plan=quad.subject.value, **gap) for gap in cls._work_topology_gaps(units))
             if execute and gaps:
                 raise ProcessingError('Extraction ledger recovery gap: '+gaps[0]['reason'])
             if execute:
                 # Re-read one bounded source plan at a time; never retain all
                 # project units in memory. The owner lock excludes mutation.
                 for quad, units in legacy_plans():
+                    if cancelled():
+                        raise ProcessingError('Extraction ledger upgrade cancelled')
+                    report = next(r for r in reports if r['plan'] == quad.subject.value)
+                    report['backupPath'] = cls._backup_work_plan(owner, quad.subject, graph, quad.object, dict(report))
+                    if cancelled():
+                        raise ProcessingError('Extraction ledger upgrade cancelled')
                     changes = [(cls._unit_node(owner, quad.subject, u['id']), u) for u in units]
                     cls._write_work_units(owner, quad.subject, graph, changes, unit_count=len(units), remove_old=True)
             return dict(targetRevision=cls.work_plan_revision, plans=len(reports),

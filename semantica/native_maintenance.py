@@ -656,7 +656,7 @@ def remove_filesystem_identity(request, *, execute=False, cancelled=lambda: Fals
         enforce_deadline=False, _execute_cleanup=execute)
 
 
-def upgrade_extraction_ledger(request, *, execute=False):
+def upgrade_extraction_ledger(request, *, execute=False, cancelled=lambda: False):
     """Offline ledger contract operation, isolated from ordinary worker reads."""
     from .triplet_store.oxigraph_store import OxigraphStore
     from .triplet_store.extraction_records import ExtractionRecords, F
@@ -668,19 +668,32 @@ def upgrade_extraction_ledger(request, *, execute=False):
     owner = OxigraphStore(path)
     try:
         ox = owner._oxigraph
-        graphs = [g for g in owner.store.named_graphs()
-            if isinstance(g, ox.NamedNode) and g.value.startswith('urn:semantica:project:')
-            and g.value.endswith(':extraction-index')]
-        if len(graphs) > 128:
-            raise ProcessingError('Extraction ledger maintenance exceeds graph budget')
-        results = [ExtractionRecords.upgrade_work_plans(owner, None, _graph=g) for g in graphs]
+        graphs = []
+        for graph in owner.store.named_graphs():
+            if cancelled():
+                raise ProcessingError('Extraction ledger upgrade cancelled')
+            if isinstance(graph, ox.NamedNode) and graph.value.startswith('urn:semantica:project:') and graph.value.endswith(':extraction-index'):
+                graphs.append(graph)
+                if len(graphs) > 128:
+                    raise ProcessingError('Extraction ledger maintenance exceeds graph budget')
+        results = [ExtractionRecords.upgrade_work_plans(owner, None, _graph=g, cancelled=cancelled) for g in graphs]
         gaps = [gap for r in results for gap in r['gaps']]
         if execute and gaps:
             raise ProcessingError('Extraction ledger recovery gap: '+gaps[0]['reason'])
         if execute:
+            results = [ExtractionRecords.upgrade_work_plans(owner, None, execute=True, _graph=graph,
+                cancelled=cancelled) for graph in graphs]
+            owner.flush()
             for graph in graphs:
-                ExtractionRecords.upgrade_work_plans(owner, None, execute=True, _graph=graph)
+                checked = ExtractionRecords.upgrade_work_plans(owner, None, _graph=graph, cancelled=cancelled)
+                if checked['plans'] or checked['gaps']:
+                    raise ProcessingError('Extraction ledger conversion postconditions failed')
+        manifests = [item for result in results for item in result['manifest']]
+        # Full identity-bound manifests are durable beside the store; keep the
+        # control-plane acknowledgement bounded independently of plan count.
         return dict(targetRevision=1, plans=sum(r['plans'] for r in results), gaps=gaps,
+            backupCount=sum('backupPath' in item for item in manifests),
+            backupDirectory=str(path.parent/'extraction-ledger-backups') if execute and manifests else None,
             executed=execute, storePath=str(path))
     finally:
         owner.close()
