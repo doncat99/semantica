@@ -64,7 +64,6 @@ def test_fixed_window_releases_entities_then_restores_all_semantics_without_gene
         raise AssertionError('restoration called the model')
     monkeypatch.setattr(builder, '_project_model_provider', forbidden)
     monkeypatch.setattr(builder, '_window_grounding_context', forbidden)
-    monkeypatch.setattr(builder, '_extraction_context_batches', forbidden)
     with native_extraction_owner(tmp_path / 'native', text=text) as store:
         result, restored_receipts = builder._assemble_grounded_windows([(0, len(text), text)], [(handoff, [], reused)])
         assert [item['id'] for item in result['entities']] == ['0:mention:0', '0:mention:1']
@@ -155,7 +154,6 @@ def test_completed_fixed_window_skips_input_preparation_after_restart(tmp_path, 
     def forbidden(*args, **kwargs):
         raise AssertionError('completed reuse prepared model input')
     monkeypatch.setattr(builder, '_window_grounding_context', forbidden)
-    monkeypatch.setattr(builder, '_extraction_context_batches', forbidden)
     monkeypatch.setattr(builder, '_project_model_provider', forbidden)
     with native_extraction_owner(tmp_path / 'native', text=text) as store:
         # No body is supplied: completion must be resolved from immutable addresses.

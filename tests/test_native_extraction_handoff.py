@@ -1,6 +1,8 @@
 """Crash acceptance for the production grounded extractor and native owners."""
 from __future__ import annotations
 
+from semantica.triplet_store.extraction_records import ExtractionRecords
+
 import json
 import os
 from pathlib import Path
@@ -80,9 +82,9 @@ def child(root, fault='none', fault_stage='entities', source='source-1', recipe=
         return original_release(namespace, *args, **kwargs)
     cache.release_accepted = release
     entities, relations, provider = extract_grounded_window(TEXT, model='model-1',
-        provider_instance=Provider(), retries=0, native_store=store,
-        accepted_cache=cache, extraction_binding=binding,
-        native_ranges=[dict(nativeRef='#/document/text', start=0, end=len(TEXT), windowStart=0, windowEnd=len(TEXT))])
+        provider_instance=Provider(), retries=0, stage_runner=ExtractionRecords.stage_runner(
+            store, cache, binding, model='model-1', text=TEXT,
+            native_ranges=[dict(nativeRef='#/document/text', start=0, end=len(TEXT), windowStart=0, windowEnd=len(TEXT))]))
     if recipe == 'empty':
         assert entities == relations == []
     else:

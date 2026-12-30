@@ -1,3 +1,4 @@
+from semantica.triplet_store.extraction_records import ExtractionRecords
 """Installed native extraction crash/recovery qualification; no external models."""
 import json
 import os
@@ -115,9 +116,9 @@ def child(root, fault='none', fault_stage='entities', source='source-1', recipe=
         print('fixed windows completed', flush=True)
         return
     entities, relations, provider = extract_grounded_window(TEXT, model='model-1',
-        provider_instance=Provider(), retries=0, native_store=store,
-        accepted_cache=cache, extraction_binding=binding,
-        native_ranges=[dict(nativeRef='#/document/text', start=0, end=len(TEXT), windowStart=0, windowEnd=len(TEXT))])
+        provider_instance=Provider(), retries=0, stage_runner=ExtractionRecords.stage_runner(
+            store, cache, binding, model='model-1', text=TEXT,
+            native_ranges=[dict(nativeRef='#/document/text', start=0, end=len(TEXT), windowStart=0, windowEnd=len(TEXT))]))
     if recipe == 'empty':
         assert entities == relations == []
     else:
@@ -231,7 +232,7 @@ def qualify_budget_readmission(directory):
         ox = owner._oxigraph
         graph = ExtractionRecords._plan_graph(owner, 'project')
         node = ExtractionRecords._work_plan_node(owner, binding, False)
-        original = json.dumps(dict(units=[parent, leaf]))
+        original = json.dumps(dict(units=[parent]))
         owner.store.add(ox.Quad(node, ox.NamedNode(F+'workPlan'), ox.Literal(original), graph))
         paid = ox.Quad(ox.NamedNode('urn:budget:paid'), ox.NamedNode(F+'receipt'), ox.Literal('preserved'), graph)
         owner.store.add(paid)
@@ -261,9 +262,14 @@ def qualify_budget_readmission(directory):
     try:
         assert paid in set(owner.store)
         units = ExtractionRecords.work_plan(owner, binding, False)['units']
-        assert all(u.get('contextBudget') and u.get('requestBudget') for u in units)
+        assert all(u.get('requestBudget') for u in units)
+        # Historical dynamic scheduling is handled only by explicit fixed-plan
+        # reconciliation; budget readmission must not replay the old algorithm.
+        ExtractionRecords.work_plan(owner, binding, False, dict(units=[*units, leaf]),
+            expected=dict(units=units))
     finally:
         owner.close()
+    assert any(g['reason'] == 'NON_FIXED_WORK_PLAN_REQUIRES_RECONCILIATION' for g in run()['gaps'])
     fixed = '--reconcile-extraction-windows'
     assert run(operation=fixed)['plans'] == 1
     reconciled = run(True, operation=fixed)

@@ -13,6 +13,7 @@ from time import monotonic
 from .parse.document_reader import (SCALAR_SEGMENT, project_document_reader,
     native_text_projection, source_text_windows, _docling_locations)
 from .semantic_worker_context import check_query_cancellation
+from .semantic_artifact_errors import SemanticArtifactError
 
 INDEX_FORMAT = 'semantica.document-reader-index.v3'
 PHYSICAL_READ_LIMIT = 256 * 1024
@@ -21,8 +22,12 @@ SAFE_QUALITY_CODES = frozenset((
     'formula_transcription_missing', 'fragmented_cjk_encoding', 'unmapped_characters'))
 
 
-class DocumentReaderBudgetError(ValueError):
+class DocumentReaderBudgetError(SemanticArtifactError, ValueError):
     """A requested native range cannot fit its physical/transport budget."""
+
+    def __init__(self, message):
+        super().__init__(message, code='DOCUMENT_READER_BUDGET_EXCEEDED',
+            retryable=False, diagnostic={'origin': 'document_reader'})
 
 
 class DocumentReaderIndexError(ValueError):
@@ -663,6 +668,39 @@ def _read_source_native_ranges(db, selection, after, limit, start, end, check):
     return dict(items=items, nextCursor=last if more else None, readBytes=0)
 
 
+def _location_context_cte():
+    return '''WITH RECURSIVE overlap AS MATERIALIZED (
+            SELECT l.* FROM source_location_bounds b CROSS JOIN source_locations l ON l.ordinal=b.ordinal
+                WHERE b.start_min<? AND b.start_max>?
+                AND NOT (l.table_id IS NOT NULL AND json_extract(l.descriptor,'$.cell') IS NULL)),
+            initial(ref) AS (SELECT ref FROM overlap UNION
+                SELECT h.ref FROM overlap o
+                CROSS JOIN source_locations h INDEXED BY source_locations_table ON h.table_id=o.table_id
+                WHERE o.table_id IS NOT NULL AND json_extract(h.descriptor,'$.cell') IS NOT NULL AND (
+                    (json_extract(h.descriptor,'$.structure.column_header')=1
+                        AND json_extract(h.descriptor,'$.structure.start_col_offset_idx') <
+                            json_extract(o.descriptor,'$.structure.end_col_offset_idx')
+                        AND json_extract(h.descriptor,'$.structure.end_col_offset_idx') >
+                            json_extract(o.descriptor,'$.structure.start_col_offset_idx'))
+                    OR (json_extract(h.descriptor,'$.structure.row_header')=1
+                        AND json_extract(h.descriptor,'$.structure.start_row_offset_idx') <
+                            json_extract(o.descriptor,'$.structure.end_row_offset_idx')
+                        AND json_extract(h.descriptor,'$.structure.end_row_offset_idx') >
+                            json_extract(o.descriptor,'$.structure.start_row_offset_idx'))
+                    OR (json_extract(h.descriptor,'$.structure.row_section')=1
+                        AND json_extract(h.descriptor,'$.structure.start_row_offset_idx')=(
+                            SELECT MAX(json_extract(s.descriptor,'$.structure.start_row_offset_idx'))
+                            FROM source_locations s WHERE s.table_id=o.table_id
+                            AND json_extract(s.descriptor,'$.structure.row_section')=1
+                            AND json_extract(s.descriptor,'$.structure.start_row_offset_idx') <=
+                                json_extract(o.descriptor,'$.structure.start_row_offset_idx'))))),
+            selected(ref) AS (SELECT ref FROM initial
+                UNION SELECT d.ref FROM selected s JOIN source_locations x ON x.ordinal=
+                    (SELECT MAX(ordinal) FROM source_locations WHERE ref=s.ref)
+                    JOIN source_location_dependencies d ON d.ordinal=x.ordinal)
+            '''
+
+
 def _read_source_locations(db, stream, selection, query, check):
     from types import SimpleNamespace
     steps = 0
@@ -677,7 +715,6 @@ def _read_source_locations(db, stream, selection, query, check):
     prefix, where, params = '', 'l.ordinal>?', [query['after']]
     order = 'l.ordinal'
     if query['context']:
-        from .semantic_document_context import _location_context_cte
         prefix = _location_context_cte()
         params = [query['end'], query['start'], *params]
         where += " AND l.ref IN (SELECT ref FROM selected) AND NOT (l.table_id IS NOT NULL AND json_extract(l.descriptor,'$.cell') IS NULL)"

@@ -142,7 +142,6 @@ def test_paid_recipe_ignores_response_validator_implementation(monkeypatch, reci
 
 
 @pytest.mark.parametrize('recipe,symbol', [
-    ('extraction', '_extraction_context_batches'),
     ('extraction', '_context_size'),
     ('extraction', '_request_size'),
     ('extraction', '_input_token_budget'),

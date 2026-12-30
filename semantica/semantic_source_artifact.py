@@ -413,7 +413,27 @@ class _NativeSourceLocations:
         return self.pages(start=start, end=end, context=True)
 
     def context_addresses(self, start, end):
-        return self.pages(start=start, end=end, context=True, hydrate=False)
+        # Ordinary text requires only the indexed window intersection. Resolve
+        # structure only when the selected records name actual dependencies.
+        from .semantic_document_reader import DocumentReaderBudgetError
+        local, size = [], 0
+        for item in self.pages(start=start, end=end, hydrate=False):
+            size += len(json.dumps(item, ensure_ascii=False).encode())
+            if len(local) >= 4096 or size > self.reader.selection.max_bytes:
+                raise DocumentReaderBudgetError('native window location addresses exceed budget')
+            local.append(item)
+        structural = any(item.get('table_id') or any(item.get('structure', {}).get(key)
+            for key in ('captions', 'footnotes', 'references')) for item in local)
+        if not structural:
+            yield from local
+            return
+        size, count = 0, 0
+        for item in self.pages(start=start, end=end, context=True, hydrate=False):
+            count += 1
+            size += len(json.dumps(item, ensure_ascii=False).encode())
+            if count > 4096 or size > self.reader.selection.max_bytes:
+                raise DocumentReaderBudgetError('native structural location addresses exceed budget')
+            yield item
 
     def hydrate(self, address, *, window=None):
         from .semantic_document_reader import read_source_locations

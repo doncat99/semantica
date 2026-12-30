@@ -295,12 +295,12 @@ def add_cache_key(plan, accepted, namespace, key, digest):
 
 def pending_candidates(request, scope):
     """Reconstruct keys from the producer's canonical windows, not cache contents."""
-    from semantica.semantic_publication_builder import (_source_windows, _window_grounding_context,
-        _extraction_context_batches, _input_token_budget, stable_digest)
-    from semantica.semantic_source_artifact import _load_parsed_source, _window_native_ranges
-    from semantica.triplet_store.extraction_records import operation_identity
+    from semantica.semantic_publication_builder import (_source_windows, stable_digest)
+    from semantica.semantic_source_artifact import _load_parsed_source
     from semantica.vector_store.sqlite_vec_store import SQLiteVecStore
     from semantica.semantic_extract.cache import ExtractionCache
+    if scope['namespace'] != 'embedding':
+        raise ValueError('Unadopted extraction cleanup requires exact persisted keys; historical batches cannot be reconstructed')
     source = next(source for source in request.sources if source.source_id == scope['source'])
     ref = next(ref for ref in request.parsed_sources if ref.source_id == scope['source'])
     force = source.source_id in request.recipe.force_ocr_source_ids
@@ -317,17 +317,6 @@ def pending_candidates(request, scope):
                 binding=relay.binding_id, model=relay.model_id, recipe=scope['recipe'])),
                 ranges=[[start, end]], input_digest=stable_digest([text]))
             yield keys._generate_key(SQLiteVecStore.embedding_operation_id(binding)), binding, stable_digest(text)
-        else:
-            relay = request.relays['model']
-            context = _window_grounding_context(parsed.locations, start, end)
-            for batch in _extraction_context_batches(text, context, _input_token_budget(relay)):
-                binding = dict(base, model=relay.model_id,
-                    specification=request.recipe.extraction_spec.digest if request.recipe.extraction_spec else 'none',
-                    window_start=start, window_end=end, grounding=stable_digest(dict(context=batch,
-                        formula=source.source_id in getattr(request.recipe, 'formula_semantics_source_ids', ()),
-                        nativeScalarRecipe='reader-scalar-structural-proof',
-                        ranges=_window_native_ranges(parsed.native_ranges, start, end))))
-                yield keys._generate_key(text, native_operation=operation_identity(binding, 'entities')), binding, stable_digest(text)
 
 
 def plan_pending(plan, accepted, scopes, recipes, current_recipe, candidates):

@@ -516,115 +516,6 @@ def _native_parallel_map(items: list[Any], handler: Any, parallelism: int, on_co
     return ordered
 
 
-def _extraction_context_batches(window, context, max_bytes):
-    """Yield complete evidence batches; retain bodies only for the active request."""
-    fixed_size = _context_size({"text": window, "structure": []})
-    def size(records):
-        # JSON's list separator is exactly two bytes; preserve existing batch identities.
-        return fixed_size + sum(value[1] for value in records) + max(0, len(records)-1)*2
-
-    def failure(value):
-        return SemanticArtifactError(
-            "an indivisible evidence group exceeds the extraction context budget",
-            code="EXTRACTION_CONTEXT_BUDGET_EXCEEDED", retryable=False,
-            diagnostic={"contextBytes": value, "limitBytes": max_bytes,
-                        "upstreamRequestSent": False})
-
-    def unit_fragments(unit):
-        """Stream a structural unit, splitting only between complete records.
-
-        Most units (including ordinary table rows) stay intact. Once a unit
-        crosses the budget, the admitted prefix is emitted and the remaining
-        cells/records are packed greedily one at a time. This keeps memory
-        bounded and avoids hydrating an oversized unit's complete tail.
-        """
-        current, current_size = [], fixed_size
-        splitting = False
-        seen = set()
-        for value in unit:
-            key, address = (value['sourceLocationOrdinal'], value) if native else value
-            if key in seen:
-                continue
-            seen.add(key)
-            record = hydrate(address)
-            record_size = _context_size(record)
-            candidate_size = current_size + record_size + (2 if current else 0)
-            if not splitting and candidate_size <= max_bytes:
-                current.append((key, record, record_size))
-                current_size = candidate_size
-                continue
-            if not splitting:
-                if not current and candidate_size > max_bytes:
-                    raise failure(candidate_size)
-                if current:
-                    yield current
-                current, current_size = [], fixed_size
-                splitting = True
-            candidate_size = current_size + record_size + (2 if current else 0)
-            if candidate_size > max_bytes:
-                if not current:
-                    raise failure(candidate_size)
-                yield current
-                current, current_size = [(key, record, record_size)], fixed_size + record_size
-            else:
-                current.append((key, record, record_size))
-                current_size = candidate_size
-        if current:
-            yield current
-
-    native = isinstance(context, _GroundingContext)
-    hydrate = context.locations.hydrate if native else lambda record: record
-    if fixed_size > max_bytes:
-        raise failure(fixed_size)
-
-    def units():
-        if native:
-            from .semantic_document_context import iter_source_context_units
-            yield from iter_source_context_units(context.locations.reader, start=context.start, end=context.end)
-            return
-        # Refined contexts already fit an admitted request and have no native
-        # owner. Apply the identical unit contract to that bounded value.
-        tables, by_ref = {}, {record['ref']: record for record in context}
-        for index, record in enumerate(context):
-            if record.get('cell') and record.get('table_id'):
-                tables.setdefault(record['table_id'], []).append(record)
-            else:
-                yield ((index, item) for index, item in enumerate(context) if item['ref'] == record['ref'])
-        for cells in tables.values():
-            shared = [cell for cell in cells if cell.get('structure', {}).get('column_header')
-                      or cell.get('structure', {}).get('row_section')]
-            note_refs = {note.get('$ref') for cell in cells for key in ('captions', 'footnotes')
-                         for note in cell.get('structure', {}).get(key, []) if isinstance(note, dict)}
-            shared += [by_ref[ref] for ref in sorted(note_refs - {None}) if ref in by_ref]
-            data = [cell for cell in cells if cell not in shared]
-            rows = sorted({cell['structure']['start_row_offset_idx'] for cell in data})
-            for row in rows or [None]:
-                refs = {cell['ref'] for cell in shared}
-                refs.update(cell['ref'] for cell in data if row is not None
-                    and cell['structure']['start_row_offset_idx'] <= row < max(
-                        cell['structure']['start_row_offset_idx'] + 1,
-                        cell['structure'].get('end_row_offset_idx', row + 1)))
-                yield ((index, item) for index, item in enumerate(context) if item['ref'] in refs)
-
-    current = {}
-    saw_unit = False
-    for unit in units():
-        saw_unit = True
-        for fragment in unit_fragments(unit):
-            group = {key: (record, record_size) for key, record, record_size in fragment}
-            candidate = current | group
-            if size(candidate.values()) > max_bytes:
-                if current:
-                    yield [current[key][0] for key in sorted(current)]
-                current = group
-            else:
-                current = candidate
-    if current:
-        yield [current[key][0] for key in sorted(current)]
-    elif not saw_unit:
-        yield []
-
-
 @dataclass(frozen=True)
 class _AcceptedExtractionWindow:
     """Accepted native input addresses; contains no extracted business values."""
@@ -651,12 +542,6 @@ def _extraction_work_unit_id(binding, start, end, context_digest):
         "end": end,
         "contextDigest": context_digest,
     })
-
-
-def _replay_extraction_batches(item, context, budget):
-    """Replay saved evidence; current wire admission must not repartition it."""
-    return [(item, batch, budget) for batch in
-        _extraction_context_batches(item[2], context, budget)]
 
 
 def _extract_window(text, model_relay, extraction_spec, locations, item, formula_semantics=False):
@@ -784,8 +669,9 @@ def _extract_window_context(text, model_relay, extraction_spec, item, context, f
             or native[1].extraction_receipt(binding, "relations") is not None)
         if restored and references_only:
             return {"native_binding": binding, "native_ranges": ranges}, [], True
-        durable = {"native_store": native[1], "accepted_cache": native[2], "extraction_binding": binding,
-                   "native_ranges": ranges}
+        durable = {"stage_runner": ExtractionRecords.stage_runner(
+            native[1], native[2], binding, model=model_relay.model_id, text=window, native_ranges=ranges,
+            extraction_spec=extraction_spec)}
     provider = _project_model_provider(model_relay)
     entities, relations, provider = extract_grounded_window(
         window, model=model_relay.model_id,
@@ -2108,12 +1994,19 @@ class _GroundingContext:
         return self.locations.context_addresses(self.start, self.end)
 
     def __iter__(self):
-        return (self.locations.hydrate(address, window=(self.start, self.end)) for address in
-                self.locations.context_addresses(self.start, self.end))
+        from .semantic_document_reader import DocumentReaderBudgetError, PHYSICAL_READ_LIMIT
+        size, count = 0, 0
+        for address in self.locations.context_addresses(self.start, self.end):
+            record = self.locations.hydrate(address, window=(self.start, self.end))
+            size += _context_size(record)
+            count += 1
+            if count > 4096 or size > PHYSICAL_READ_LIMIT:
+                raise DocumentReaderBudgetError('native window grounding exceeds record/byte budget')
+            yield record
 
 
 def _window_grounding_context(locations, start, end):
-    """Use native closure addresses and hydrate only the current evidence batch."""
+    """Read this fixed window and its explicit structural dependencies."""
     return _GroundingContext(locations, start, end)
 
 

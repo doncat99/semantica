@@ -7,6 +7,20 @@ from semantica.semantic_artifact_schema import SemanticArtifactBuildRequest
 from semantica.semantic_worker import _response
 
 
+def test_reader_budget_failure_keeps_typed_error_and_window_identity():
+    from semantica.semantic_document_reader import DocumentReaderBudgetError
+    from semantica.semantic_publication_builder import _typed_extraction_error
+    from semantica.utils.exceptions import ProcessingError
+    cause = DocumentReaderBudgetError('native location query work budget exceeded')
+    error = ProcessingError('parallel extraction failed')
+    error.__cause__ = cause
+    error.parallel_context = dict(windowStart=178, windowEnd=1423, attempts=1)
+    response = _response('reader-failure', False, error=_typed_extraction_error(error))
+    assert response['error']['code'] == 'DOCUMENT_READER_BUDGET_EXCEEDED'
+    assert response['error']['diagnostic']['parallelTask'] == error.parallel_context
+    assert not response['error'].get('retryable')
+
+
 def test_validation_diagnostic_keeps_schema_path_without_input_values():
     with pytest.raises(ValidationError) as error:
         SemanticArtifactBuildRequest.model_validate({"privateDocumentText": "confidential"})

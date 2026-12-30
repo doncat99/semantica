@@ -267,6 +267,25 @@ def test_address_pages_and_selected_hydration_do_not_read_unselected_body(tmp_pa
         query_cancellation.reset(token)
 
 
+def test_context_window_stays_bounded_in_large_text_document(tmp_path):
+
+    native = DoclingDocument(name='large-context')
+    for index in range(12_000):
+        native.add_text(label='text', text=f'Passage {index}.')
+    document = {'format': 'docling', 'document': native.export_to_dict(), 'pages': []}
+    path = tmp_path / 'large-context.json'
+    digests = write_reader_artifact(path, payload(document))
+    selected = request(path, digests, 'source_windows')
+    end = len('\n\n'.join(f'Passage {index}.' for index in range(9)))
+    result = read_source_locations(selected, start=0, end=end, context=True, hydrate=False)
+    assert [item['ref'] for item in result['items']] == [f'#/texts/{i}' for i in range(9)]
+    assert result['nextCursor'] is None
+    assert result['readBytes'] == 0
+    from semantica.semantic_source_artifact import _NativeSourceLocations
+    addresses = list(_NativeSourceLocations(selected).context_addresses(0, end))
+    assert [item['ref'] for item in addresses] == [item['ref'] for item in result['items']]
+
+
 def test_indivisible_oversized_location_rejected_without_truncation(tmp_path):
     native = DoclingDocument(name='large-location')
     native.add_text(label='code', text='oversized '*2000)
@@ -318,45 +337,6 @@ def test_large_native_table_context_reads_only_selected_cell_and_dependencies(tm
     assert {item['quote'] for item in context} == {
         'value 90 1', 'value 0 1', 'USD millions', 'Restated figures'}
     assert sum(len(json.dumps(item, ensure_ascii=False).encode()) for item in context) < 6000
-    from semantica.semantic_document_context import iter_source_context_units
-    audit = {}
-    units = [list(unit) for unit in iter_source_context_units(locations.reader, start=start, end=end, audit=audit)]
-    assert len(units) == 3
-    assert audit['closureExecutions'] == 1
-    print(json.dumps(dict(tableRows=table_rows, **audit)))
-    assert audit['vmSteps'] < table_rows*1600
-    plan = str(audit['rowQueryPlan'])
-    assert 'context_table_shared (table_id=? AND shared=?)' in plan
-    assert 'VIRTUAL TABLE INDEX' in plan
-    assert 'SEARCH l USING INTEGER PRIMARY KEY' in plan
-    assert audit['temporaryPages'] * audit['pageBytes'] < 1024*1024
-
-
-
-def test_context_session_excludes_consumer_waits_and_closes_on_cancel(tmp_path, monkeypatch):
-    from semantica import semantic_document_context as query
-    path, digests, _, expected = fixture(tmp_path)
-    cell = next(item for item in expected if item.get('cell') and item['start'] is not None)
-    start, end = cell['start'], cell['end']
-    selected = request(path, digests, 'source_windows')
-    clock = [100.0]
-    monkeypatch.setattr(query, 'monotonic', lambda: clock[0])
-    audit = {}
-    session = query.iter_source_context_units(selected, start=start, end=end, audit=audit)
-    first = next(session)
-    assert list(first)
-    # A model call can take minutes while the native cursor is suspended.
-    clock[0] += 3600
-    assert [list(unit) for unit in session]
-    assert audit['closureExecutions'] == 1
-    assert audit['temporaryPages'] * audit['pageBytes'] <= 32*1024*1024
-    session = query.iter_source_context_units(selected, start=start, end=end)
-    assert list(next(session))
-    event = Event(); event.set()
-    token = query_cancellation.set(event)
-    try:
-        with pytest.raises(ProcessingError, match='canceled'):
-            list(session)
-    finally:
-        query_cancellation.reset(token)
-        session.close()
+    addresses = list(locations.context_addresses(start, end))
+    assert {item['ref'] for item in addresses} == {item['ref'] for item in context}
+    assert all('quote' not in item for item in addresses)

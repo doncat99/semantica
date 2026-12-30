@@ -13,6 +13,11 @@ retirement = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(retirement)
 
 
+def test_unadopted_extraction_cleanup_does_not_guess_historical_batch_keys():
+    with pytest.raises(ValueError, match='exact persisted keys'):
+        list(retirement.pending_candidates(None, {'namespace': 'entities'}))
+
+
 def test_operation_pages_group_sources_without_loss_or_repeated_native_sort(tmp_path):
     import pyoxigraph as ox
     from types import SimpleNamespace

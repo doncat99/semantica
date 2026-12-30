@@ -38,27 +38,11 @@ def fixture(monkeypatch):
     return text, binding, [root, parent, wrong, actual, paid]
 
 
-def test_readmission_replays_wrong_record_registration_preserving_actual_paid_work(tmp_path, monkeypatch):
-    text, binding, units = fixture(monkeypatch)
-    budget = pipeline._model_request_budget(SimpleNamespace(context_window_tokens=10000, max_output_tokens=1000))
-    before = deepcopy(units)
-    recovered, repairs, gaps = ExtractionRecords._readmit_work_units(units, binding, text, [], budget)
-    assert gaps == [] and repairs
-    assert units == before
-    assert len(recovered) == len(units)-1
-    assert len({u['id'] for u in recovered}) == len(recovered)
-    actual = next(u for u in recovered if u['id'] == units[3]['id'])
-    assert actual['attempts'] == 1 and actual['parentId'] == units[1]['id']
-    paid = next(u for u in recovered if u['id'] == units[-1]['id'])
-    assert paid == units[-1]
-    again, repairs, gaps = ExtractionRecords._readmit_work_units(recovered, binding, text, [], budget)
-    assert again == recovered and not repairs and not gaps
 
 
 def test_readmission_backup_failure_and_reentry_do_not_touch_receipts(tmp_path, monkeypatch):
     text, binding, units = fixture(monkeypatch)
-    # Historical append order differs from the indexed reader's canonical order.
-    units.reverse()
+    units = [units[0]]
     budget = pipeline._model_request_budget(SimpleNamespace(context_window_tokens=10000, max_output_tokens=1000))
     with closing(OxigraphStore(tmp_path/'store')) as owner:
         ox = owner._oxigraph
@@ -86,45 +70,8 @@ def test_readmission_backup_failure_and_reentry_do_not_touch_receipts(tmp_path, 
         assert ExtractionRecords.readmit_work_plan(owner, binding, False, text, [], budget, execute=True)['plans'] == 0
 
 
-def test_readmission_unknown_digest_keeps_original_ledger(tmp_path, monkeypatch):
-    text, binding, units = fixture(monkeypatch)
-    units[2]['contextDigest'] = 'sha256:'+'a'*64
-    budget = pipeline._model_request_budget(SimpleNamespace(context_window_tokens=10000, max_output_tokens=1000))
-    original = deepcopy(units)
-    _, _, gaps = ExtractionRecords._readmit_work_units(units, binding, text, [], budget)
-    assert gaps and units == original
 
 
-def test_readmitted_split_plan_requires_explicit_reconciliation_without_calls(tmp_path, monkeypatch):
-    from tests.artifact_helpers import native_extraction_owner
-    text, binding, units = fixture(monkeypatch)
-    relay = SimpleNamespace(model_id='model', context_window_tokens=10000, max_output_tokens=1000)
-    budget = pipeline._model_request_budget(relay)
-    recovered, _, gaps = ExtractionRecords._readmit_work_units(units, binding, text, [], budget)
-    assert not gaps
-    calls = []
-    def extract(_text, _relay, _spec, item, context, _formula, **kwargs):
-        calls.append(pipeline.stable_digest(context))
-        return dict(native_binding={**binding, 'window_start':item[0], 'window_end':item[1],
-            'grounding':pipeline.stable_digest(context)}, native_ranges=[]), [], False
-    def completion(_owner, selected, _formula, groundings=None):
-        return None if groundings is None else [{**selected, 'grounding':g} for g in groundings]
-    monkeypatch.setattr(pipeline, '_extract_window_context', extract)
-    monkeypatch.setattr(ExtractionRecords, 'window_completion', staticmethod(completion))
-    with native_extraction_owner(tmp_path/'execution', text=text) as owner:
-        token = pipeline._native_source_binding.set({k:v for k,v in binding.items() if k != 'model'})
-        try:
-            ExtractionRecords.work_plan(owner, binding, False, dict(units=recovered))
-            with pytest.raises(pipeline.SemanticArtifactError) as failure:
-                pipeline._extract_window(text, relay, None, [], (0, len(text), text))
-            assert failure.value.code == 'EXTRACTION_WORK_PLAN_UNRESOLVABLE'
-            assert failure.value.diagnostic['reason'] == 'NON_FIXED_WORK_PLAN'
-            assert calls == []
-            after = ExtractionRecords.work_plan(owner, binding, False)['units']
-            assert after == recovered
-            assert next(u for u in after if u['id'] == units[-1]['id']) == next(u for u in recovered if u['id'] == units[-1]['id'])
-        finally:
-            pipeline._native_source_binding.reset(token)
 
 
 def test_fixed_reconciliation_is_offline_atomic_and_retains_completed_windows(tmp_path, monkeypatch):
@@ -186,4 +133,35 @@ def test_fixed_reconciliation_refuses_to_repeat_partial_paid_batches(tmp_path, m
         assert result['gaps'][0]['reason'] == 'PARTIAL_ACCEPTED_WINDOW'
         with pytest.raises(ProcessingError, match='PARTIAL_ACCEPTED_WINDOW'):
             ExtractionRecords.reconcile_fixed_work_plan(owner, binding, False, windows, budget, execute=True)
+        assert set(owner.store) == before
+
+
+def test_fixed_readmission_is_explicit_idempotent_and_preserves_paid_work(monkeypatch):
+    text, binding, units = fixture(monkeypatch)
+    selected = [units[0], units[-1]]
+    before = deepcopy(selected)
+    budget = pipeline._model_request_budget(SimpleNamespace(context_window_tokens=10000, max_output_tokens=1000))
+    recovered, repairs, gaps = ExtractionRecords._readmit_work_units(selected, binding, text, [], budget)
+    assert repairs and not gaps and selected == before
+    assert recovered[-1] == before[-1]
+    assert recovered[0]['id'] == before[0]['id']
+    assert recovered[0]['requestBudget'] == budget
+    assert ExtractionRecords._readmit_work_units(recovered, binding, text, [], budget) == (recovered, [], [])
+    changed = dict(budget, inputTokenBudget=budget['inputTokenBudget']-1)
+    after, repairs, gaps = ExtractionRecords._readmit_work_units(recovered, binding, text, [], changed)
+    assert after == recovered and not repairs
+    assert gaps == [dict(workUnitId=recovered[0]['id'], reason='INCONSISTENT_REQUEST_BUDGET')]
+
+
+def test_dynamic_readmission_requires_reconciliation_without_reading_evidence(tmp_path, monkeypatch):
+    text, binding, units = fixture(monkeypatch)
+    monkeypatch.setattr(pipeline, '_window_grounding_context', lambda *_: pytest.fail('no historical execution replay'))
+    budget = pipeline._model_request_budget(SimpleNamespace(context_window_tokens=10000, max_output_tokens=1000))
+    with closing(OxigraphStore(tmp_path/'store')) as owner:
+        ExtractionRecords.work_plan(owner, binding, False, dict(units=units))
+        before = set(owner.store)
+        dry = ExtractionRecords.readmit_work_plan(owner, binding, False, text, [], budget)
+        assert any(g['reason'] == 'NON_FIXED_WORK_PLAN_REQUIRES_RECONCILIATION' for g in dry['gaps'])
+        with pytest.raises(ProcessingError, match='NON_FIXED_WORK_PLAN_REQUIRES_RECONCILIATION'):
+            ExtractionRecords.readmit_work_plan(owner, binding, False, text, [], budget, execute=True)
         assert set(owner.store) == before

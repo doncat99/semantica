@@ -67,6 +67,70 @@ def _range(text, start, end):
 class ExtractionRecords:
     binding_fields = BINDING
 
+    @classmethod
+    def stage_runner(cls, owner, accepted_cache, extraction_binding, *, model, text,
+                     native_ranges, extraction_spec=None):
+        """Own durable paid handoff; extractors receive no store or cache.
+
+        Persist facts and completion receipts atomically. Retain an accepted
+        response across a crash before adoption; release it after persistence.
+        """
+        owner.extraction_operation_id(extraction_binding, "entities")
+        if extraction_binding["model"] != model:
+            raise ProcessingError("Native extraction model binding mismatch")
+        def restore_receipts(current_provider, receipts):
+            if not hasattr(current_provider, "receipts"):
+                return
+            for receipt in receipts:
+                identity = receipt.get("id") if isinstance(receipt, dict) else receipt.id
+                existing = [item for item in current_provider.receipts
+                            if (item.get("id") if isinstance(item, dict) else item.id) == identity]
+                if existing:
+                    value = existing[0].model_dump(mode="json") if hasattr(existing[0], "model_dump") else existing[0]
+                    if value != receipt:
+                        raise ProcessingError("Restored native model receipt conflicts with current receipt")
+                else:
+                    current_provider.receipts.append(receipt)
+
+        def run_stage(stage, operation, current_provider, entities=None):
+            # The persistent cache owns only a short-lived accepted handoff. Ordinary
+            # LLM caching would retain a second durable copy after native adoption.
+            current_provider.extraction_cache = None
+            cache_params = {"native_operation": owner.extraction_operation_id(extraction_binding, stage)}
+            digest = accepted_cache.accepted_digest(stage, text, **cache_params)
+            receipt = owner.extraction_receipt(extraction_binding, stage)
+            if receipt is not None:
+                if digest != receipt["accepted_digest"]:
+                    raise ProcessingError("Native receipt and paid acceptance identity differ")
+                values = owner.read_extraction(extraction_binding, stage, text=text, native_ranges=native_ranges, entities=entities, extraction_spec=extraction_spec)
+                # A released body is absent by design. Its durable acceptance digest
+                # remains; only a verified native receipt makes that absence safe.
+                if accepted_cache.has_accepted_body(stage, text, digest, **cache_params):
+                    owner.flush()
+                    accepted_cache.release_accepted(stage, text, digest, **cache_params)
+                recovered = owner.read_extraction_receipts(extraction_binding, stage)
+                restore_receipts(current_provider, recovered)
+                return values
+            if digest is None:
+                before = len(getattr(current_provider, "receipts", []))
+                values = operation()
+                receipts = getattr(current_provider, "receipts", [])[before:]
+                envelope = {"values": values, "receipts": [item.model_dump(mode="json") if hasattr(item, "model_dump") else item for item in receipts]}
+                digest = accepted_cache.accept(stage, text, envelope, **cache_params)
+            else:
+                envelope = accepted_cache.get_accepted(stage, text, **cache_params)
+                if not isinstance(envelope, dict) or set(envelope) != {"values", "receipts"}:
+                    raise ProcessingError("Accepted native extraction envelope is invalid")
+                values, receipts = envelope["values"], envelope["receipts"]
+                restore_receipts(current_provider, receipts)
+            owner.adopt_extraction(extraction_binding, stage, values, text=text,
+                                         native_ranges=native_ranges,
+                                         accepted_digest=digest, receipts=receipts,
+                                         extraction_spec=extraction_spec)
+            accepted_cache.release_accepted(stage, text, digest, **cache_params)
+            return values
+        return run_stage
+
     @staticmethod
     def _work_plan_node(owner, binding, formula):
         required = BINDING - {'grounding', 'window_start', 'window_end'}
@@ -493,153 +557,30 @@ class ExtractionRecords:
 
     @classmethod
     def _readmit_work_units(cls, units, binding, text, locations, request_budget, *, cancelled=lambda: False):
-        """Offline replay proof, never an estimate of an unrecorded historical budget.
+        """Admit explicit budgets for fixed tasks without replaying old execution.
 
-        Newly admitted capacity applies to future requests. Exact evidence replay
-        is required before any incomplete unit can be made executable.
+        Completed paid units remain unchanged. Unfinished dynamic plans require
+        the separate explicit fixed-plan reconciliation operation.
         """
         from copy import deepcopy
         from ..semantic_artifact_schema import stable_digest
-        from ..semantic_artifact_errors import SemanticArtifactError
-        from ..semantic_publication_builder import (_extraction_context_batches,
-            _window_grounding_context, _context_size, _GroundingContext)
-        result = deepcopy(units)
-        by_id = {u['id']: u for u in result}
-        cache, repairs, gaps = {}, [], []
-        default = request_budget['inputTokenBudget']
-        steps = 0
-
-        def check():
+        result, repairs, gaps = deepcopy(units), [], []
+        for unit in result:
             if cancelled():
                 raise ProcessingError('Extraction budget readmission cancelled')
-
-        def resolve(unit):
-            nonlocal steps
-            check()
-            if unit['id'] in cache:
-                return cache[unit['id']]
-            start, end = unit['start'], unit['end']
-            parent = by_id.get(unit.get('parentId'))
-            ranged = unit['contextDigest'] == stable_digest(dict(start=start, end=end))
-            if ranged:
-                if unit.get('baseContextDigest'):
-                    context = resolve(parent)
-                    unit['baseContextDigest'] = parent['contextDigest']
-                else:
-                    context = _window_grounding_context(locations, start, end)
-                unit.setdefault('contextBudget', default)
-                cache[unit['id']] = context
-                return context
-            context = resolve(parent) if parent is not None else _window_grounding_context(locations, start, end)
-            if isinstance(context, _GroundingContext):
-                start, end = context.start, context.end
-            window = text[start:end]
-            records, size = [], 0
-            for record in context:
-                size += _context_size(record)
-                if len(records) >= 4096 or size > 2*1024*1024:
-                    raise ProcessingError('Evidence replay exceeds bounded record/byte budget')
-                records.append(record)
-            # Complete JSON sizes are replay boundaries, not model estimates.
-            budgets = [unit.get('contextBudget'), default,
-                request_budget['contextWindowTokens']-request_budget['reservedOutputTokens'],
-                *sorted({u['contextBudget'] for u in units if u.get('contextBudget')})]
-            fixed = _context_size(dict(text=window, structure=[]))
-            for lo in range(len(records) if len(records) <= 128 else 0):
-                total = fixed
-                for hi in range(lo, len(records)):
-                    total += _context_size(records[hi]) + (2 if hi > lo else 0)
-                    budgets.append(total)
-            tried = set()
-            for budget in budgets:
-                if budget is None or budget in tried:
-                    continue
-                tried.add(budget)
-                steps += 1
-                if steps > 100000:
-                    raise ProcessingError('Evidence replay exceeds operation work budget')
-                check()
-                try:
-                    candidates = list(_extraction_context_batches(window, context if isinstance(
-                        context, _GroundingContext) else records, budget))
-                except SemanticArtifactError as error:
-                    if error.code == 'EXTRACTION_CONTEXT_BUDGET_EXCEEDED':
-                        continue
-                    raise
-                matches = [batch for batch in candidates if stable_digest(batch) == unit['contextDigest']]
-                if not matches and len(candidates) > 1 and budget == unit.get('contextBudget') and unit.get('sequence') in (0, 1):
-                    sequence = unit['sequence']
-                    if sequence < len(candidates):
-                        batch = candidates[sequence]
-                        if len(batch) > 1 and stable_digest(batch[1]) == unit['contextDigest']:
-                            matches = [batch]
-                if len(matches) == 1:
-                    batch = matches[0]
-                    changes = {}
-                    if unit['contextDigest'] != stable_digest(batch):
-                        if unit['status'] == 'succeeded' or unit.get('grounding'):
-                            raise ProcessingError('Completed batch identity cannot be rewritten')
-                        changes['contextDigest'] = stable_digest(batch)
-                    if unit.get('contextBudget') != budget:
-                        changes['contextBudget'] = budget
-                    if changes:
-                        repairs.append(dict(workUnitId=unit['id'], before={k:unit.get(k) for k in changes}, after=changes))
-                        unit.update(changes)
-                    cache[unit['id']] = batch
-                    return batch
-            raise ProcessingError('Saved evidence digest cannot be replayed: '+unit['id'])
-
-        for unit in result:
             if unit['status'] == 'succeeded':
                 continue
-            unit.setdefault('requestBudget', dict(request_budget))
-            if unit['requestBudget'] != request_budget:
+            start, end = unit['start'], unit['end']
+            if (end-start > 4096 or unit.get('parentId') or unit.get('children')
+                    or unit.get('depth', 0) != 0 or unit.get('baseContextDigest')
+                    or unit['contextDigest'] != stable_digest(dict(start=start, end=end))):
+                gaps.append(dict(workUnitId=unit['id'], reason='NON_FIXED_WORK_PLAN_REQUIRES_RECONCILIATION'))
+                continue
+            if 'requestBudget' not in unit:
+                unit['requestBudget'] = dict(request_budget)
+                repairs.append(dict(workUnitId=unit['id'], before={}, after=dict(requestBudget=dict(request_budget))))
+            elif unit['requestBudget'] != request_budget:
                 gaps.append(dict(workUnitId=unit['id'], reason='INCONSISTENT_REQUEST_BUDGET'))
-        for root in [u for u in result if not u.get('parentId')]:
-            cache.clear()
-            children = [root]
-            for current in children:
-                children.extend(u for u in result if u.get('parentId') == current['id'])
-            for unit in children:
-                if unit['status'] == 'succeeded':
-                    continue
-                try:
-                    resolve(unit)
-                except ProcessingError as error:
-                    gaps.append(dict(workUnitId=unit['id'], reason=str(error)))
-        from ..semantic_publication_builder import _extraction_work_unit_id
-        rekeys = {unit['id']: _extraction_work_unit_id(binding, unit['start'], unit['end'], unit['contextDigest'])
-            for unit in result if any(r['workUnitId'] == unit['id'] and 'contextDigest' in r['after'] for r in repairs)}
-        # The faulty registration could coexist with the correctly executed
-        # unit. Remove only its zero-attempt, uncompleted placeholder, and move
-        # the actual unit under the proven evidence parent. Paid work is kept.
-        aliases = set()
-        for old_id, new_id in rekeys.items():
-            existing = by_id.get(new_id)
-            placeholder = by_id[old_id]
-            if existing is not None:
-                if placeholder['attempts'] or placeholder.get('grounding') or placeholder.get('children'):
-                    raise ProcessingError('Ambiguous paid work identity collision during recovery')
-                if any(u.get('parentId') == old_id for u in result):
-                    raise ProcessingError('Ambiguous expanded placeholder during recovery')
-                existing['parentId'] = placeholder['parentId']
-                existing['sequence'] = placeholder['sequence']
-                aliases.add(old_id)
-        result = [u for u in result if u['id'] not in aliases]
-        for unit in result:
-            if unit['id'] in rekeys:
-                unit['id'] = rekeys[unit['id']]
-            if unit.get('parentId') in rekeys:
-                unit['parentId'] = rekeys[unit['parentId']]
-            for child in unit.get('children', []):
-                if child['id'] in rekeys:
-                    raise ProcessingError('Completed child cannot be rekeyed')
-        result, _, structural, _ = cls._repair_work_topology(result)
-        gaps.extend(structural)
-        completed_before = {u['id']: u for u in units if u['status'] == 'succeeded'}
-        completed_after = {u['id']: u for u in result if u['status'] == 'succeeded'}
-        if completed_before != completed_after:
-            raise ProcessingError('Budget readmission cannot change completed work payloads')
         cls._clean_work_units(dict(units=result))
         return result, repairs, gaps
 

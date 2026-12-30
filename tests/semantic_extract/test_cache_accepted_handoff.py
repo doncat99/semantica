@@ -1,3 +1,4 @@
+from semantica.triplet_store.extraction_records import ExtractionRecords
 """Durable accepted extraction handoff in the existing native cache owner."""
 import importlib.util
 import sqlite3
@@ -291,8 +292,8 @@ def test_contended_paid_read_retries_without_model_or_receipt_rejection(tmp_path
     release.start()
     try:
         assert grounded_window.extract_grounded_window('source', model='test', provider_instance=provider,
-            native_store=store, accepted_cache=c, extraction_binding={'model': 'test'},
-            native_ranges=[]) == ([], [], provider)
+            stage_runner=ExtractionRecords.stage_runner(store, c, {'model': 'test'},
+                model='test', text='source', native_ranges=[])) == ([], [], provider)
         assert c.accepted_digest('entities', 'source', native_operation='op') == digest
     finally:
         release.join()
@@ -337,8 +338,8 @@ def test_contended_paid_read_window_and_task_retry_limits(tmp_path, monkeypatch)
     try:
         result = parallelism_manager._execute_task(parallelism_manager.Task('window',
             lambda: extract_grounded_window('source', model='test', provider_instance=provider,
-                native_store=store, accepted_cache=c, extraction_binding={'model': 'test'},
-                native_ranges=[]), max_attempts=2))
+                stage_runner=ExtractionRecords.stage_runner(store, c, {'model': 'test'},
+                    model='test', text='source', native_ranges=[])), max_attempts=2))
         assert not result.success
         assert result.attempts == 2
         assert len(attempts) == 4  # Two window attempts in each of two task attempts.
