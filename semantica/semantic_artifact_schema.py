@@ -532,7 +532,7 @@ class OrganizationReportsRef(DigestModel):
 class SemanticArtifactBuildRequest(DigestModel):
     project_id: str = Field(alias="projectId")
     input_revision: str = Field(alias="inputRevision")
-    parallelism: int = Field(default=1, ge=1, le=16)
+    parallelism: int = Field(default=16, ge=1, le=48)
     output_dir: str = Field(alias="outputDir")
     native_cache_dir: str = Field(alias="nativeCacheDir")
     native_store_dir: str = Field(alias="nativeStoreDir")

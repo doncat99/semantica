@@ -29,7 +29,8 @@ def test_llm_request_concurrency_is_independent_of_cpu_count(monkeypatch, cpu_co
     monkeypatch.setattr(multiprocessing, 'cpu_count', lambda: cpu_count)
     assert resolve_max_workers(explicit=16, methods='llm') == 16
     assert resolve_max_workers(local_config={'max_workers': 16}, methods=['llm']) == 16
-    assert resolve_max_workers(explicit=10**9, methods='llm') == 32
+    assert resolve_max_workers(explicit=48, methods='llm') == 48
+    assert resolve_max_workers(explicit=10**9, methods='llm') == 48
     assert resolve_max_workers(explicit=0, methods='llm') == 1
     assert resolve_max_workers(explicit=16, methods='ml') == cpu_count
     assert resolve_max_workers(explicit=16, methods=['llm', 'ml']) == cpu_count

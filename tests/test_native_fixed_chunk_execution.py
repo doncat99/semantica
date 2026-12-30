@@ -8,10 +8,11 @@ import pytest
 from semantica.semantic_extract import methods
 
 
-def test_native_llm_chunk_pool_runs_sixteen_requests_on_eight_cpus(monkeypatch):
+@pytest.mark.parametrize('workers', [16, 48])
+def test_native_llm_chunk_pool_honors_request_limit_on_eight_cpus(monkeypatch, workers):
     import multiprocessing
     monkeypatch.setattr(multiprocessing, 'cpu_count', lambda: 8)
-    rendezvous = threading.Barrier(16, timeout=3)
+    rendezvous = threading.Barrier(workers, timeout=3)
     active = peak = 0
     lock = threading.Lock()
     completed = {}
@@ -29,11 +30,11 @@ def test_native_llm_chunk_pool_runs_sixteen_requests_on_eight_cpus(monkeypatch):
                 active -= 1
 
     methods._extract_entities_chunked('', 'fixture', 'model', False, 4096,
-        max_workers=16, chunks=list(range(32)), chunk_runner=run,
+        max_workers=workers, chunks=list(range(workers * 2)), chunk_runner=run,
         on_chunk_complete=lambda index, value: completed.__setitem__(index, value))
-    assert peak == 16
+    assert peak == workers
     assert active == 0
-    assert [completed[i] for i in range(32)] == list(range(32))
+    assert [completed[i] for i in range(workers * 2)] == list(range(workers * 2))
 
 
 @pytest.mark.parametrize('workers', [1, 3])

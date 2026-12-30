@@ -93,9 +93,9 @@ def test_build_parallelism_accepts_host_ceiling_and_rejects_overflow():
 
     field = SemanticArtifactBuildRequest.model_fields["parallelism"]
     adapter = TypeAdapter(Annotated[int, *field.metadata])
-    assert adapter.validate_python(16) == 16
+    assert adapter.validate_python(48) == 48
     with pytest.raises(ValidationError):
-        adapter.validate_python(17)
+        adapter.validate_python(49)
 
 
 def test_semantic_artifact_extraction_uses_canonical_semantica_extractors(monkeypatch):

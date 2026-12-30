@@ -233,7 +233,8 @@ def resolve_max_workers(
         cpu_count = multiprocessing.cpu_count() or 1
         if value > cpu_count:
             value = cpu_count
-    if value > 32:
-        value = 32
+    limit = 48 if normalized_methods and all(method == "llm" for method in normalized_methods) else 32
+    if value > limit:
+        value = limit
 
     return value

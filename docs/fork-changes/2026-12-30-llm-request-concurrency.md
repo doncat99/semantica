@@ -55,3 +55,25 @@ not a passing App primary or change-verification result.
 Keep pending upstream review: repair this native configuration policy, never
 introduce a second executor. Recheck method classification, worker bounds and
 both chunk executors when merging upstream.
+
+## 2026-12-30 follow-up: host request ceiling 48, default 16
+
+The user explicitly requested a maximum of 48 and default of 16 in OntoScience
+Settings. Inspected fork revision f74bde5d: the native build request still
+admitted at most 16 and the LLM resolver retained a 32-worker ceiling. Raised
+the current build request bounds to 1..48 with default 16 and pure LLM resolver
+ceiling to 48. CPU/mixed-method callers retain the original CPU/32 bounds.
+There is no contract revision, schema migration, result invalidation or runtime
+profile write. Existing accepted work remains reusable.
+
+The 48-handler barrier regression and native build admission first failed on
+the prior implementation. After repair, the native fixed-window, configuration
+and native extraction test files passed 39 tests in 1.81 seconds. The pool test
+ran 16 and 48 simultaneous fake request handlers with eight CPUs, completing
+every input exactly once. No real models were called.
+
+Host consumers use shared configuration bounds for Settings, config validation,
+build request admission and the shared gateway transport ceiling. Locales show
+1..48. Existing saved user settings are preserved; omitted configuration uses
+16. Native artifact publication, exact host pin and packaged App verification
+for this follow-up are pending; passing source tests are not App acceptance.
