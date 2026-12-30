@@ -575,16 +575,16 @@ def read_source_header(request):
     return _read_document_reader(request, header_only=True)
 
 
-def read_source_locations(request, *, after=-1, limit=128, start=None, end=None, context=False, hydrate=True, ref=None, cells_only=False):
+def read_source_locations(request, *, after=-1, limit=128, start=None, end=None, context=False, hydrate=True, ref=None, cells_only=False, clip=False):
     """Page exact producer locations, optionally selecting native grounding closure."""
     if type(after) is not int or after < -1 or type(limit) is not int or not 1 <= limit <= 128:
         raise ValueError('native location cursor or limit is invalid')
-    if (context or start is not None or end is not None) and (type(start) is not int or type(end) is not int or not 0 <= start < end or end-start > 12_288):
+    if (clip or context or start is not None or end is not None) and (type(start) is not int or type(end) is not int or not 0 <= start < end or end-start > 12_288):
         raise ValueError('native location context range is invalid')
     if ref is not None and (not isinstance(ref, str) or len(ref) > 1024):
         raise ValueError('native location reference is invalid')
     return _read_document_reader(request, location_query=dict(after=after, limit=limit,
-        start=start, end=end, context=context, hydrate=hydrate, ref=ref, locate=False, cells_only=cells_only))
+        start=start, end=end, context=context, hydrate=hydrate, ref=ref, locate=False, cells_only=cells_only, clip=clip))
 
 
 def locate_source_range(request, *, start, end, hydrate=True, include_quote=True):
@@ -677,25 +677,15 @@ def _read_source_locations(db, stream, selection, query, check):
     prefix, where, params = '', 'l.ordinal>?', [query['after']]
     order = 'l.ordinal'
     if query['context']:
-        prefix = '''WITH RECURSIVE overlap AS (
-            SELECT l.ordinal,l.page FROM source_location_bounds b CROSS JOIN source_locations l ON l.ordinal=b.ordinal
-                WHERE b.start_min<? AND b.start_max>?),
-            admitted AS (SELECT ref FROM source_locations WHERE
-                ordinal IN (SELECT ordinal FROM overlap) OR page IN (SELECT page FROM overlap WHERE page IS NOT NULL)),
-            initial AS (SELECT table_id,ref FROM source_locations WHERE ref IN (SELECT ref FROM admitted)),
-            selected(ref) AS (SELECT ref FROM initial UNION
-                SELECT ref FROM source_locations WHERE table_id IN (SELECT table_id FROM initial WHERE table_id IS NOT NULL)
-                UNION SELECT d.ref FROM selected s JOIN source_locations x ON x.ordinal=
-                    (SELECT MAX(ordinal) FROM source_locations WHERE ref=s.ref)
-                    JOIN source_location_dependencies d ON d.ordinal=x.ordinal)
-            '''
+        from .semantic_document_context import _location_context_cte
+        prefix = _location_context_cte()
         params = [query['end'], query['start'], *params]
         where += " AND l.ref IN (SELECT ref FROM selected) AND NOT (l.table_id IS NOT NULL AND json_extract(l.descriptor,'$.cell') IS NULL)"
     elif query['locate']:
         where += ' AND l.ordinal IN (SELECT ordinal FROM source_location_bounds WHERE start_min<=? AND start_max>=?)'
         params.extend((query['start'], query['end']))
         order = '(l.end-l.start),l.ordinal'
-    elif query['start'] is not None:
+    elif query['start'] is not None and not query.get('clip'):
         where += ' AND l.ordinal IN (SELECT ordinal FROM source_location_bounds WHERE start_min<? AND start_max>?)'
         params.extend((query['end'], query['start']))
     if query.get('cells_only'):
@@ -755,6 +745,13 @@ def _read_source_locations(db, stream, selection, query, check):
             item['sourceLocationOrdinal'] = ordinal
         if query['hydrate']:
             quote_address = item.pop('quoteAddress')
+            if query.get('clip') and type(item.get('start')) is int and type(item.get('end')) is int:
+                lo, hi = max(item['start'], query['start']), min(item['end'], query['end'])
+                if lo < hi:
+                    quote_address = {**quote_address,
+                        'start': quote_address['start'] + lo-item['start'],
+                        'end': quote_address['start'] + hi-item['start']}
+                    item['start'], item['end'] = lo, hi
             if query.get('include_quote', True):
                 item['quote'] = hydrate_address(quote_address)
             item['section_path'] = [hydrate_address(address) for address in item.pop('sectionPathAddresses', [])]

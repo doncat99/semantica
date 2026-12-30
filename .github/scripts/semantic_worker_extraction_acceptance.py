@@ -39,6 +39,11 @@ def child(root, fault='none', fault_stage='entities', source='source-1', recipe=
                 stream.write(json.dumps([source, recipe, stage])+'\n')
                 stream.flush()
                 os.fsync(stream.fileno())
+            if fault == 'fixed-interrupt' and stage == 'relations':
+                from semantica.semantic_artifact_errors import ModelOutputError
+                raise ModelOutputError('injected relation truncation', code='MODEL_OUTPUT_TRUNCATED')
+            if fault == 'fixed-reuse':
+                raise AssertionError('completed fixed windows repeated a model call')
             self.receipts.append(dict(id=f'receipt:{source}:{recipe}:{stage}', provider='fixture',
                 model='model-1', operation='structured_extraction', metadata={'extraction_stage':stage},
                 input_digest='sha256:'+'1'*64, output_digest='sha256:'+'2'*64))
@@ -77,6 +82,38 @@ def child(root, fault='none', fault_stage='entities', source='source-1', recipe=
             raise ProcessingError('injected accepted release failure')
         return original_release(namespace, *args, **kwargs)
     cache.release_accepted = release
+    if fault.startswith('fixed-'):
+        from types import SimpleNamespace
+        from semantica import semantic_publication_builder as builder
+        from semantica.semantic_extract.methods import _llm_text_chunks, _extract_entities_chunked
+        body = TEXT.ljust(4096) + TEXT
+        items = [(c.start_index, c.end_index, c.text) for c in _llm_text_chunks(body, 4096)]
+        relay = SimpleNamespace(model_id='model-1', context_window_tokens=16384, max_output_tokens=4096)
+        builder._project_model_provider = lambda _: Provider()
+        builder._window_grounding_context = lambda *_: []
+        tokens = [
+            (builder._native_build, builder._native_build.set((None, store, cache))),
+            (builder._native_source_binding, builder._native_source_binding.set({
+                k:v for k,v in binding.items() if k not in {'grounding', 'window_start', 'window_end'}})),
+            (builder._native_source_ranges, builder._native_source_ranges.set(
+                builder._native_grounding_ranges(dict(format='text', text=body), body))),
+        ]
+        try:
+            values = _extract_entities_chunked('', 'fixture', relay.model_id, False, 4096,
+                max_workers=1, chunks=items, chunk_runner=lambda item:
+                    builder._extract_window(body, relay, None, [], item))
+            result, receipts = builder._assemble_grounded_windows(items, values)
+            assert len(result['entities']) == 4 and len(result['relations']) == 2
+            assert all(body[e['_start']:e['_end']] == e['name'] for e in result['entities'])
+            assert len(receipts) == 4
+            if fault == 'fixed-reuse':
+                assert all(value[2] for value in values)
+        finally:
+            for variable, token in reversed(tokens):
+                variable.reset(token)
+            store.close()
+        print('fixed windows completed', flush=True)
+        return
     entities, relations, provider = extract_grounded_window(TEXT, model='model-1',
         provider_instance=Provider(), retries=0, native_store=store,
         accepted_cache=cache, extraction_binding=binding,
@@ -230,6 +267,22 @@ def qualify_budget_readmission(directory):
     return dict(separateProcessIdempotency=True, verifiedBackup=True, receiptsPreserved=True, externalModelCalls=0)
 
 
+def qualify_fixed_windows(directory):
+    root = Path(directory)/'fixed-windows'
+    root.mkdir()
+    for phase in ('fixed-interrupt', 'fixed-resume', 'fixed-reuse'):
+        response = subprocess.run([sys.executable, '-I', '-B', str(Path(__file__).resolve()),
+            '--child', str(root), phase], capture_output=True, text=True, timeout=60)
+        if phase == 'fixed-interrupt':
+            assert response.returncode != 0 and 'injected relation truncation' in response.stderr, response.stderr
+        else:
+            assert response.returncode == 0, response.stderr
+    calls = [json.loads(line)[2] for line in (root/'calls.jsonl').read_text().splitlines()]
+    assert calls == ['entities', 'relations', 'relations', 'relations', 'entities', 'relations'], calls
+    return dict(windows=2, maxCharacters=4096, separateProcessRecovery=True,
+        completedEntitiesReused=True, completedWindowsReused=True, dynamicSplits=0, externalModelCalls=0)
+
+
 def qualify():
     scenarios = []
     with tempfile.TemporaryDirectory(prefix='semantica-extraction-acceptance-') as directory:
@@ -251,7 +304,9 @@ def qualify():
                 scenarios.append(dict(stage=stage, fault=fault, calls=len(calls), restartReused=True))
         topology = qualify_topology(directory)
         budgets = qualify_budget_readmission(directory)
-    return dict(scenarios=scenarios, isolated=True, externalModelCalls=0, topologyRecovery=topology, budgetReadmission=budgets)
+        fixed = qualify_fixed_windows(directory)
+    return dict(scenarios=scenarios, isolated=True, externalModelCalls=0, topologyRecovery=topology,
+        budgetReadmission=budgets, fixedWindows=fixed)
 
 
 if __name__ == '__main__':

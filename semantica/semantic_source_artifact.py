@@ -415,10 +415,11 @@ class _NativeSourceLocations:
     def context_addresses(self, start, end):
         return self.pages(start=start, end=end, context=True, hydrate=False)
 
-    def hydrate(self, address):
+    def hydrate(self, address, *, window=None):
         from .semantic_document_reader import read_source_locations
         result = read_source_locations(self.reader,
-            after=address['sourceLocationOrdinal'] - 1, limit=1)
+            after=address['sourceLocationOrdinal'] - 1, limit=1,
+            **(dict(start=window[0], end=window[1], clip=True) if window is not None else {}))
         if not result['items']:
             raise ValueError('native grounding location address is missing')
         return result['items'][0]

@@ -95,7 +95,7 @@ def test_readmission_unknown_digest_keeps_original_ledger(tmp_path, monkeypatch)
     assert gaps and units == original
 
 
-def test_readmitted_plan_resumes_only_the_unfinished_batch(tmp_path, monkeypatch):
+def test_readmitted_split_plan_requires_explicit_reconciliation_without_calls(tmp_path, monkeypatch):
     from tests.artifact_helpers import native_extraction_owner
     text, binding, units = fixture(monkeypatch)
     relay = SimpleNamespace(model_id='model', context_window_tokens=10000, max_output_tokens=1000)
@@ -110,16 +110,18 @@ def test_readmitted_plan_resumes_only_the_unfinished_batch(tmp_path, monkeypatch
     def completion(_owner, selected, _formula, groundings=None):
         return None if groundings is None else [{**selected, 'grounding':g} for g in groundings]
     monkeypatch.setattr(pipeline, '_extract_window_context', extract)
-    monkeypatch.setattr(pipeline, '_record_adaptive_budget_feedback', lambda *a, **k: None)
     monkeypatch.setattr(ExtractionRecords, 'window_completion', staticmethod(completion))
     with native_extraction_owner(tmp_path/'execution', text=text) as owner:
         token = pipeline._native_source_binding.set({k:v for k,v in binding.items() if k != 'model'})
         try:
             ExtractionRecords.work_plan(owner, binding, False, dict(units=recovered))
-            result = pipeline._extract_window(text, relay, None, [], (0, len(text), text))[0]
-            assert len(result.contributions) == 2
-            assert calls == [units[3]['contextDigest']]
+            with pytest.raises(pipeline.SemanticArtifactError) as failure:
+                pipeline._extract_window(text, relay, None, [], (0, len(text), text))
+            assert failure.value.code == 'EXTRACTION_WORK_PLAN_UNRESOLVABLE'
+            assert failure.value.diagnostic['reason'] == 'NON_FIXED_WORK_PLAN'
+            assert calls == []
             after = ExtractionRecords.work_plan(owner, binding, False)['units']
+            assert after == recovered
             assert next(u for u in after if u['id'] == units[-1]['id']) == next(u for u in recovered if u['id'] == units[-1]['id'])
         finally:
             pipeline._native_source_binding.reset(token)

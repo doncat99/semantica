@@ -18,13 +18,23 @@ from tests.test_native_document_reader import payload, request
 
 
 def original_context_oracle(locations, start, end):
-    """Frozen pre-cutover context semantics, independent of the indexed consumer."""
+    """Window-local evidence and required structural dependencies."""
     overlapping = [item for item in locations if item['start'] is not None
-        and item['start'] < end and item['end'] > start]
-    pages = {item['page'] for item in overlapping if item.get('page') is not None}
-    selected = {item['ref'] for item in locations if item in overlapping or item.get('page') in pages}
-    tables = {item['table_id'] for item in locations if item['ref'] in selected and item.get('table_id')}
-    selected.update(item['ref'] for item in locations if item.get('table_id') in tables)
+        and item['start'] < end and item['end'] > start
+        and not (item.get('table_id') and not item.get('cell'))]
+    selected = {item['ref'] for item in overlapping}
+    for item in overlapping:
+        if not item.get('cell'):
+            continue
+        structure = item['structure']
+        for header in locations:
+            h = header.get('structure', {})
+            if header.get('table_id') == item['table_id'] and header.get('cell') and (
+                h.get('column_header') and h['start_col_offset_idx'] < structure['end_col_offset_idx']
+                and h['end_col_offset_idx'] > structure['start_col_offset_idx']
+                or h.get('row_header') and h['start_row_offset_idx'] < structure['end_row_offset_idx']
+                and h['end_row_offset_idx'] > structure['start_row_offset_idx']):
+                selected.add(header['ref'])
     by_ref = {item['ref']: item for item in locations}
     pending = list(selected)
     while pending:
@@ -280,7 +290,7 @@ def test_context_address_hydration_preserves_each_native_record(tmp_path):
 
 
 @pytest.mark.parametrize("table_rows", [180, 360])
-def test_large_native_table_context_streams_complete_units_with_original_batch_identity(tmp_path, table_rows):
+def test_large_native_table_context_reads_only_selected_cell_and_dependencies(tmp_path, table_rows):
     from semantica.semantic_source_artifact import _NativeSourceLocations
     from semantica import semantic_publication_builder as builder
     native = DoclingDocument(name='large-context')
@@ -300,19 +310,18 @@ def test_large_native_table_context_streams_complete_units_with_original_batch_i
     path = tmp_path/'large-context.json'
     digests = write_reader_artifact(path, payload(document))
     locations = _NativeSourceLocations(request(path, digests, 'source_windows'))
-    metadata_bytes = sum(len(json.dumps(item, ensure_ascii=False).encode())
-        for item in locations.context_addresses(0, 6))
-    assert metadata_bytes > 262144
-    expected = list(builder._extraction_context_batches('Report', list(locations.context(0, 6)), 6000))
-    actual = list(builder._extraction_context_batches('Report', builder._window_grounding_context(locations, 0, 6), 6000))
-    assert actual == expected
-    assert len(actual) > 1
-    assert {record['ref'] for batch in actual for record in batch} == {
-        record['ref'] for record in locations.context_addresses(0, 6)}
+    assert [item['ref'] for item in locations.context_addresses(0, 6)] == ['#/texts/0']
+    selected = next(item for item in _docling_locations(document, native_text_projection(document)[0])
+        if item.get('quote') == 'value 90 1')
+    start, end = selected['start'], selected['end']
+    context = list(locations.context(start, end))
+    assert {item['quote'] for item in context} == {
+        'value 90 1', 'value 0 1', 'USD millions', 'Restated figures'}
+    assert sum(len(json.dumps(item, ensure_ascii=False).encode()) for item in context) < 6000
     from semantica.semantic_document_context import iter_source_context_units
     audit = {}
-    units = [list(unit) for unit in iter_source_context_units(locations.reader, start=0, end=6, audit=audit)]
-    assert len(units) == table_rows+2
+    units = [list(unit) for unit in iter_source_context_units(locations.reader, start=start, end=end, audit=audit)]
+    assert len(units) == 3
     assert audit['closureExecutions'] == 1
     print(json.dumps(dict(tableRows=table_rows, **audit)))
     assert audit['vmSteps'] < table_rows*1600
@@ -326,12 +335,14 @@ def test_large_native_table_context_streams_complete_units_with_original_batch_i
 
 def test_context_session_excludes_consumer_waits_and_closes_on_cancel(tmp_path, monkeypatch):
     from semantica import semantic_document_context as query
-    path, digests, _, _ = fixture(tmp_path)
+    path, digests, _, expected = fixture(tmp_path)
+    cell = next(item for item in expected if item.get('cell') and item['start'] is not None)
+    start, end = cell['start'], cell['end']
     selected = request(path, digests, 'source_windows')
     clock = [100.0]
     monkeypatch.setattr(query, 'monotonic', lambda: clock[0])
     audit = {}
-    session = query.iter_source_context_units(selected, start=0, end=6, audit=audit)
+    session = query.iter_source_context_units(selected, start=start, end=end, audit=audit)
     first = next(session)
     assert list(first)
     # A model call can take minutes while the native cursor is suspended.
@@ -339,7 +350,7 @@ def test_context_session_excludes_consumer_waits_and_closes_on_cancel(tmp_path, 
     assert [list(unit) for unit in session]
     assert audit['closureExecutions'] == 1
     assert audit['temporaryPages'] * audit['pageBytes'] <= 32*1024*1024
-    session = query.iter_source_context_units(selected, start=0, end=6)
+    session = query.iter_source_context_units(selected, start=start, end=end)
     assert list(next(session))
     event = Event(); event.set()
     token = query_cancellation.set(event)

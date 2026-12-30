@@ -59,7 +59,7 @@ def test_parallel_extraction_failure_retains_task_and_window_context(monkeypatch
         "windowStart": 12,
         "windowEnd": 34,
         "errorType": "ProcessingError",
-        "attempts": 2,
+        "attempts": 1,
         "errorMessage": "grounded extraction failed",
     }
 
@@ -186,7 +186,7 @@ def test_project_model_provider_uses_host_admitted_output_limit(monkeypatch):
     assert request["max_tokens"] == 32768
 
 
-def test_native_extraction_preserves_relay_cause_but_stops_after_task_retry_budget(monkeypatch):
+def test_native_extraction_preserves_relay_cause_without_duplicate_outer_retry(monkeypatch):
     relay_failure = SemanticArtifactError(
         "structured_extraction relay returned HTTP 500: INTERNAL_ERROR",
         status=500,
@@ -209,9 +209,9 @@ def test_native_extraction_preserves_relay_cause_but_stops_after_task_retry_budg
 
     assert failure.value.status == 500
     assert failure.value.code == "INTERNAL_ERROR"
-    assert len(calls) == 2
-    assert failure.value.diagnostic["parallelTask"]["attempts"] == 2
-    assert failure.value.retryable is False
+    assert len(calls) == 1
+    assert failure.value.diagnostic["parallelTask"]["attempts"] == 1
+    assert failure.value.retryable is True
 
 
 def test_native_parallel_map_propagates_permanent_failure_for_fail_fast():
@@ -478,10 +478,10 @@ def test_planned_extraction_windows_are_stable_and_bounded():
 
 
 @pytest.mark.parametrize('interrupt', [False, True])
-def test_split_native_windows_publish_nonempty_results_and_restore(tmp_path, monkeypatch, interrupt):
+def test_fixed_native_windows_publish_nonempty_results_and_restore(tmp_path, monkeypatch, interrupt):
     from tests.artifact_helpers import native_extraction_owner, stub_native_provider
     pipeline = semantic_publication_builder
-    text = 'Acme owns Engine. Beta owns Motor.'
+    text = 'Acme owns Engine.' + ' ' * (4096-len('Acme owns Engine.')) + 'Beta owns Motor.'
     calls = []
     drain = pipeline._BuildDrain()
 
@@ -500,8 +500,6 @@ def test_split_native_windows_publish_nonempty_results_and_restore(tmp_path, mon
     actual_extract = pipeline._extract_window_context
 
     def extract(source, relay, spec, item, context, formula, *, references_only=False):
-        if len(item[2]) > 20:
-            raise pipeline.SemanticArtifactError('split', code='MODEL_OUTPUT_TRUNCATED')
         result = actual_extract(source, relay, spec, item, context, formula,
             references_only=references_only)
         if interrupt and len(calls) == 2:
@@ -511,19 +509,21 @@ def test_split_native_windows_publish_nonempty_results_and_restore(tmp_path, mon
     monkeypatch.setattr(pipeline, '_extract_window_context', extract)
     monkeypatch.setattr(pipeline, '_window_grounding_context', lambda *_: [])
     relay = SimpleNamespace(model_id='test', context_window_tokens=16384, max_output_tokens=4096)
-    item = (0, len(text), text)
+    from semantica.semantic_extract.methods import _llm_text_chunks
+    items = [(chunk.start_index, chunk.end_index, chunk.text) for chunk in _llm_text_chunks(text, 4096)]
     if interrupt:
         with native_extraction_owner(tmp_path / 'native-split', text=text):
             token = pipeline._active_build_drain.set(drain)
             try:
                 with pytest.raises(pipeline.SemanticArtifactError, match='draining'):
-                    pipeline._extract_window(text, relay, None, [], item)
+                    for item in items:
+                        pipeline._extract_window(text, relay, None, [], item)
             finally:
                 pipeline._active_build_drain.reset(token)
         assert len(calls) == 2
     with native_extraction_owner(tmp_path / 'native-split', text=text):
-        result = pipeline._extract_window(text, relay, None, [], item)
-        assembled, receipts = pipeline._assemble_grounded_windows([item], [result])
+        results = [pipeline._extract_window(text, relay, None, [], item) for item in items]
+        assembled, receipts = pipeline._assemble_grounded_windows(items, results)
         assert {entity['name'] for entity in assembled['entities']} == {'Acme', 'Engine', 'Beta', 'Motor'}
         assert all(text[entity['_start']:entity['_end']] == entity['name']
             for entity in assembled['entities'])
@@ -531,8 +531,8 @@ def test_split_native_windows_publish_nonempty_results_and_restore(tmp_path, mon
         assert len(receipts) == len({receipt.id for receipt in receipts}) == 4
         operations = set(assembled['native_operations'])
     with native_extraction_owner(tmp_path / 'native-split', text=text):
-        resumed = pipeline._extract_window(text, relay, None, [], item)
-        restored, restored_receipts = pipeline._assemble_grounded_windows([item], [resumed])
+        resumed = [pipeline._extract_window(text, relay, None, [], item) for item in items]
+        restored, restored_receipts = pipeline._assemble_grounded_windows(items, resumed)
         assert restored == assembled
         assert restored_receipts == receipts
         assert set(restored['native_operations']) == operations

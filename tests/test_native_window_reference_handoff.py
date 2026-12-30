@@ -32,10 +32,10 @@ def test_scheduler_keeps_only_native_window_references_after_completion(tmp_path
     assert builder._extract_project_sources(sources, request, None) == ['reference-only']
 
 
-def test_split_window_releases_entities_then_restores_all_semantics_without_generation(tmp_path, monkeypatch):
+def test_fixed_window_releases_entities_then_restores_all_semantics_without_generation(tmp_path, monkeypatch):
     text = 'Acme owns Engine in 2026.'
     contexts = [[dict(ref=f'#/texts/{index}', quote=text, start=0, end=len(text), page=1)] for index in range(2)]
-    monkeypatch.setattr(builder, '_extraction_context_batches', lambda *_: contexts)
+    monkeypatch.setattr(builder, '_window_grounding_context', lambda *_: contexts[0])
     calls, objects = [], []
     def respond(stage, prompt):
         calls.append(stage)
@@ -57,7 +57,7 @@ def test_split_window_releases_entities_then_restores_all_semantics_without_gene
         gc.collect()
         assert not isinstance(handoff, dict), 'completed window retains materialized entity/relation dictionaries'
         assert objects and all(ref() is None for ref in objects), 'completed window retains native semantic payloads'
-        assert not reused and calls == ['entities', 'relations', 'entities', 'relations']
+        assert not reused and calls == ['entities', 'relations']
         # Restoration must work after closing/reopening the native process owner.
         store.close()
     def forbidden(*_args, **_kwargs):
@@ -67,25 +67,25 @@ def test_split_window_releases_entities_then_restores_all_semantics_without_gene
     monkeypatch.setattr(builder, '_extraction_context_batches', forbidden)
     with native_extraction_owner(tmp_path / 'native', text=text) as store:
         result, restored_receipts = builder._assemble_grounded_windows([(0, len(text), text)], [(handoff, [], reused)])
-        assert [item['id'] for item in result['entities']] == ['0:batch0:mention:0', '0:batch0:mention:1', '0:batch1:mention:0', '0:batch1:mention:1']
-        assert [item['subject'] for item in result['relations']] == ['0:batch0:mention:0', '0:batch1:mention:0']
-        assert [item['object'] for item in result['relations']] == ['0:batch0:mention:1', '0:batch1:mention:1']
+        assert [item['id'] for item in result['entities']] == ['0:mention:0', '0:mention:1']
+        assert [item['subject'] for item in result['relations']] == ['0:mention:0']
+        assert [item['object'] for item in result['relations']] == ['0:mention:1']
         assert all(item['evidence'] == text and item['qualifiers'] == dict(polarity='positive', time='2026') for item in result['relations'])
         assert all(item['native_ref'] for item in result['entities'])
         relation_refs = [ref for item in result['relations'] for ref in item['native_refs']]
-        assert len(relation_refs) == len(set(relation_refs)) == 2
+        assert len(relation_refs) == len(set(relation_refs)) == 1
         from semantica.triplet_store.extraction_records import F, RDF_TYPE
         assert all(next(store.store.quads_for_pattern(store._oxigraph.NamedNode(ref),
             store._oxigraph.NamedNode(RDF_TYPE), store._oxigraph.NamedNode(F+'Relation'), None), None)
             for ref in relation_refs)
-        assert len(result['native_operations']) == 4
+        assert len(result['native_operations']) == 2
         assert [r.model_dump() for r in restored_receipts] == [r.model_dump() for r in receipts]
         store.close()
 
 
 @pytest.mark.parametrize("empty", [False, True])
 def test_completed_window_reuses_only_native_references(tmp_path, monkeypatch, empty):
-    monkeypatch.setattr(builder, '_extraction_context_batches', lambda *_: [[]])
+    monkeypatch.setattr(builder, '_window_grounding_context', lambda *_: [])
     text = 'Acme owns Engine in 2026.'
     calls = []
     def respond(stage, prompt):
@@ -118,7 +118,7 @@ def test_completed_window_reuses_only_native_references(tmp_path, monkeypatch, e
 
 
 def test_entity_completion_alone_does_not_skip_unfinished_relations(tmp_path, monkeypatch):
-    monkeypatch.setattr(builder, '_extraction_context_batches', lambda *_: [[]])
+    monkeypatch.setattr(builder, '_window_grounding_context', lambda *_: [])
     text = 'Acme owns Engine in 2026.'
     calls = []
     interrupted = True
@@ -142,15 +142,15 @@ def test_entity_completion_alone_does_not_skip_unfinished_relations(tmp_path, mo
         store.close()
 
 
-def test_completed_split_window_skips_input_preparation_after_restart(tmp_path, monkeypatch):
+def test_completed_fixed_window_skips_input_preparation_after_restart(tmp_path, monkeypatch):
     text = 'Acme owns Engine.'
     contexts = [[dict(ref=f'#/texts/{index}', quote=text, start=0, end=len(text), page=1)] for index in range(2)]
-    monkeypatch.setattr(builder, '_extraction_context_batches', lambda *_: contexts)
+    monkeypatch.setattr(builder, '_window_grounding_context', lambda *_: contexts[0])
     stub_native_provider(monkeypatch, lambda stage, prompt: dict(entities=[]) if stage == 'entities' else dict(relations=[]))
     relay = SimpleNamespace(model_id='test', context_window_tokens=16384, max_output_tokens=100)
     with native_extraction_owner(tmp_path / 'native', text=text) as store:
         expected, _, reused = builder._extract_window(text, relay, None, None, (0, len(text), text))
-        assert not reused and len(expected.contributions) == 2
+        assert not reused and len(expected.contributions) == 1
         store.close()
     def forbidden(*args, **kwargs):
         raise AssertionError('completed reuse prepared model input')
@@ -170,7 +170,7 @@ def test_completed_split_window_skips_input_preparation_after_restart(tmp_path, 
 def test_window_completion_is_bound_to_every_immutable_input(tmp_path, monkeypatch, field):
     from semantica.triplet_store.extraction_records import ExtractionRecords
     text = 'Acme owns Engine.'
-    monkeypatch.setattr(builder, '_extraction_context_batches', lambda *_: [[]])
+    monkeypatch.setattr(builder, '_window_grounding_context', lambda *_: [])
     stub_native_provider(monkeypatch, lambda *_: dict(entities=[]))
     relay = SimpleNamespace(model_id='test', context_window_tokens=16384, max_output_tokens=100)
     with native_extraction_owner(tmp_path / 'native', text=text) as store:
@@ -184,7 +184,7 @@ def test_completed_window_with_missing_batch_fails_without_repurchase(tmp_path, 
     from semantica.triplet_store.extraction_records import F
     from semantica.utils.exceptions import ProcessingError
     text = 'Acme owns Engine.'
-    monkeypatch.setattr(builder, '_extraction_context_batches', lambda *_: [[]])
+    monkeypatch.setattr(builder, '_window_grounding_context', lambda *_: [])
     stub_native_provider(monkeypatch, lambda *_: dict(entities=[]))
     relay = SimpleNamespace(model_id='test', context_window_tokens=16384, max_output_tokens=100)
     with native_extraction_owner(tmp_path / 'native', text=text) as store:

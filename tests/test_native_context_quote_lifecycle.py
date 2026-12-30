@@ -51,4 +51,19 @@ def test_current_extraction_batch_does_not_retain_complete_page_quotes(tmp_path,
     monkeypatch.setattr(builder, '_extract_window_context', extract)
     builder._extract_window('Passage', SimpleNamespace(context_window_tokens=7000,
         max_output_tokens=1000), None, locations, (0, 7, 'Passage'))
-    assert set(consumed) == {f'#/texts/{index}' for index in range(count)}
+    assert consumed == ['#/texts/0']
+
+
+def test_fixed_window_clips_long_paragraph_at_native_reader_boundary(tmp_path):
+    native = DoclingDocument(name='long-paragraph')
+    text = '漢😀paragraph ' * 1600
+    native.add_text(label='text', text=text)
+    path = tmp_path / 'paragraph.json'
+    digests = reader.write_reader_artifact(path, payload({'format': 'docling',
+        'document': native.export_to_dict(), 'pages': []}))
+    locations = _NativeSourceLocations(request(path, digests, 'source_windows'))
+    records = list(builder._window_grounding_context(locations, 4096, 8192))
+    assert records
+    assert all(record['quote'] == text[4096:8192] for record in records)
+    assert all((record['start'], record['end']) == (4096, 8192) for record in records)
+    assert records[0]['ref'] == '#/texts/0'

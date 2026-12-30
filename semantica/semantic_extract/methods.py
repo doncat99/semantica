@@ -1678,8 +1678,8 @@ def extract_entities_llm(
         }.get(provider.lower(), 32000)
 
     if len(text) > max_text_length:
-        if provider_instance is not None or grounding_context:
-            raise ProcessingError("caller-provided grounded provider requires caller-owned text windows")
+        if grounding_context:
+            raise ProcessingError('grounded context requires native window-local evidence')
         logger.info(f"Text length ({len(text)}) exceeds limit ({max_text_length}). Chunking...")
         return _extract_entities_chunked(
             text,
@@ -1687,6 +1687,10 @@ def extract_entities_llm(
             model=model,
             silent_fail=silent_fail,
             max_text_length=max_text_length,
+            provider_instance=provider_instance, grounding=grounding,
+            grounding_retries=grounding_retries, rejection_receipts=rejection_receipts,
+            extraction_spec=extraction_spec, grounding_context=grounding_context,
+            formula_semantics=formula_semantics,
             **kwargs
         )
 
@@ -1815,26 +1819,6 @@ def extract_entities_llm(
         return entities
         
     except Exception as e:
-        # Check for length/token limit errors
-        error_msg_str = str(e).lower()
-        if (provider_instance is None and not grounding_context
-                and ("length" in error_msg_str or "max_tokens" in error_msg_str)):
-            logger.warning(f"LLM output truncated due to length limit. Reducing chunk size and retrying... ({e})")
-            
-            # Determine new chunk size (halve it)
-            current_max = max_text_length or len(text)
-            new_max = current_max // 2
-            
-            if new_max > 100: # Minimum viable chunk size check
-                return _extract_entities_chunked(
-                    text, 
-                    provider=provider, 
-                    model=model, 
-                    silent_fail=silent_fail, 
-                    max_text_length=new_max,
-                    **kwargs
-                )
-
         error_msg = f"LLM entity extraction failed ({provider}/{model}): {e}"
         logger.error(error_msg, exc_info=True)
         if not silent_fail:
@@ -1853,57 +1837,73 @@ def _extract_entities_chunked(
     structured_output_mode: str = "typed",
     **kwargs
 ) -> List[Entity]:
-    """Internal helper to extract entities from long text by chunking."""
-    from ..split import TextSplitter
-    
-    splitter = TextSplitter(
-        method="recursive",
-        chunk_size=max_text_length,
-        chunk_overlap=int(max_text_length * 0.1) # 10% overlap
-    )
-    chunks = splitter.split(text)
-    
-    all_entities = []
-    
+    """Native bounded chunk executor; optional hooks attach durable acceptance."""
+    from contextvars import copy_context
+    from concurrent.futures import wait, FIRST_COMPLETED
     from .config import resolve_max_workers
-    max_workers = resolve_max_workers(explicit=kwargs.get("max_workers"))
-    
+    chunks = kwargs.pop('chunks', None)
+    runner = kwargs.pop('chunk_runner', None)
+    on_complete = kwargs.pop('on_chunk_complete', None)
+    overlap = kwargs.pop('chunk_overlap', int(max_text_length * .1))
+    if chunks is None:
+        chunks = _llm_text_chunks(text, max_text_length, overlap)
+    max_workers = resolve_max_workers(explicit=kwargs.pop('max_workers', None))
+    context = copy_context()
+    def extract(chunk):
+        if runner is not None:
+            return runner(chunk)
+        values = extract_entities_llm(chunk.text, provider=provider, model=model,
+            silent_fail=False, max_text_length=len(chunk.text)+1,
+            structured_output_mode=structured_output_mode, **kwargs)
+        for entity in values:
+            entity.start_char += chunk.start_index
+            entity.end_char += chunk.start_index
+        return values
+    values = {}
+    iterator = iter(enumerate(chunks))
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        future_to_chunk = {}
-        for i, chunk in enumerate(chunks):
-            logger.debug(f"Scheduling entity extraction for chunk {i+1}/{len(chunks)}")
-            # We recursively call extract_entities_llm with the chunk
-            # but ensure we don't trigger re-chunking by setting max_text_length large
-            future = executor.submit(
-                extract_entities_llm,
-                chunk.text,
-                provider=provider,
-                model=model,
-                silent_fail=False, # We want to know if a chunk fails
-                max_text_length=len(chunk.text) + 1,
-                structured_output_mode=structured_output_mode,
-                **kwargs
-            )
-            future_to_chunk[future] = (i, chunk)
-            
-        for future in as_completed(future_to_chunk):
-            i, chunk = future_to_chunk[future]
+        pending = {}
+        def submit():
             try:
-                chunk_entities = future.result()
-                
-                # Adjust entity positions to account for chunk offset
-                for entity in chunk_entities:
-                    entity.start_char += chunk.start_index
-                    entity.end_char += chunk.start_index
-                    all_entities.append(entity)
-                    
-            except Exception as e:
-                if not silent_fail:
-                    logger.error(f"Chunk {i+1} failed: {e}")
-                    raise
-                logger.warning(f"Chunk {i+1} failed (silent): {e}")
+                index, chunk = next(iterator)
+            except StopIteration:
+                return False
+            pending[executor.submit(context.copy().run, extract, chunk)] = index
+            return True
+        for _ in range(max_workers):
+            if not submit():
+                break
+        failure = None
+        while pending:
+            ready, _ = wait(pending, return_when=FIRST_COMPLETED)
+            for future in ready:
+                index = pending.pop(future)
+                try:
+                    value = future.result()
+                    if on_complete is None:
+                        values[index] = value
+                    else:
+                        on_complete(index, value)
+                except Exception as error:
+                    if not silent_fail and failure is None:
+                        failure = error
+                    logger.warning(f"Chunk {index+1} failed: {error}")
+            if failure is None:
+                for _ in ready:
+                    if not submit():
+                        break
+        if failure is not None:
+            raise failure
+    if runner is not None:
+        return [values[index] for index in sorted(values)]
+    return [entity for index in sorted(values) for entity in values[index]]
 
-    return all_entities
+
+def _llm_text_chunks(text, chunk_size, chunk_overlap=0):
+    """Use the native splitter without altering source coordinates."""
+    from ..split import TextSplitter
+    return TextSplitter(method='recursive', chunk_size=chunk_size,
+        chunk_overlap=chunk_overlap, strip_whitespace=False).split(text)
 
 
 
@@ -2509,14 +2509,18 @@ def extract_relations_llm(
         }.get(provider.lower(), 32000)
     
     if len(text) > max_text_length:
-        if provider_instance is not None or grounding_context:
-            raise ProcessingError("caller-provided grounded provider requires caller-owned text windows")
+        if grounding_context:
+            raise ProcessingError('grounded context requires native window-local evidence')
         logger.info(f"Text length ({len(text)}) exceeds limit for relations. Chunking...")
         return _extract_relations_chunked(
             text, entities, provider=provider, model=model,
             silent_fail=silent_fail, max_text_length=max_text_length,
             max_retries=max_retries,
             extract_temporal_bounds=extract_temporal_bounds,
+            provider_instance=provider_instance, grounding=grounding,
+            grounding_retries=grounding_retries, rejection_receipts=rejection_receipts,
+            extraction_spec=extraction_spec, grounding_context=grounding_context,
+            formula_semantics=formula_semantics,
             **kwargs
         )
 
@@ -2654,25 +2658,6 @@ def extract_relations_llm(
         return relations
 
     except Exception as e:
-        # Check for length/token limit errors
-        error_msg_str = str(e).lower()
-        if (provider_instance is None and not grounding_context
-                and ("length" in error_msg_str or "max_tokens" in error_msg_str)):
-            logger.warning(f"LLM output truncated due to length limit. Reducing chunk size and retrying... ({e})")
-
-            # Determine new chunk size (halve it)
-            current_max = max_text_length or len(text)
-            new_max = current_max // 2
-
-            if new_max > 100:  # Minimum viable chunk size check
-                return _extract_relations_chunked(
-                    text, entities, provider=provider, model=model,
-                    silent_fail=silent_fail, max_text_length=new_max,
-                    structured_output_mode=structured_output_mode,
-                    extract_temporal_bounds=extract_temporal_bounds,
-                    **kwargs
-                )
-
         error_msg = f"LLM relation extraction failed ({provider}/{model}): {e}"
         logger.error(error_msg, exc_info=True)
         if not silent_fail:
@@ -2901,64 +2886,36 @@ def _extract_relations_chunked(
     extract_temporal_bounds: bool = False,
     **kwargs
 ) -> List[Relation]:
-    """Internal helper to extract relations from long text by chunking."""
-    from ..split import TextSplitter
-    
-    splitter = TextSplitter(
-        method="recursive",
-        chunk_size=max_text_length,
-        chunk_overlap=int(max_text_length * 0.1)
-    )
-    chunks = splitter.split(text)
-    
-    all_relations = []
-    
-    from .config import resolve_max_workers
-    max_workers = resolve_max_workers(explicit=kwargs.get("max_workers"))
-    
-    with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        future_to_chunk = {}
-        for i, chunk in enumerate(chunks):
-            # Only include entities that appear in this chunk (or close to it)
-            chunk_entities = [
-                e for e in entities 
-                if e.start_char >= chunk.start_index - 100 and e.end_char <= chunk.end_index + 100
-            ]
-            
-            if not chunk_entities:
-                continue
-                
-            logger.debug(f"Scheduling relation extraction for chunk {i+1}/{len(chunks)} with {len(chunk_entities)} entities")
-            
-            # Only pass minimal kwargs downstream
-            limited_kwargs = {k: kwargs[k] for k in ("relation_types", "temperature", "verbose") if k in kwargs}
-            future = executor.submit(
-                extract_relations_llm,
-                chunk.text,
-                entities=chunk_entities,
-                provider=provider,
-                model=model,
-                silent_fail=False,
-                max_text_length=len(chunk.text) + 1,
-                structured_output_mode=structured_output_mode,
-                max_retries=max_retries,
-                extract_temporal_bounds=extract_temporal_bounds,
-                **limited_kwargs
-            )
-            future_to_chunk[future] = i
-            
-        for future in as_completed(future_to_chunk):
-            i = future_to_chunk[future]
-            try:
-                chunk_rels = future.result()
-                all_relations.extend(chunk_rels)
-            except Exception as e:
-                if not silent_fail:
-                    logger.error(f"Chunk {i+1} failed: {e}")
-                    raise
-                logger.warning(f"Chunk {i+1} failed (silent): {e}")
-        
-    return all_relations
+    """Use the native chunk pool with window-local entity coordinates."""
+    from dataclasses import replace
+    overlap = kwargs.pop('chunk_overlap', int(max_text_length * .1))
+    chunks = _llm_text_chunks(text, max_text_length, overlap)
+    def extract(chunk):
+        originals = {}
+        local_entities = []
+        for entity in entities:
+            if chunk.start_index <= entity.start_char < entity.end_char <= chunk.end_index:
+                local = replace(entity, start_char=entity.start_char-chunk.start_index,
+                    end_char=entity.end_char-chunk.start_index, metadata=dict(entity.metadata))
+                local_entities.append(local)
+                originals[id(local)] = entity
+        if not local_entities:
+            return []
+        values = extract_relations_llm(chunk.text, local_entities, provider=provider,
+            model=model, silent_fail=False, max_text_length=len(chunk.text)+1,
+            structured_output_mode=structured_output_mode, max_retries=max_retries,
+            extract_temporal_bounds=extract_temporal_bounds, **kwargs)
+        for relation in values:
+            relation.subject = originals[id(relation.subject)]
+            relation.object = originals[id(relation.object)]
+            relation.metadata = dict(relation.metadata)
+            for key in ('evidence_start', 'evidence_end'):
+                if isinstance(relation.metadata.get(key), int):
+                    relation.metadata[key] += chunk.start_index
+        return values
+    groups = _extract_entities_chunked('', provider, model, silent_fail, max_text_length,
+        chunks=chunks, chunk_runner=extract, max_workers=kwargs.get('max_workers'))
+    return [relation for group in groups for relation in group]
 
 
 

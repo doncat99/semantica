@@ -69,6 +69,45 @@ def test_healthy_relay_is_parallel_and_recovery_is_single_probe():
     assert len(entries) == 4
 
 
+def test_fixed_native_progress_restarts_from_accepted_windows(tmp_path, monkeypatch):
+    from tests.artifact_helpers import native_extraction_owner, stub_native_provider
+    from semantica.semantic_source_artifact import _NativeSourceLocations
+    sources, request = scheduling_request(tmp_path, [('source-a', 'Acme. Beta. Gamma.')],
+        1, window_chars=6)
+    request.relays['model'].model_id = 'test'
+    request.relays['embedding'] = None
+    calls = []
+    def respond(stage, prompt):
+        calls.append(stage)
+        return {'entities': []}
+    stub_native_provider(monkeypatch, respond)
+    monkeypatch.setattr(builder, '_embedding_windows', lambda windows, relay: windows)
+    monkeypatch.setattr(builder, '_embed_source_range', lambda *args: ([], SimpleNamespace()))
+    monkeypatch.setattr(builder, '_assemble_source_results', lambda *args, **kwargs: 'accepted')
+    with native_extraction_owner(tmp_path/'native', request=request):
+        source, _, parsed = sources[0]
+        binding = dict(project=request.project_id, source=source.source_id, material=source.material_revision,
+            representation=request.parsed_sources[0].representation_revision,
+            recipe=builder._extraction_recipe(request), specification='none', parser=parsed.processing_revision)
+        token = builder._native_source_binding.set(binding)
+        ranges = builder._native_source_ranges.set(parsed.native_ranges)
+        try:
+            window = builder._source_windows(parsed).ranges[0]
+            builder._extract_window(parsed.text, request.relays['model'], None,
+                _NativeSourceLocations(parsed.reader), window)
+        finally:
+            builder._native_source_ranges.reset(ranges)
+            builder._native_source_binding.reset(token)
+        events = []
+        builder._extract_project_sources(sources, request, events.append)
+        extraction = [event['metadata'] for event in events if event['stage'] == 'extracting']
+        assert extraction[0]['completedChunks'] == extraction[0]['completedWorkUnits'] == 1
+        assert extraction[-1]['completedChunks'] == extraction[-1]['totalChunks']
+        assert extraction[-1]['completedWorkUnits'] == extraction[-1]['totalWorkUnits']
+        assert all(a['completedChunks'] <= b['completedChunks'] for a, b in zip(extraction, extraction[1:]))
+        assert len(calls) == extraction[-1]['totalChunks']
+
+
 def test_draining_wakes_cooldown_without_sending_another_request():
     drain = builder._BuildDrain()
     gate = builder._RelayCooldown()
@@ -128,13 +167,11 @@ def test_task_retry_wait_does_not_admit_or_count_retry_after_stop():
     assert attempts == [1] and retries == []
 
 
-@pytest.mark.parametrize('batch_count', [1, 2])
-def test_drain_preserves_last_completed_batch_and_stops_followups(monkeypatch, batch_count):
+def test_drain_preserves_completed_window_and_stops_next_window(monkeypatch):
     drain = builder._BuildDrain()
     completed, calls = [], []
     monkeypatch.setattr(builder, '_window_grounding_context', lambda *args: {})
-    monkeypatch.setattr(builder, '_extraction_context_batches', lambda *args: iter(range(batch_count)))
-    monkeypatch.setattr(builder, '_input_token_budget', lambda *args: 1000)
+    relay = SimpleNamespace(context_window_tokens=16384, max_output_tokens=8192)
     def extract(*args, **kwargs):
         calls.append(1)
         drain.stop(builder.SemanticArtifactError('quota', retryable=False))
@@ -144,11 +181,9 @@ def test_drain_preserves_last_completed_batch_and_stops_followups(monkeypatch, b
     activity = builder._active_build_activity.set(
         lambda key, delta, unit_id: completed.append((key, delta, unit_id)))
     try:
-        if batch_count == 1:
-            assert builder._extract_window('a', None, None, None, (0, 1))[0] == {'entities': [], 'relations': []}
-        else:
-            with pytest.raises(builder.SemanticArtifactError, match='draining'):
-                builder._extract_window('a', None, None, None, (0, 1))
+        assert builder._extract_window('a', relay, None, None, (0, 1))[0] == {'entities': [], 'relations': []}
+        with pytest.raises(builder.SemanticArtifactError, match='draining'):
+            builder._extract_window('b', relay, None, None, (0, 1))
     finally:
         builder._active_build_activity.reset(activity)
         builder._active_build_drain.reset(token)

@@ -68,7 +68,7 @@ def extract_grounded_window(
     The caller owns transport receipts and persistence. This function has no
     product or project schema and only returns Semantica domain objects.
     """
-    if not text.strip():
+    if not text:
         raise ProcessingError("grounded extraction requires non-empty text")
     specification = (
         extraction_spec
@@ -151,7 +151,7 @@ def extract_grounded_window(
             entities = run_stage("entities", lambda: _produce_grounded_entities(
                 text, provider_name, model, current_provider, specification,
                 grounding_context, formula_semantics,
-            ), current_provider)
+            ) if text.strip() else [], current_provider)
             if not entities:
                 _record_rejections(current_provider)
                 return entities, [], current_provider

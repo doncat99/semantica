@@ -10,13 +10,30 @@ from .semantic_worker_context import check_query_cancellation
 
 def _location_context_cte():
     return '''WITH RECURSIVE overlap AS (
-            SELECT l.ordinal,l.page FROM source_location_bounds b CROSS JOIN source_locations l ON l.ordinal=b.ordinal
-                WHERE b.start_min<? AND b.start_max>?),
-            admitted AS (SELECT ref FROM source_locations WHERE
-                ordinal IN (SELECT ordinal FROM overlap) OR page IN (SELECT page FROM overlap WHERE page IS NOT NULL)),
-            initial AS (SELECT table_id,ref FROM source_locations WHERE ref IN (SELECT ref FROM admitted)),
-            selected(ref) AS (SELECT ref FROM initial UNION
-                SELECT ref FROM source_locations WHERE table_id IN (SELECT table_id FROM initial WHERE table_id IS NOT NULL)
+            SELECT l.* FROM source_location_bounds b CROSS JOIN source_locations l ON l.ordinal=b.ordinal
+                WHERE b.start_min<? AND b.start_max>?
+                AND NOT (l.table_id IS NOT NULL AND json_extract(l.descriptor,'$.cell') IS NULL)),
+            initial(ref) AS (SELECT ref FROM overlap UNION
+                SELECT h.ref FROM source_locations h JOIN overlap o ON h.table_id=o.table_id
+                WHERE json_extract(h.descriptor,'$.cell') IS NOT NULL AND (
+                    (json_extract(h.descriptor,'$.structure.column_header')=1
+                        AND json_extract(h.descriptor,'$.structure.start_col_offset_idx') <
+                            json_extract(o.descriptor,'$.structure.end_col_offset_idx')
+                        AND json_extract(h.descriptor,'$.structure.end_col_offset_idx') >
+                            json_extract(o.descriptor,'$.structure.start_col_offset_idx'))
+                    OR (json_extract(h.descriptor,'$.structure.row_header')=1
+                        AND json_extract(h.descriptor,'$.structure.start_row_offset_idx') <
+                            json_extract(o.descriptor,'$.structure.end_row_offset_idx')
+                        AND json_extract(h.descriptor,'$.structure.end_row_offset_idx') >
+                            json_extract(o.descriptor,'$.structure.start_row_offset_idx'))
+                    OR (json_extract(h.descriptor,'$.structure.row_section')=1
+                        AND json_extract(h.descriptor,'$.structure.start_row_offset_idx')=(
+                            SELECT MAX(json_extract(s.descriptor,'$.structure.start_row_offset_idx'))
+                            FROM source_locations s WHERE s.table_id=o.table_id
+                            AND json_extract(s.descriptor,'$.structure.row_section')=1
+                            AND json_extract(s.descriptor,'$.structure.start_row_offset_idx') <=
+                                json_extract(o.descriptor,'$.structure.start_row_offset_idx'))))),
+            selected(ref) AS (SELECT ref FROM initial
                 UNION SELECT d.ref FROM selected s JOIN source_locations x ON x.ordinal=
                     (SELECT MAX(ordinal) FROM source_locations WHERE ref=s.ref)
                     JOIN source_location_dependencies d ON d.ordinal=x.ordinal)

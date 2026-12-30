@@ -181,6 +181,7 @@ def split_recursive(
     """
     if separators is None:
         separators = ["\n\n", "\n", ". ", " ", ""]
+    strip_whitespace = kwargs.get('strip_whitespace', True)
 
     chunks = []
     text_length = len(text)
@@ -216,7 +217,9 @@ def split_recursive(
         if split_pos == -1:
             split_pos = end
 
-        chunk_text = text[start:split_pos].strip()
+        chunk_text = text[start:split_pos]
+        if strip_whitespace:
+            chunk_text = chunk_text.strip()
         if chunk_text:
             chunks.append(
                 Chunk(
