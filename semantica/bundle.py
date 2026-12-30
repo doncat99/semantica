@@ -347,8 +347,82 @@ def audit_worker_dependencies(root: Path) -> dict:
             "distributions": [packages[name] for name in sorted(packages)], "files": files}
 
 
+def _worker_transformers_model_candidates(root: Path, sites: list[Path], audit: dict) -> list[Path]:
+    """Preflight the fixed offline worker's dynamic model closure before mutation.
+
+    This does not change the general-purpose Semantica wheel. Auto dispatch,
+    RT-DETR's shared backbone and EncoderDecoderConfig are runtime dependencies
+    of the installed Heron layout model, including lazy Transformers imports.
+    """
+    packages = [site / "transformers" for site in sites if (site / "transformers").exists()]
+    if not packages:
+        return []
+    versions = [item["version"] for item in audit["distributions"] if item["name"] == "transformers"]
+    if versions != ["5.25.0"] or len(packages) != 1:
+        raise ValueError("Transformers worker model closure requires one installed distribution at 5.25.0")
+    config_path = root / "models/docling-project--docling-layout-heron/config.json"
+    if not config_path.is_file() or config_path.stat().st_size > 1024 * 1024:
+        raise ValueError("Transformers worker layout configuration is missing or oversized")
+    try:
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ValueError("Transformers worker layout configuration is invalid") from error
+    if (not isinstance(config, dict) or config.get("model_type") != "rt_detr_v2"
+            or config.get("architectures") != ["RTDetrV2ForObjectDetection"]
+            or not isinstance(config.get("backbone_config"), dict)
+            or config["backbone_config"].get("model_type") != "rt_detr_resnet"):
+        raise ValueError("Transformers worker layout model is outside the audited RT-DETR V2 closure")
+    models = packages[0] / "models"
+    keep = {"auto", "rt_detr", "rt_detr_v2", "encoder_decoder"}
+    for name in sorted(keep):
+        if not (models / name / "__init__.py").is_file():
+            raise ValueError(f"Transformers worker model dependency is missing: {name}")
+    return [path for path in sorted(models.iterdir())
+            if path.is_dir() and path.name not in keep
+            and not any(entry.name.lower().startswith(("license", "copying", "notice"))
+                        for entry in path.rglob("*"))]
+
+
+def worker_test_suite_paths(root: Path) -> list[Path]:
+    """Locate reviewed test-only payload; never infer liveness from `test_` alone.
+
+    Torch's test_operators, testing comparisons/logging/FakeStore and NumPy's
+    testing helpers are imported by inference. SciPy's stats/*_test.py implement
+    statistical tests. Those runtime modules and all distribution notices stay.
+    """
+    sites = [*root.glob("python/lib/python*/site-packages"), root / "python/Lib/site-packages"]
+    paths = set()
+    for site in sites:
+        if not site.is_dir():
+            continue
+        paths.update(path for path in site.rglob("*")
+                     if path.is_dir() and path.name == "tests"
+                     and not any(part.endswith(".dist-info") for part in path.relative_to(site).parts))
+        # These are suite launchers, fixtures and regression cases, rather than
+        # the shared testing namespaces imported by scientific runtime modules.
+        for name in (
+            "joblib/test", "sniffio/_tests", "accelerate/test_utils", "annotated_types/test_cases.py",
+            "torch/_dynamo/test_case.py", "torch/_dynamo/test_minifier_common.py",
+            "torch/_dynamo/test_dont_skip_tracing_functions.py", "torch/_inductor/test_case.py",
+            "torch/utils/benchmark/examples/spectral_ops_fuzz_test.py",
+            "torch/testing/_internal/distributed/ddp_under_dist_autograd_test.py",
+            "torch/testing/_internal/distributed/distributed_test.py",
+            "torch/testing/_internal/distributed/_shard",
+            "torch/testing/_internal/distributed/nn", "torch/testing/_internal/distributed/rpc",
+        ):
+            path = site / name
+            if path.exists():
+                paths.add(path)
+        for name in ("scipy/_lib/_test_ccallback", "scipy/_lib/_test_deprecation_call",
+                     "scipy/_lib/_test_deprecation_def", "scipy/integrate/_test_multivariate",
+                     "scipy/special/_test_internal"):
+            paths.update(path for path in site.glob(name + ".*")
+                         if path.is_file() and path.suffix.lower() in {".so", ".pyd", ".dll", ".dylib"})
+    return sorted(paths, key=lambda path: (len(path.parts), path.as_posix()))
+
+
 def prune_worker_runtime(root: Path) -> dict:
-    """Remove build inputs and scientific-package test suites from worker artifacts."""
+    """Prune reviewed development files and unused fixed-worker model modules."""
     audit = audit_worker_dependencies(root)
     python = root / "python"
     candidates = [python / "include", python / "lib/pkgconfig",
@@ -360,6 +434,13 @@ def prune_worker_runtime(root: Path) -> dict:
     for stdlib in stdlibs:
         candidates.extend(stdlib / name for name in ("ensurepip", "idlelib", "turtledemo", "test"))
     sites = [stdlib / "site-packages" for stdlib in stdlibs if stdlib.is_dir()]
+    # Validate the entire model closure before deleting even unrelated headers.
+    for path in _worker_transformers_model_candidates(root, sites, audit):
+        candidates.append(path)
+        development_reasons[path] = "unused-worker-transformers-model"
+    for path in worker_test_suite_paths(root):
+        candidates.append(path)
+        development_reasons[path] = "test-suite"
     for site in sites:
         # Workers execute prebuilt extensions; SDK headers and link archives are
         # not loader inputs. Keep shared libraries, metadata and license trees.
@@ -368,15 +449,13 @@ def prune_worker_runtime(root: Path) -> dict:
             "numpy/_core/lib/libnpymath.a", "numpy/random/lib/libnpyrandom.a",
             "pymupdf/mupdf-devel",
         ))
-        # Exact `tests` directories are suites; `testing` contains runtime APIs
-        # such as torch.testing and must remain in the worker.
-        candidates.extend(sorted(site.rglob("tests"), key=lambda p: len(p.parts)))
         # No worker/dependency consumer uses Haar object detection. Preserve the
         # data module and every other resource, including OCR weights/fonts.
         candidates.extend(sorted((site / "cv2/data").glob("haarcascade_*.xml")))
         # These prebuilt wheels execute Python/native modules, not type-checker
         # stubs or Cython build inputs. Leave other packages and JIT templates alone.
-        for package in ("torch", "numpy", "scipy", "pandas", "sklearn", "cv2", "lxml", "uvloop"):
+        for package in ("torch", "numpy", "scipy", "pandas", "sklearn", "cv2", "lxml", "uvloop",
+                        "httptools", "markupsafe", "websockets", "tokenizers", "pyoxigraph", "pydantic_core"):
             for path in sorted((site / package).rglob("*")):
                 if not path.is_file() or any(
                     part.lower().startswith(("license", "copying", "notice"))
@@ -386,10 +465,18 @@ def prune_worker_runtime(root: Path) -> dict:
                 reason = None
                 if path.suffix == ".pyi":
                     reason = "type-checker-stub"
-                elif package in {"numpy", "scipy", "pandas", "sklearn", "lxml", "uvloop"} and (
+                elif package in {"numpy", "scipy", "pandas", "sklearn", "lxml", "uvloop", "httptools"} and (
                     path.suffix in {".pyx", ".pxd", ".pxi"}
                     or package == "lxml" and path.suffix == ".h"
                 ):
+                    reason = "precompiled-extension-source"
+                elif package == "sklearn" and (
+                    path.name.endswith((".pyx.tp", ".pxd.tp", ".pxi.tp", ".c.tp", ".cpp.tp", ".h.tp"))
+                    or path.relative_to(site / package).parts[:2] in {("svm", "src"), ("utils", "src")}
+                    and path.suffix in {".c", ".cpp", ".h"}
+                ):
+                    reason = "precompiled-extension-source"
+                elif path.relative_to(site).as_posix() in {"markupsafe/_speedups.c", "websockets/speedups.c"}:
                     reason = "precompiled-extension-source"
                 if reason:
                     candidates.append(path)

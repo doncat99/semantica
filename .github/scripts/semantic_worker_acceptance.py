@@ -33,7 +33,7 @@ from pptx import Presentation
 from openpyxl import Workbook
 from semantica.bundle import (verify_bundle_inventory, parser_dependency_files,
     parser_console_script_files, document_parser_digest, acceleration_inventory,
-    validate_acceleration_profile, validate_macos_headless_runtime)
+    validate_acceleration_profile, validate_macos_headless_runtime, worker_test_suite_paths)
 from semantica.source import parse_source, UnsupportedSourceFormatError
 from semantica.project_document_quality import assess_document_quality
 
@@ -41,6 +41,7 @@ from semantica.project_document_quality import assess_document_quality
 # App Store gate here too, so a copied or repackaged bundle cannot bypass the
 # headless-runtime qualification performed during assembly.
 validate_macos_headless_runtime(root)
+assert not worker_test_suite_paths(root), "test-only payload survived native worker assembly"
 
 
 manifest = json.loads((root / "manifest.json").read_text())
@@ -54,10 +55,13 @@ from docling.utils.accelerator_utils import decide_device
 selected_device = decide_device(AcceleratorOptions().device)
 accelerator_forward_modules = set()
 accelerator_forward_calls = 0
+table_forward_calls = 0
 
 
 def record_model_device(module, inputs):
-    global accelerator_forward_calls
+    global accelerator_forward_calls, table_forward_calls
+    if type(module).__module__.startswith("docling_ibm_models.tableformer"):
+        table_forward_calls += 1
     if any(isinstance(value, torch.Tensor) and value.device.type in {"cuda", "mps"}
            for value in tree_leaves(inputs)):
         accelerator_forward_calls += 1
@@ -144,6 +148,19 @@ with tempfile.TemporaryDirectory(prefix="semantica-native-acceptance-") as direc
         font=ImageFont.truetype(str(root / "models/RapidOcr/fonts/FZYTK.TTF"), 70))
     picture.save(scratch / "scan.pdf", resolution=150)
     picture.save(scratch / "scan.png")
+    # A text-only scan never exercises TableFormer's decoder. Require a real
+    # multi-row table through the native parser, not just a successful import.
+    table_picture = Image.new("RGB", (1600, 1100), "white")
+    table_draw = ImageDraw.Draw(table_picture)
+    table_font = ImageFont.truetype(str(root / "models/RapidOcr/fonts/FZYTK.TTF"), 40)
+    table_rows = [["Metric", "2024", "2025"], ["Revenue", "1200", "1500"],
+                  ["Cost", "700", "850"], ["Profit", "500", "650"]]
+    for row, values in enumerate(table_rows):
+        for column, value in enumerate(values):
+            x, y = 140 + column * 440, 260 + row * 140
+            table_draw.rectangle((x, y, x + 440, y + 140), outline="black", width=3)
+            table_draw.text((x + 25, y + 45), value, font=table_font, fill="black")
+    table_picture.save(scratch / "financial-table.pdf", resolution=150)
     slides = Presentation()
     slides.slides.add_slide(slides.slide_layouts[5]).shapes.title.text = "Knowledge Evidence 73"
     slides.save(scratch / "slides.pptx")
@@ -174,6 +191,19 @@ with tempfile.TemporaryDirectory(prefix="semantica-native-acceptance-") as direc
         if force:
             assert result.origin == "ocr"
         parsed.append({"name": name, "origin": result.origin, "textLength": len(result.text)})
+    table_calls_before = table_forward_calls
+    table_result = parse_source(scratch / "financial-table.pdf", name="financial-table.pdf",
+                                mime_type="application/pdf", force_ocr=True)
+    table_document = table_result.document["document"]
+    tables = table_document.get("tables", [])
+    assert tables, "TableFormer produced no structured table"
+    cells = [cell["text"] for table in tables for cell in table["data"]["table_cells"]]
+    assert all(value in cells for value in ("Revenue", "1200", "1500", "Cost", "700", "850", "Profit", "500", "650")), cells
+    assert any(table["data"]["num_rows"] >= 4 and table["data"]["num_cols"] >= 3 for table in tables), tables
+    assert table_forward_calls > table_calls_before, "structured table bypassed TableFormer inference"
+    parsed.append({"name": "financial-table.pdf", "origin": table_result.origin,
+                   "tables": len(tables), "cells": cells,
+                   "tableForwardCalls": table_forward_calls - table_calls_before})
     device_hook.remove()
     if selected_device in {"cuda", "mps"}:
         assert accelerator_forward_calls > 0, f"Docling parsed fixtures without observed {selected_device} model inference"

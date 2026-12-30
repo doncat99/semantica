@@ -484,6 +484,136 @@ def test_worker_runtime_pruning_preserves_inference_and_metadata(tmp_path):
 
 
 @pytest.mark.parametrize("stdlib", ["lib/python3.12", "Lib"])
+def test_worker_removes_alternate_test_suites_and_native_test_extensions(tmp_path, stdlib):
+    from semantica.bundle import prune_worker_runtime
+
+    site = tmp_path / "python" / stdlib / "site-packages"
+    remove = [
+        "joblib/test/test_memory.py", "sniffio/_tests/test_sniffio.py",
+        "accelerate/test_utils/__init__.py", "accelerate/test_utils/scripts/test_sync.py",
+        "annotated_types/test_cases.py", "torch/_dynamo/test_case.py",
+        "torch/_dynamo/test_minifier_common.py", "torch/_dynamo/test_dont_skip_tracing_functions.py",
+        "torch/_inductor/test_case.py", "torch/utils/benchmark/examples/spectral_ops_fuzz_test.py",
+        "torch/testing/_internal/distributed/ddp_under_dist_autograd_test.py",
+        "torch/testing/_internal/distributed/distributed_test.py",
+        "torch/testing/_internal/distributed/rpc/rpc_test.py",
+        "torch/testing/_internal/distributed/nn/api/remote_module_test.py",
+        "torch/testing/_internal/distributed/_shard/test_common.py",
+        "scipy/_lib/_test_ccallback.cpython-312-darwin.so",
+        "scipy/_lib/_test_deprecation_call.cp312-win_amd64.pyd",
+        "scipy/_lib/_test_deprecation_def.cpython-312-x86_64-linux-gnu.so",
+        "scipy/integrate/_test_multivariate.cpython-312-darwin.so",
+        "scipy/special/_test_internal.cp312-win_amd64.pyd",
+    ]
+    keep = [
+        "torch/_inductor/test_operators.py", "torch/testing/_comparison.py",
+        "torch/testing/_internal/logging_tensor.py",
+        "torch/testing/_internal/distributed/fake_pg.py",
+        "numpy/testing/_private/utils.py", "pandas/_testing/asserters.py",
+        "scipy/stats/_page_trend_test.py", "scipy/stats/_bws_test.py",
+        "scipy/_lib/_testutils.py", "scipy/special/_ufuncs.cpython-312-darwin.so",
+        "onnxruntime/tools/onnxruntime_test.py", "onnxruntime/transformers/bert_perf_test.py",
+        "joblib-1.dist-info/METADATA", "joblib-1.dist-info/licenses/LICENSE.txt",
+        "joblib-1.dist-info/licenses/tests/NOTICE", "vendor/test/runtime.py",
+        "vendor/_tests/runtime.py",
+    ]
+    for name in remove + keep:
+        path = site / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"Name: joblib\nVersion: 1\n" if name.endswith("METADATA") else name.encode())
+    report = prune_worker_runtime(tmp_path)
+    assert report["bytesRemoved"] == sum(len(name.encode()) for name in remove)
+    assert all(not (site / name).exists() for name in remove)
+    assert all((site / name).is_file() for name in keep)
+    assert {item["reason"] for item in report["removedPaths"]} == {"test-suite"}
+    assert prune_worker_runtime(tmp_path)["bytesRemoved"] == 0
+
+
+def _worker_transformers_fixture(root, stdlib="lib/python3.12"):
+    import json
+
+    site = root / "python" / stdlib / "site-packages"
+    package = site / "transformers"
+    for model in ("auto", "rt_detr", "rt_detr_v2", "encoder_decoder", "bert", "llama"):
+        path = package / "models" / model / "__init__.py"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"# {model}\n")
+    for name in ("__init__.py", "models/__init__.py", "generation/utils.py", "LICENSE"):
+        path = package / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("keep shared runtime and license\n")
+    metadata = site / "transformers-5.25.0.dist-info/METADATA"
+    metadata.parent.mkdir(parents=True)
+    metadata.write_text("Name: transformers\nVersion: 5.25.0\n")
+    config = root / "models/docling-project--docling-layout-heron/config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({"model_type": "rt_detr_v2",
+        "architectures": ["RTDetrV2ForObjectDetection"],
+        "backbone_config": {"model_type": "rt_detr_resnet"}}))
+    return package, metadata, config
+
+
+@pytest.mark.parametrize("stdlib", ["lib/python3.12", "Lib"])
+def test_worker_prunes_transformers_models_but_preserves_dynamic_vision_closure(tmp_path, stdlib):
+    from semantica.bundle import prune_worker_runtime
+
+    package, metadata, config = _worker_transformers_fixture(tmp_path, stdlib)
+    before = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+    removed = {package / "models" / model / "__init__.py" for model in ("bert", "llama")}
+    report = prune_worker_runtime(tmp_path)
+    assert report["bytesRemoved"] == sum(len(before[path]) for path in removed)
+    assert {item["reason"] for item in report["removedPaths"]} == {"unused-worker-transformers-model"}
+    for path, data in before.items():
+        if path in removed:
+            assert not path.exists()
+        else:
+            assert path.read_bytes() == data
+    audited = [item for item in report["dependencyAudit"]["files"] if not item["retained"]]
+    assert {item["removalReason"] for item in audited} == {"unused-worker-transformers-model"}
+    assert prune_worker_runtime(tmp_path)["bytesRemoved"] == 0
+
+
+@pytest.mark.parametrize("invalid", ["version", "metadata", "config", "architecture", "backbone", "required-model"])
+def test_worker_transformers_pruning_checks_inputs_before_any_deletion(tmp_path, invalid):
+    import json
+    from semantica.bundle import prune_worker_runtime
+
+    package, metadata, config = _worker_transformers_fixture(tmp_path)
+    if invalid == "version":
+        metadata.write_text("Name: transformers\nVersion: 5.26.0\n")
+    elif invalid == "metadata":
+        metadata.unlink()
+    elif invalid == "config":
+        config.unlink()
+    elif invalid == "required-model":
+        (package / "models/rt_detr_v2/__init__.py").unlink()
+    else:
+        value = json.loads(config.read_text())
+        if invalid == "architecture":
+            value["architectures"] = ["AnotherModel"]
+        else:
+            value["backbone_config"]["model_type"] = "another_backbone"
+        config.write_text(json.dumps(value))
+    header = tmp_path / "python/include/Python.h"
+    header.parent.mkdir(parents=True)
+    header.write_text("preserve all inputs when closure is unknown")
+    before = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+    with pytest.raises(ValueError, match="[Tt]ransformers"):
+        prune_worker_runtime(tmp_path)
+    assert {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()} == before
+
+
+def test_worker_transformers_pruning_preserves_model_specific_licenses(tmp_path):
+    from semantica.bundle import prune_worker_runtime
+
+    package, _, _ = _worker_transformers_fixture(tmp_path)
+    notice = package / "models/bert/NOTICE"
+    notice.write_text("model-specific attribution")
+    prune_worker_runtime(tmp_path)
+    assert notice.read_text() == "model-specific attribution"
+    assert (package / "models/bert/__init__.py").is_file()
+    assert not (package / "models/llama").exists()
+@pytest.mark.parametrize("stdlib", ["lib/python3.12", "Lib"])
 def test_worker_prunes_development_payload_without_removing_shared_runtime(tmp_path, stdlib):
     from semantica.bundle import prune_worker_runtime
 
@@ -552,7 +682,8 @@ def test_worker_prunes_reviewed_wheel_development_files_only(tmp_path, stdlib):
     for name in removed | kept:
         path = site / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"Name: numpy\nVersion: 1\n" if name.endswith("/METADATA") else b"payload")
+        content = b"Name: numpy\nVersion: 1\n" if name.endswith("/METADATA") else b"payload"
+        path.write_bytes(content)
     report = prune_worker_runtime(tmp_path)
     assert all(not (site / name).exists() for name in removed)
     assert all((site / name).is_file() for name in kept)
@@ -563,6 +694,53 @@ def test_worker_prunes_reviewed_wheel_development_files_only(tmp_path, stdlib):
     prefix = f"python/{stdlib}/site-packages/"
     assert not rows[prefix + "numpy/__init__.pyi"]["retained"]
     assert rows[prefix + "numpy/__init__.pyi"]["removalReason"] == "type-checker-stub"
+    assert prune_worker_runtime(tmp_path)["bytesRemoved"] == 0
+
+
+@pytest.mark.parametrize("stdlib", ["lib/python3.12", "Lib"])
+def test_worker_prunes_additional_prebuilt_sources_without_touching_runtime_templates(tmp_path, stdlib):
+    from semantica.bundle import prune_worker_runtime
+
+    site = tmp_path / "python" / stdlib / "site-packages"
+    removed = {
+        "sklearn/svm/src/libsvm/svm.cpp", "sklearn/svm/src/liblinear/linear.h",
+        "sklearn/utils/src/MurmurHash3.cpp", "sklearn/neighbors/_binary_tree.pxi.tp",
+        "sklearn/metrics/_dist_metrics.pyx.tp", "sklearn/utils/_seq_dataset.pxd.tp",
+        "httptools/parser/parser.pyx", "httptools/parser/cparser.pxd",
+        "httptools/parser/parser.pyi", "markupsafe/_speedups.c",
+        "websockets/speedups.c", "websockets/speedups.pyi",
+        "tokenizers/__init__.pyi", "tokenizers/models/__init__.pyi",
+        "pyoxigraph/__init__.pyi", "pydantic_core/_pydantic_core.pyi",
+    }
+    kept = {
+        "sklearn/svm/_libsvm.so", "sklearn/svm/_liblinear.pyd",
+        "sklearn/svm/_base.py", "sklearn/utils/murmurhash.so",
+        "sklearn/datasets/data/iris.csv", "sklearn/runtime.py.tp",
+        "sklearn/svm/src/libsvm/LICENSE.h", "sklearn/svm/src/NOTICE.cpp",
+        "sklearn/licenses/NOTICE.pyx.tp", "sklearn/svm/src/libsvm/build.cmake",
+        "httptools/parser/parser.so", "httptools/parser/__init__.py",
+        "markupsafe/_speedups.pyd", "markupsafe/_native.py", "websockets/speedups.so",
+        "tokenizers/tokenizers.so", "tokenizers/py.typed", "tokenizers/models/__init__.py",
+        "pyoxigraph/pyoxigraph.pyd", "pydantic_core/_pydantic_core.so",
+        "pydantic_core/core_schema.py", "pydantic_core/licenses/LICENSE.pyi",
+        "numpy/f2py/src/fortranobject.c", "numpy/f2py/src/fortranobject.h",
+        "torch/_inductor/codegen/aoti_runtime/interface.cpp",
+        "torch/utils/benchmark/utils/valgrind_wrapper/valgrind.h",
+        "torchgen/packaged/ATen/templates/TensorBody.h", "rtree/include/spatialindex/SpatialIndex.h",
+        "vendor/build.pyx.tp", "vendor/code.cpp", "vendor/runtime.pyi",
+    }
+    for name in removed | kept:
+        path = site / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"payload")
+    report = prune_worker_runtime(tmp_path)
+    assert all(not (site / name).exists() for name in removed)
+    assert all((site / name).is_file() for name in kept)
+    assert report["bytesRemoved"] == len(removed) * len(b"payload")
+    assert {item["reason"] for item in report["removedPaths"]} == {
+        "type-checker-stub", "precompiled-extension-source"}
+    assert all(not item["retained"] and item["removalReason"] for item in
+               report["dependencyAudit"]["files"] if item["path"].split("site-packages/", 1)[1] in removed)
     assert prune_worker_runtime(tmp_path)["bytesRemoved"] == 0
 
 
