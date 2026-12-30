@@ -15,7 +15,6 @@ anyio==4.16.0
     #   httpx2
     #   openai
     #   starlette
-    #   watchfiles
 attrs==26.1.0
     # via
     #   jsonschema
@@ -40,7 +39,6 @@ click==8.5.1
     # via
     #   semantica (pyproject.toml)
     #   huggingface-hub
-    #   python-oxmsg
     #   uvicorn
 cloudpickle==3.1.3
     # via joblib
@@ -57,12 +55,8 @@ defusedxml==0.7.1
     #   semantica (pyproject.toml)
     #   docling-core
     #   docling-slim
-dill==0.4.1
-    # via multiprocess
 doclang==0.11.0
     # via docling-core
-docling==2.149.0
-    # via semantica (pyproject.toml)
 docling-core==2.110.0
     # via
     #   docling-parse
@@ -74,13 +68,9 @@ docling-ibm-models @ https://github.com/doncat99/docling-ibm-models/releases/dow
 docling-parse==7.29.1
     # via docling-slim
 docling-slim @ https://github.com/doncat99/docling/releases/download/ontoscience-docling-2.149.0.2/docling_slim-2.149.0+ontoscience.2-py3-none-any.whl#sha256=df686f3a8e0000a9f795d08e4b04164c6788a0370b8d47225496053f4c19bf79
-    # via
-    #   semantica (pyproject.toml)
-    #   docling
+    # via semantica (pyproject.toml)
 et-xmlfile==2.0.0
     # via openpyxl
-faker==40.69.0
-    # via polyfactory
 fastapi==0.168.1
     # via semantica (pyproject.toml)
 filelock==4.6.1
@@ -107,11 +97,9 @@ httpcore==1.0.9
 httpcore2==2.18.1
     # via httpx2
 httptools==0.9.0
-    # via uvicorn
+    # via semantica (pyproject.toml)
 httpx==0.28.1
-    # via
-    #   semantica (pyproject.toml)
-    #   docling-slim
+    # via semantica (pyproject.toml)
 httpx2==2.18.1
     # via
     #   huggingface-hub
@@ -154,8 +142,6 @@ lxml==6.2.1
     #   doclang
     #   python-docx
     #   python-pptx
-mail-parser==4.15.0
-    # via docling-slim
 markdown-it-py==4.3.0
     # via rich
 marko==2.2.6
@@ -164,12 +150,8 @@ markupsafe==3.0.4
     # via jinja2
 mdurl==0.1.2
     # via markdown-it-py
-mpire==2.10.2
-    # via semchunk
 mpmath==1.3.0
     # via sympy
-multiprocess==0.70.19
-    # via mpire
 narwhals==2.31.0
     # via scikit-learn
 networkx==3.7
@@ -242,8 +224,6 @@ nvidia-nvshmem-cu13==3.4.5
     # via torch
 nvidia-nvtx==13.0.85
     # via cuda-toolkit
-olefile==0.47
-    # via python-oxmsg
 omegaconf==2.4.0
     # via rapidocr
 onnxruntime-gpu==1.32.0
@@ -283,8 +263,6 @@ pillow==13.0.0
     #   torchvision
 pluggy==1.7.0
     # via docling-slim
-polyfactory==3.5.0
-    # via docling-slim
 protobuf==7.37.0
     # via
     #   semantica (pyproject.toml)
@@ -311,9 +289,7 @@ pydantic-settings==2.16.4
     #   docling-core
     #   docling-slim
 pygments==2.21.0
-    # via
-    #   mpire
-    #   rich
+    # via rich
 pylatexenc==2.11
     # via docling-slim
 pymupdf==1.28.2
@@ -333,13 +309,9 @@ python-docx==1.2.0
 python-dotenv==1.2.4
     # via
     #   semantica (pyproject.toml)
-    #   docling-slim
     #   pydantic-settings
-    #   uvicorn
 python-multipart==0.0.34
     # via semantica (pyproject.toml)
-python-oxmsg==0.0.2
-    # via docling-slim
 python-pptx==1.0.2
     # via docling-slim
 pyyaml==6.0.5
@@ -352,7 +324,6 @@ pyyaml==6.0.5
     #   omegaconf
     #   rapidocr
     #   transformers
-    #   uvicorn
 rapidocr==3.10.0
     # via
     #   semantica (pyproject.toml)
@@ -374,7 +345,6 @@ requests==2.34.2
 rich==15.0.0
     # via
     #   semantica (pyproject.toml)
-    #   docling-slim
     #   typer
 rpds-py==2026.9.1
     # via
@@ -394,8 +364,6 @@ scipy==1.18.1
     #   semantica (pyproject.toml)
     #   docling-slim
     #   scikit-learn
-semchunk==3.2.5
-    # via docling-core
 setuptools==84.2.1
     # via torch
 shapely==2.2.0
@@ -440,25 +408,12 @@ tqdm==4.70.1
     #   semantica (pyproject.toml)
     #   docling-slim
     #   huggingface-hub
-    #   mpire
     #   rapidocr
-    #   semchunk
     #   transformers
 transformers==5.25.0
     # via
     #   semantica (pyproject.toml)
-    #   docling-core
     #   docling-ibm-models
-tree-sitter==0.26.1
-    # via docling-core
-tree-sitter-c==0.24.2
-    # via docling-core
-tree-sitter-javascript==0.25.0
-    # via docling-core
-tree-sitter-python==0.25.0
-    # via docling-core
-tree-sitter-typescript==0.23.2
-    # via docling-core
 triton==3.8.0
     # via torch
 truststore==0.10.5
@@ -469,7 +424,6 @@ typer==0.27.3
     # via
     #   doclang
     #   docling-core
-    #   docling-slim
     #   transformers
 typing-extensions==4.16.0
     # via
@@ -481,12 +435,10 @@ typing-extensions==4.16.0
     #   huggingface-hub
     #   openai
     #   opentelemetry-api
-    #   polyfactory
     #   pydantic
     #   pydantic-core
     #   pydantic-settings
     #   python-docx
-    #   python-oxmsg
     #   python-pptx
     #   referencing
     #   starlette
@@ -504,13 +456,8 @@ urllib3==2.8.0
 uvicorn==0.57.0
     # via semantica (pyproject.toml)
 uvloop==0.24.0
-    # via uvicorn
-watchfiles==1.3.0
-    # via uvicorn
+    # via semantica (pyproject.toml)
 websockets==17.4
-    # via
-    #   semantica (pyproject.toml)
-    #   docling-slim
-    #   uvicorn
+    # via semantica (pyproject.toml)
 xlsxwriter==3.3.6
     # via python-pptx

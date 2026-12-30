@@ -33,19 +33,24 @@ Record the workflow URL, source revision, Release tag, every asset name and GitH
 
 ## Contributor dependency verification
 
-`docling` is the upstream meta-package; the fork's `docling-slim` wheel owns the
-`docling` Python modules. This is intentional, not two parsing implementations.
-Both `parse-docling` and `semantic-worker` select the hash-pinned fork wheel.
+`docling-slim` owns the `docling` Python modules. `parse-docling` selects the
+hash-pinned fork wheel with explicit `convert-core`, `format-pdf`, `models-local`,
+`feat-ocr-rapidocr`, `format-office` and `format-web` extras. All worker profiles
+reuse that declaration. Do not add the `docling` meta distribution: it enables
+`docling-slim[standard]` and restores unused extraction, chunking and email dependencies.
+Explorer retains its HTTP/loop accelerators explicitly, without Uvicorn reload dependencies.
 
-Use uv 0.10.10 (the CI pin). After changing dependencies, run `uv lock`, review the
-diff, and commit `uv.lock` together with `pyproject.toml`. CI's existing
+Use the universal CI resolver pinned in `.github/requirements/uv-tool.txt`
+(currently uv 0.13.7) for `uv.lock`. Native worker lock generation separately uses
+uv 0.10.10 as pinned in `semantic-worker-native.yml`. After changing dependencies,
+run `uv lock`, review the diff, and commit `uv.lock` together with `pyproject.toml`. CI's existing
 `uv lock --check` rejects stale resolution. Validate in a fresh environment:
 
 ```sh
 verification_env=$(mktemp -d /tmp/semantica-dependency-check.XXXXXX)
 uv lock --check
 UV_PROJECT_ENVIRONMENT="$verification_env/venv" uv sync --locked --extra semantic-worker --no-install-project --python 3.12
-"$verification_env/venv/bin/python" -c 'from importlib.metadata import version; from docling.models.stages.code_formula.native_formula import transcribe_native_fraction; assert version("docling") == "2.149.0"; assert version("docling-slim") == "2.149.0+ontoscience.2"; assert version("docling-ibm-models") == "4.0.4+ontoscience.4"; assert transcribe_native_fraction([]) is None'
+"$verification_env/venv/bin/python" -c 'from importlib.metadata import version; from docling.models.stages.code_formula.native_formula import transcribe_native_fraction; assert version("docling-slim") == "2.149.0+ontoscience.2"; assert version("docling-ibm-models") == "4.0.4+ontoscience.4"; assert transcribe_native_fraction([]) is None'
 ```
 
 An existing `.venv` is mutable local state, not proof of the current dependency

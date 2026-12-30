@@ -89,9 +89,9 @@ def test_parser_dependency_closure_tracks_selected_ort_without_rapidocr_requirem
     from importlib import metadata
     distributions = [SimpleNamespace(metadata={"Name": name}, requires=[],
         files=[Path(f"{name}/runtime.bin")], locate_file=lambda file: tmp_path / file)
-        for name in ("docling", "rapidocr", "blake3", "pandas", "onnxruntime-gpu")]
+        for name in ("docling-slim", "rapidocr", "blake3", "pandas", "onnxruntime-gpu")]
     monkeypatch.setattr(metadata, "distributions", lambda: distributions)
-    assert "onnxruntime-gpu/runtime.bin" in parser_dependency_files(tmp_path)
+    assert {"onnxruntime-gpu/runtime.bin", "docling-slim/runtime.bin"} <= parser_dependency_files(tmp_path)
 
 
 def test_acceleration_inventory_does_not_confuse_build_with_available_hardware(monkeypatch):

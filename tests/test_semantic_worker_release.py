@@ -244,7 +244,7 @@ def test_acceptance_checks_selected_package_versions():
     start = next(index for index, node in enumerate(tree.body)
                  if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == "selected_packages" for target in node.targets))
     check = compile(ast.Module(body=tree.body[start:start + 2], type_ignores=[]), str(SCRIPT), "exec")
-    selected = {"docling": "2.149.0", "docling-slim": "2.149.0+ontoscience.1", "docling-ibm-models": "4.0.4+ontoscience.3"}
+    selected = {"docling-slim": "2.149.0+ontoscience.2", "docling-ibm-models": "4.0.4+ontoscience.4"}
     scope = {"release": {"packages": list(selected.items())}, "version": selected.__getitem__}
     exec(check, scope)
     with pytest.raises(AssertionError, match="docling-slim"):

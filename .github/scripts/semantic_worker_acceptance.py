@@ -85,7 +85,7 @@ assert Path(sys.executable).is_relative_to(root)
 assert "semantica" in str(parse_source.__code__.co_filename)
 assert Path(parse_source.__code__.co_filename).is_relative_to(root)
 selected_packages = dict(release["packages"])
-for package in ("docling", "docling-slim", "docling-ibm-models"):
+for package in ("docling-slim", "docling-ibm-models"):
     assert version(package) == selected_packages[package], package
 assert not any("pdfium" in name.lower() for name in selected_packages)
 assert not any("pdfium" in dist.metadata["Name"].lower() for dist in distributions())

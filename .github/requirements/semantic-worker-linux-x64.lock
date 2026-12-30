@@ -24,7 +24,6 @@ anyio==4.15.1
     #   httpx2
     #   openai
     #   starlette
-    #   watchfiles
 attrs==26.1.0
     # via
     #   -c .github/requirements/semantic-worker-linux-x64.lock
@@ -59,7 +58,6 @@ click==8.5.0
     #   -c .github/requirements/semantic-worker-linux-x64.lock
     #   semantica (pyproject.toml)
     #   huggingface-hub
-    #   python-oxmsg
     #   uvicorn
 cloudpickle==3.1.2
     # via
@@ -75,18 +73,10 @@ defusedxml==0.7.1
     #   semantica (pyproject.toml)
     #   docling-core
     #   docling-slim
-dill==0.4.1
-    # via
-    #   -c .github/requirements/semantic-worker-linux-x64.lock
-    #   multiprocess
 doclang==0.9.0
     # via
     #   -c .github/requirements/semantic-worker-linux-x64.lock
     #   docling-core
-docling==2.149.0
-    # via
-    #   -c .github/requirements/semantic-worker-linux-x64.lock
-    #   semantica (pyproject.toml)
 docling-core==2.106.0
     # via
     #   -c .github/requirements/semantic-worker-linux-x64.lock
@@ -105,15 +95,10 @@ docling-slim @ https://github.com/doncat99/docling/releases/download/ontoscience
     # via
     #   -c .github/requirements/semantic-worker-linux-x64.lock
     #   semantica (pyproject.toml)
-    #   docling
 et-xmlfile==2.0.0
     # via
     #   -c .github/requirements/semantic-worker-linux-x64.lock
     #   openpyxl
-faker==40.39.0
-    # via
-    #   -c .github/requirements/semantic-worker-linux-x64.lock
-    #   polyfactory
 fastapi==0.162.0
     # via
     #   -c .github/requirements/semantic-worker-linux-x64.lock
@@ -157,12 +142,11 @@ httpcore2==2.16.0
 httptools==0.9.0
     # via
     #   -c .github/requirements/semantic-worker-linux-x64.lock
-    #   uvicorn
+    #   semantica (pyproject.toml)
 httpx==0.28.1
     # via
     #   -c .github/requirements/semantic-worker-linux-x64.lock
     #   semantica (pyproject.toml)
-    #   docling-slim
 httpx2==2.16.0
     # via
     #   -c .github/requirements/semantic-worker-linux-x64.lock
@@ -227,10 +211,6 @@ lxml==6.1.3
     #   doclang
     #   python-docx
     #   python-pptx
-mail-parser==4.6.5
-    # via
-    #   -c .github/requirements/semantic-worker-linux-x64.lock
-    #   docling-slim
 markdown-it-py==4.2.0
     # via
     #   -c .github/requirements/semantic-worker-linux-x64.lock
@@ -247,18 +227,10 @@ mdurl==0.1.2
     # via
     #   -c .github/requirements/semantic-worker-linux-x64.lock
     #   markdown-it-py
-mpire==2.10.2
-    # via
-    #   -c .github/requirements/semantic-worker-linux-x64.lock
-    #   semchunk
 mpmath==1.3.0
     # via
     #   -c .github/requirements/semantic-worker-linux-x64.lock
     #   sympy
-multiprocess==0.70.19
-    # via
-    #   -c .github/requirements/semantic-worker-linux-x64.lock
-    #   mpire
 narwhals==2.28.0
     # via
     #   -c .github/requirements/semantic-worker-linux-x64.lock
@@ -285,10 +257,6 @@ numpy==2.5.3
     #   shapely
     #   torchvision
     #   transformers
-olefile==0.47
-    # via
-    #   -c .github/requirements/semantic-worker-linux-x64.lock
-    #   python-oxmsg
 omegaconf==2.3.1
     # via
     #   -c .github/requirements/semantic-worker-linux-x64.lock
@@ -343,10 +311,6 @@ pluggy==1.6.0
     # via
     #   -c .github/requirements/semantic-worker-linux-x64.lock
     #   docling-slim
-polyfactory==3.3.0
-    # via
-    #   -c .github/requirements/semantic-worker-linux-x64.lock
-    #   docling-slim
 protobuf==7.36.2
     # via
     #   -c .github/requirements/semantic-worker-linux-x64.lock
@@ -383,7 +347,6 @@ pydantic-settings==2.15.0
 pygments==2.21.0
     # via
     #   -c .github/requirements/semantic-worker-linux-x64.lock
-    #   mpire
     #   rich
 pylatexenc==2.11
     # via
@@ -415,17 +378,11 @@ python-dotenv==1.2.3
     # via
     #   -c .github/requirements/semantic-worker-linux-x64.lock
     #   semantica (pyproject.toml)
-    #   docling-slim
     #   pydantic-settings
-    #   uvicorn
 python-multipart==0.0.32
     # via
     #   -c .github/requirements/semantic-worker-linux-x64.lock
     #   semantica (pyproject.toml)
-python-oxmsg==0.0.2
-    # via
-    #   -c .github/requirements/semantic-worker-linux-x64.lock
-    #   docling-slim
 python-pptx==1.0.2
     # via
     #   -c .github/requirements/semantic-worker-linux-x64.lock
@@ -441,7 +398,6 @@ pyyaml==6.0.3
     #   omegaconf
     #   rapidocr
     #   transformers
-    #   uvicorn
 rapidocr==3.10.0
     # via
     #   -c .github/requirements/semantic-worker-linux-x64.lock
@@ -471,7 +427,6 @@ rich==15.0.0
     # via
     #   -c .github/requirements/semantic-worker-linux-x64.lock
     #   semantica (pyproject.toml)
-    #   docling-slim
     #   typer
 rpds-py==2026.6.3
     # via
@@ -498,10 +453,6 @@ scipy==1.18.1
     #   semantica (pyproject.toml)
     #   docling-slim
     #   scikit-learn
-semchunk==3.2.5
-    # via
-    #   -c .github/requirements/semantic-worker-linux-x64.lock
-    #   docling-core
 setuptools==84.0.0
     # via
     #   -c .github/requirements/semantic-worker-linux-x64.lock
@@ -575,36 +526,13 @@ tqdm==4.70.1
     #   semantica (pyproject.toml)
     #   docling-slim
     #   huggingface-hub
-    #   mpire
     #   rapidocr
-    #   semchunk
     #   transformers
 transformers==5.25.0
     # via
     #   -c .github/requirements/semantic-worker-linux-x64.lock
     #   semantica (pyproject.toml)
-    #   docling-core
     #   docling-ibm-models
-tree-sitter==0.26.0
-    # via
-    #   -c .github/requirements/semantic-worker-linux-x64.lock
-    #   docling-core
-tree-sitter-c==0.24.2
-    # via
-    #   -c .github/requirements/semantic-worker-linux-x64.lock
-    #   docling-core
-tree-sitter-javascript==0.25.0
-    # via
-    #   -c .github/requirements/semantic-worker-linux-x64.lock
-    #   docling-core
-tree-sitter-python==0.25.0
-    # via
-    #   -c .github/requirements/semantic-worker-linux-x64.lock
-    #   docling-core
-tree-sitter-typescript==0.23.2
-    # via
-    #   -c .github/requirements/semantic-worker-linux-x64.lock
-    #   docling-core
 truststore==0.10.5
     # via
     #   -c .github/requirements/semantic-worker-linux-x64.lock
@@ -615,7 +543,6 @@ typer==0.26.8
     #   -c .github/requirements/semantic-worker-linux-x64.lock
     #   doclang
     #   docling-core
-    #   docling-slim
     #   transformers
 typing-extensions==4.16.0
     # via
@@ -628,11 +555,9 @@ typing-extensions==4.16.0
     #   huggingface-hub
     #   openai
     #   opentelemetry-api
-    #   polyfactory
     #   pydantic
     #   pydantic-core
     #   python-docx
-    #   python-oxmsg
     #   python-pptx
     #   referencing
     #   starlette
@@ -655,17 +580,11 @@ uvicorn==0.54.0
 uvloop==0.23.0
     # via
     #   -c .github/requirements/semantic-worker-linux-x64.lock
-    #   uvicorn
-watchfiles==1.3.0
-    # via
-    #   -c .github/requirements/semantic-worker-linux-x64.lock
-    #   uvicorn
+    #   semantica (pyproject.toml)
 websockets==16.1.1
     # via
     #   -c .github/requirements/semantic-worker-linux-x64.lock
     #   semantica (pyproject.toml)
-    #   docling-slim
-    #   uvicorn
 xlsxwriter==3.2.9
     # via
     #   -c .github/requirements/semantic-worker-linux-x64.lock

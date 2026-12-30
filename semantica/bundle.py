@@ -206,7 +206,7 @@ def parser_dependency_files(root: Path) -> set[str]:
     from packaging.requirements import Requirement
     from packaging.utils import canonicalize_name
     installed = {canonicalize_name(d.metadata["Name"]): d for d in metadata.distributions()}
-    pending = ["docling", "rapidocr", "blake3", "pandas"]
+    pending = ["docling-slim", "rapidocr", "blake3", "pandas"]
     # RapidOCR does not require an ORT distribution: the selected worker extra owns it.
     pending.extend(name for name in ("onnxruntime", "onnxruntime-gpu", "onnxruntime-directml") if name in installed)
     seen, files = set(), set()

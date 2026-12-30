@@ -20,7 +20,6 @@ anyio==4.15.1
     #   httpx2
     #   openai
     #   starlette
-    #   watchfiles
 attrs==26.1.0
     # via
     #   -c .github/requirements/semantic-worker-win-x64-directml.lock
@@ -55,7 +54,6 @@ click==8.5.0
     #   -c .github/requirements/semantic-worker-win-x64-directml.lock
     #   semantica (pyproject.toml)
     #   huggingface-hub
-    #   python-oxmsg
     #   uvicorn
 cloudpickle==3.1.2
     # via
@@ -77,18 +75,10 @@ defusedxml==0.7.1
     #   semantica (pyproject.toml)
     #   docling-core
     #   docling-slim
-dill==0.4.1
-    # via
-    #   -c .github/requirements/semantic-worker-win-x64-directml.lock
-    #   multiprocess
 doclang==0.9.0
     # via
     #   -c .github/requirements/semantic-worker-win-x64-directml.lock
     #   docling-core
-docling==2.149.0
-    # via
-    #   -c .github/requirements/semantic-worker-win-x64-directml.lock
-    #   semantica (pyproject.toml)
 docling-core==2.106.0
     # via
     #   -c .github/requirements/semantic-worker-win-x64-directml.lock
@@ -107,15 +97,10 @@ docling-slim @ https://github.com/doncat99/docling/releases/download/ontoscience
     # via
     #   -c .github/requirements/semantic-worker-win-x64-directml.lock
     #   semantica (pyproject.toml)
-    #   docling
 et-xmlfile==2.0.0
     # via
     #   -c .github/requirements/semantic-worker-win-x64-directml.lock
     #   openpyxl
-faker==40.43.0
-    # via
-    #   -c .github/requirements/semantic-worker-win-x64-directml.lock
-    #   polyfactory
 fastapi==0.162.0
     # via
     #   -c .github/requirements/semantic-worker-win-x64-directml.lock
@@ -159,12 +144,11 @@ httpcore2==2.16.0
 httptools==0.9.0
     # via
     #   -c .github/requirements/semantic-worker-win-x64-directml.lock
-    #   uvicorn
+    #   semantica (pyproject.toml)
 httpx==0.28.1
     # via
     #   -c .github/requirements/semantic-worker-win-x64-directml.lock
     #   semantica (pyproject.toml)
-    #   docling-slim
 httpx2==2.16.0
     # via
     #   -c .github/requirements/semantic-worker-win-x64-directml.lock
@@ -229,10 +213,6 @@ lxml==6.1.3
     #   doclang
     #   python-docx
     #   python-pptx
-mail-parser==4.8.0
-    # via
-    #   -c .github/requirements/semantic-worker-win-x64-directml.lock
-    #   docling-slim
 markdown-it-py==4.2.0
     # via
     #   -c .github/requirements/semantic-worker-win-x64-directml.lock
@@ -249,18 +229,10 @@ mdurl==0.1.2
     # via
     #   -c .github/requirements/semantic-worker-win-x64-directml.lock
     #   markdown-it-py
-mpire==2.10.2
-    # via
-    #   -c .github/requirements/semantic-worker-win-x64-directml.lock
-    #   semchunk
 mpmath==1.3.0
     # via
     #   -c .github/requirements/semantic-worker-win-x64-directml.lock
     #   sympy
-multiprocess==0.70.19
-    # via
-    #   -c .github/requirements/semantic-worker-win-x64-directml.lock
-    #   mpire
 narwhals==2.28.0
     # via
     #   -c .github/requirements/semantic-worker-win-x64-directml.lock
@@ -287,10 +259,6 @@ numpy==2.5.4
     #   shapely
     #   torchvision
     #   transformers
-olefile==0.47
-    # via
-    #   -c .github/requirements/semantic-worker-win-x64-directml.lock
-    #   python-oxmsg
 omegaconf==2.4.0
     # via
     #   -c .github/requirements/semantic-worker-win-x64-directml.lock
@@ -345,10 +313,6 @@ pluggy==1.7.0
     # via
     #   -c .github/requirements/semantic-worker-win-x64-directml.lock
     #   docling-slim
-polyfactory==3.5.0
-    # via
-    #   -c .github/requirements/semantic-worker-win-x64-directml.lock
-    #   docling-slim
 protobuf==7.36.2
     # via
     #   -c .github/requirements/semantic-worker-win-x64-directml.lock
@@ -385,7 +349,6 @@ pydantic-settings==2.16.1
 pygments==2.21.0
     # via
     #   -c .github/requirements/semantic-worker-win-x64-directml.lock
-    #   mpire
     #   rich
 pylatexenc==2.11
     # via
@@ -417,17 +380,11 @@ python-dotenv==1.2.4
     # via
     #   -c .github/requirements/semantic-worker-win-x64-directml.lock
     #   semantica (pyproject.toml)
-    #   docling-slim
     #   pydantic-settings
-    #   uvicorn
 python-multipart==0.0.33
     # via
     #   -c .github/requirements/semantic-worker-win-x64-directml.lock
     #   semantica (pyproject.toml)
-python-oxmsg==0.0.2
-    # via
-    #   -c .github/requirements/semantic-worker-win-x64-directml.lock
-    #   docling-slim
 python-pptx==1.0.2
     # via
     #   -c .github/requirements/semantic-worker-win-x64-directml.lock
@@ -436,7 +393,6 @@ pywin32==312
     # via
     #   -c .github/requirements/semantic-worker-win-x64-directml.lock
     #   docling-parse
-    #   mpire
 pyyaml==6.0.3
     # via
     #   -c .github/requirements/semantic-worker-win-x64-directml.lock
@@ -448,7 +404,6 @@ pyyaml==6.0.3
     #   omegaconf
     #   rapidocr
     #   transformers
-    #   uvicorn
 rapidocr==3.10.0
     # via
     #   -c .github/requirements/semantic-worker-win-x64-directml.lock
@@ -478,7 +433,6 @@ rich==15.0.0
     # via
     #   -c .github/requirements/semantic-worker-win-x64-directml.lock
     #   semantica (pyproject.toml)
-    #   docling-slim
     #   typer
 rpds-py==2026.9.1
     # via
@@ -505,10 +459,6 @@ scipy==1.18.1
     #   semantica (pyproject.toml)
     #   docling-slim
     #   scikit-learn
-semchunk==3.2.5
-    # via
-    #   -c .github/requirements/semantic-worker-win-x64-directml.lock
-    #   docling-core
 setuptools==84.2.1
     # via
     #   -c .github/requirements/semantic-worker-win-x64-directml.lock
@@ -583,36 +533,13 @@ tqdm==4.70.1
     #   semantica (pyproject.toml)
     #   docling-slim
     #   huggingface-hub
-    #   mpire
     #   rapidocr
-    #   semchunk
     #   transformers
 transformers==5.25.0
     # via
     #   -c .github/requirements/semantic-worker-win-x64-directml.lock
     #   semantica (pyproject.toml)
-    #   docling-core
     #   docling-ibm-models
-tree-sitter==0.26.0
-    # via
-    #   -c .github/requirements/semantic-worker-win-x64-directml.lock
-    #   docling-core
-tree-sitter-c==0.24.2
-    # via
-    #   -c .github/requirements/semantic-worker-win-x64-directml.lock
-    #   docling-core
-tree-sitter-javascript==0.25.0
-    # via
-    #   -c .github/requirements/semantic-worker-win-x64-directml.lock
-    #   docling-core
-tree-sitter-python==0.25.0
-    # via
-    #   -c .github/requirements/semantic-worker-win-x64-directml.lock
-    #   docling-core
-tree-sitter-typescript==0.23.2
-    # via
-    #   -c .github/requirements/semantic-worker-win-x64-directml.lock
-    #   docling-core
 truststore==0.10.5
     # via
     #   -c .github/requirements/semantic-worker-win-x64-directml.lock
@@ -623,7 +550,6 @@ typer==0.26.8
     #   -c .github/requirements/semantic-worker-win-x64-directml.lock
     #   doclang
     #   docling-core
-    #   docling-slim
     #   transformers
 typing-extensions==4.16.0
     # via
@@ -636,12 +562,10 @@ typing-extensions==4.16.0
     #   huggingface-hub
     #   openai
     #   opentelemetry-api
-    #   polyfactory
     #   pydantic
     #   pydantic-core
     #   pydantic-settings
     #   python-docx
-    #   python-oxmsg
     #   python-pptx
     #   referencing
     #   starlette
@@ -656,7 +580,6 @@ typing-inspection==0.4.4
 tzdata==2026.5
     # via
     #   -c .github/requirements/semantic-worker-win-x64-directml.lock
-    #   faker
     #   pandas
     #   python-dateutil
 urllib3==2.8.0
@@ -667,16 +590,10 @@ uvicorn==0.54.0
     # via
     #   -c .github/requirements/semantic-worker-win-x64-directml.lock
     #   semantica (pyproject.toml)
-watchfiles==1.3.0
-    # via
-    #   -c .github/requirements/semantic-worker-win-x64-directml.lock
-    #   uvicorn
 websockets==16.1.1
     # via
     #   -c .github/requirements/semantic-worker-win-x64-directml.lock
     #   semantica (pyproject.toml)
-    #   docling-slim
-    #   uvicorn
 xlsxwriter==3.3.0
     # via
     #   -c .github/requirements/semantic-worker-win-x64-directml.lock

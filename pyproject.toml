@@ -112,7 +112,9 @@ documents = [
   "lxml>=6.1.1",
   "beautifulsoup4>=4.15.0"
 ]
-parse-docling = ["docling==2.149.0", "docling-slim @ https://github.com/doncat99/docling/releases/download/ontoscience-docling-2.149.0.2/docling_slim-2.149.0+ontoscience.2-py3-none-any.whl#sha256=df686f3a8e0000a9f795d08e4b04164c6788a0370b8d47225496053f4c19bf79", "docling-ibm-models @ https://github.com/doncat99/docling-ibm-models/releases/download/ontoscience-models-4.0.4.4/docling_ibm_models-4.0.4+ontoscience.4-py3-none-any.whl#sha256=e11b98a2bba97b1a84aaa57664f35fa676333fec7e1c0c312a619f6b6eb99e76"]
+# Select converter features explicitly. The docling meta package enables
+# standard (VLM extraction, chunking and email readers) again if installed.
+parse-docling = ["docling-slim[convert-core,format-pdf,models-local,feat-ocr-rapidocr,format-office,format-web] @ https://github.com/doncat99/docling/releases/download/ontoscience-docling-2.149.0.2/docling_slim-2.149.0+ontoscience.2-py3-none-any.whl#sha256=df686f3a8e0000a9f795d08e4b04164c6788a0370b8d47225496053f4c19bf79", "docling-ibm-models @ https://github.com/doncat99/docling-ibm-models/releases/download/ontoscience-models-4.0.4.4/docling_ibm_models-4.0.4+ontoscience.4-py3-none-any.whl#sha256=e11b98a2bba97b1a84aaa57664f35fa676333fec7e1c0c312a619f6b6eb99e76"]
 # PyMuPDF powers the single native PDFParser (AGPL/commercial dependency).
 parse-pdf = ["pymupdf>=1.28.2,<1.29"]
 
@@ -130,7 +132,7 @@ semantic-worker-directml = [
   "onnxruntime-directml>=1.24.4; sys_platform == 'win32'",
 ]
 semantic-worker-common = [
-  "semantica[explorer,tripletstore-oxigraph]",
+  "semantica[explorer,tripletstore-oxigraph,parse-docling]",
   "psutil>=7.2.2",
   "sqlite-vec==0.1.9",
   "openai==3.37.0",
@@ -140,9 +142,6 @@ semantic-worker-common = [
   "openpyxl>=3.1.5",
   "lxml>=6.1.1",
   "beautifulsoup4>=4.15.0",
-  "docling==2.149.0; python_version >= '3.10'",
-  "docling-slim @ https://github.com/doncat99/docling/releases/download/ontoscience-docling-2.149.0.2/docling_slim-2.149.0+ontoscience.2-py3-none-any.whl#sha256=df686f3a8e0000a9f795d08e4b04164c6788a0370b8d47225496053f4c19bf79 ; python_version >= '3.10'",
-  "docling-ibm-models @ https://github.com/doncat99/docling-ibm-models/releases/download/ontoscience-models-4.0.4.4/docling_ibm_models-4.0.4+ontoscience.4-py3-none-any.whl#sha256=e11b98a2bba97b1a84aaa57664f35fa676333fec7e1c0c312a619f6b6eb99e76 ; python_version >= '3.10'",
   "pymupdf>=1.28.2,<1.29",
   # RapidOCR 3.10 uses the headless OpenCV distribution on every worker target.
   "rapidocr==3.10.0",
@@ -317,7 +316,10 @@ explorer = [
   "scikit-learn>=1.7.2",
   "fastapi>=0.109.2",
   "starlette>=0.53.0",
-  "uvicorn[standard]>=0.22.0",
+  # Preserve the production HTTP/event-loop paths without reload-only watchfiles.
+  "uvicorn>=0.22.0",
+  "httptools>=0.8.0",
+  "uvloop>=0.15.1; sys_platform != 'win32' and sys_platform != 'cygwin' and platform_python_implementation != 'PyPy'",
   "websockets>=15.0.1",
   "python-multipart>=0.0.7",
   "defusedxml>=0.7.1"
