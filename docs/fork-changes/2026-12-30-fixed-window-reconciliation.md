@@ -37,3 +37,9 @@ Artifact qualification and real profile application remain pending publication.
 
 Keep: this is offline maintenance at the native ledger owner, with no alternate
 extraction algorithm. Reassess against future upstream durable-plan recovery.
+
+Follow-up: re-entry also recognizes completed current fixed subwindows after
+extraction has advanced. A focused regression first demonstrated that checking
+only original parser windows incorrectly classified this as partial evidence.
+Both original and native fixed ranges now verify their native completion;
+interrupted exact current tasks retain attempts and admitted budgets too.

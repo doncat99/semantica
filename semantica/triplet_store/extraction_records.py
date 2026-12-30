@@ -697,6 +697,7 @@ class ExtractionRecords:
         """
         from ..semantic_publication_builder import _planned_extraction_windows, _extraction_work_unit_id
         from ..semantic_artifact_schema import stable_digest
+        from itertools import chain
         node = cls._work_plan_node(owner, binding, formula)
         graph = cls._plan_graph(owner, binding['project'])
         with owner._publication_lock:
@@ -705,13 +706,13 @@ class ExtractionRecords:
                 raise ProcessingError('Selected extraction plan is missing')
             units = saved['units']
             by_id = {unit['id']: unit for unit in units}
-            accepted = []
-            for start, end in windows.ranges:
+            accepted = set()
+            for start, end in chain(windows.ranges, _planned_extraction_windows(windows).ranges):
                 if cancelled():
                     raise ProcessingError('Fixed extraction reconciliation cancelled')
                 if cls.window_completion(owner, {**binding, 'window_start': start,
                         'window_end': end}, formula) is not None:
-                    accepted.append((start, end))
+                    accepted.add((start, end))
             def covered(unit):
                 return any(start <= unit['start'] < unit['end'] <= end for start, end in accepted)
             gaps = [dict(workUnitId=unit['id'], reason='PARTIAL_ACCEPTED_WINDOW')
@@ -727,7 +728,7 @@ class ExtractionRecords:
                 identity = _extraction_work_unit_id(binding, start, end, context)
                 old = by_id.get(identity)
                 if old is not None and not old.get('parentId') and not old.get('children') and old['status'] in {
-                        'queued', 'running', 'retrying', 'failed'} and old.get('requestBudget'):
+                        'queued', 'running', 'retrying', 'failed', 'interrupted'} and old.get('requestBudget'):
                     replacement.append(old)
                 else:
                     replacement.append(dict(id=identity, start=start, end=end, contextDigest=context,

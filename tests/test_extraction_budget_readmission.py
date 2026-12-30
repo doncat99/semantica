@@ -166,6 +166,12 @@ def test_fixed_reconciliation_is_offline_atomic_and_retains_completed_windows(tm
         assert [(u['start'],u['end']) for u in queued] == [(6,4102),(4102,8198),(8198,9000)]
         assert all(u['depth'] == 0 and not u.get('parentId') and u['requestBudget'] == budget for u in queued)
         assert reconcile(execute=True)['plans'] == 0
+        completed = deepcopy(queued[0])
+        completed['status'] = 'succeeded'
+        ExtractionRecords.work_plan(owner, binding, False, dict(units=[completed]), expected=dict(units=after))
+        monkeypatch.setattr(ExtractionRecords, 'window_completion', staticmethod(
+            lambda _o,b,_f: ['accepted'] if (b['window_start'],b['window_end']) in {(0,6),(6,4102)} else None))
+        assert reconcile(execute=True)['plans'] == 0
 
 
 def test_fixed_reconciliation_refuses_to_repeat_partial_paid_batches(tmp_path, monkeypatch):
