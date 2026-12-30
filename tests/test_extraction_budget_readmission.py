@@ -57,6 +57,8 @@ def test_readmission_replays_wrong_record_registration_preserving_actual_paid_wo
 
 def test_readmission_backup_failure_and_reentry_do_not_touch_receipts(tmp_path, monkeypatch):
     text, binding, units = fixture(monkeypatch)
+    # Historical append order differs from the indexed reader's canonical order.
+    units.reverse()
     budget = pipeline._model_request_budget(SimpleNamespace(context_window_tokens=10000, max_output_tokens=1000))
     with closing(OxigraphStore(tmp_path/'store')) as owner:
         ox = owner._oxigraph

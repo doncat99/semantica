@@ -678,7 +678,9 @@ class ExtractionRecords:
                 cls._write_work_units(owner, node, graph,
                     [(cls._unit_node(owner, node, u['id']), u) for u in recovered],
                     unit_count=len(recovered), remove_old=True)
-                if cls.work_plan(owner, binding, formula) != dict(units=recovered):
+                saved = cls.work_plan(owner, binding, formula)
+                if (saved is None or {u['id']: u for u in saved['units']} !=
+                        {u['id']: u for u in recovered}):
                     raise ProcessingError('Extraction budget readmission postcondition failed')
             return dict(targetRevision=cls.work_plan_revision, plans=int(changed),
                 gaps=gaps, manifest=[report] if changed else [], executed=execute)

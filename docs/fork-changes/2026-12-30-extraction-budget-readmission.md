@@ -38,3 +38,10 @@ No upstream merge is included. This repairs fork-owned extraction recovery;
 future upstream merges must retain the native ledger/replay ownership and
 separate-process acceptance. Immutable artifact qualification, customer
 maintenance and full App verification remain pending at this source commit.
+
+Pre-publication follow-up: actual CFA inspection showed append order differs
+from the indexed reader's canonical order. A reversed-order regression reproduced
+a false postcondition failure after an otherwise correct write. Postconditions
+now compare exact identity-to-payload maps, preserving every field without
+treating storage enumeration order as business identity. No customer write had
+occurred; the superseded artifact build was canceled before maintenance.
