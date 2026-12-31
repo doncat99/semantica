@@ -217,29 +217,23 @@ def test_cycle_is_bounded_without_recursion_or_pickle():
     assert caught.value.processing_context["reason"] == "input_limit"
 
 
-def test_parent_memory_is_checked_before_serialization(monkeypatch):
-    """An over-budget builder must not serialize/spawn another full graph."""
+def test_existing_parent_baseline_is_not_charged_to_operation(monkeypatch):
+    """A retained project snapshot is not charged to the child operation."""
     import psutil
     from types import SimpleNamespace
     parent_type = psutil.Process
     monkeypatch.setattr(parent_type, 'memory_info', lambda self: SimpleNamespace(rss=256 * 1024**2))
-    spawned = []
-    monkeypatch.setattr(subprocess, 'Popen', lambda *args, **kwargs: spawned.append(args))
-    with pytest.raises(ProcessingError) as caught:
-        ParallelismManager().execute_isolated_task(
-            Task('parent-budget', sum, ([1, 2, 3],)), timeout_seconds=10,
-            max_rss_bytes=128 * 1024**2)
-    assert caught.value.processing_context['reason'] == 'memory'
-    assert spawned == []
+    assert ParallelismManager().execute_isolated_task(
+        Task('parent-baseline', sum, ([1, 2, 3],)), timeout_seconds=10,
+        max_rss_bytes=512 * 1024**2) == 6
 
 
-def test_parent_and_child_share_the_operation_budget(monkeypatch):
+def test_operation_budget_charges_memory_added_after_baseline(monkeypatch):
     import psutil
     from types import SimpleNamespace
-    # Neither process individually exceeds the budget; their sum does.
+    # The mocked child is part of the operation; the parent's pre-existing
+    # baseline is not charged a second time.
     monkeypatch.setattr(psutil.Process, 'memory_info', lambda self: SimpleNamespace(rss=80 * 1024**2))
-    with pytest.raises(ProcessingError) as caught:
-        ParallelismManager().execute_isolated_task(
-            Task('combined-budget', time.sleep, (1,)), timeout_seconds=10,
-            max_rss_bytes=128 * 1024**2)
-    assert caught.value.processing_context['reason'] == 'memory'
+    assert ParallelismManager().execute_isolated_task(
+        Task('combined-budget', time.sleep, (.1,)), timeout_seconds=10,
+        max_rss_bytes=128 * 1024**2) is None

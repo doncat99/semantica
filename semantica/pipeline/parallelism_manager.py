@@ -269,6 +269,13 @@ class ParallelismManager:
             raise failure("monitor") from error
         worker = None
         next_memory_check = 0
+        # The build worker may already retain a complete project snapshot.
+        # Charge this operation for memory it adds, rather than rejecting it
+        # because of the caller's pre-existing baseline.
+        try:
+            baseline_rss = parent.memory_info().rss
+        except psutil.Error as error:
+            raise failure("monitor") from error
 
         def check(*, force_memory=False):
             nonlocal next_memory_check
@@ -293,8 +300,19 @@ class ParallelismManager:
                             pass
                 except psutil.Error as error:
                     raise failure("monitor") from error
-                if rss > max_rss_bytes:
-                    raise failure("memory")
+                operation_rss = max(0, rss - baseline_rss)
+                if operation_rss > max_rss_bytes:
+                    raise ProcessingError(
+                        "isolated task failed: memory",
+                        processing_context={
+                            "task_id": task.task_id,
+                            "reason": "memory",
+                            "baseline_rss_bytes": baseline_rss,
+                            "observed_rss_bytes": rss,
+                            "operation_rss_bytes": operation_rss,
+                            "max_rss_bytes": max_rss_bytes,
+                        },
+                    )
 
         check(force_memory=True)
         if type(task.handler) not in (types.FunctionType, types.BuiltinFunctionType, type):
