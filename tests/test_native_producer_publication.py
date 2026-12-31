@@ -62,8 +62,16 @@ def test_topic_publication_fails_closed_on_unmapped_citations(tmp_path, missing)
     store.close()
 
 
-def test_actual_model_build_publishes_ready_native_references_without_aggregate(tmp_path):
+def test_actual_model_build_publishes_ready_native_references_without_aggregate(tmp_path, monkeypatch):
+    from semantica import semantic_publication_builder as builder
+    classify = builder._classify_source
+    configured = []
+    def observe(*args, **kwargs):
+        configured.append(kwargs['parallelism'])
+        return classify(*args, **kwargs)
+    monkeypatch.setattr(builder, '_classify_source', observe)
     result = build_child(tmp_path, stop_before_publication=False)
+    assert configured == [16], 'build must forward its configured parallelism to classification'
     assert set(result) == {'publication', 'semantic_store', 'model_receipts', 'native_indexes', 'completion_input'}
     assert result['completion_input'].startswith('sha256:')
     assert result['publication']['state'] == 'ready'

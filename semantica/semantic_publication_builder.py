@@ -2202,6 +2202,7 @@ def _classify_source(
     *,
     on_batch_progress: Any = None,
     planned_batches: list[tuple[list[str], str]] | None = None,
+    parallelism: int = 1,
 ) -> tuple[SourceClassification | None, list[ModelReceipt]]:
     planned = planned_batches
     native = _native_build.get()
@@ -2234,20 +2235,58 @@ def _classify_source(
     total_batches = len(planned)
     if on_batch_progress is not None:
         on_batch_progress(0, total_batches)
-    for completed_batches, (identities, context_digest) in enumerate(planned, start=1):
+    drain = _BuildDrain()
+    completion_lock = threading.Lock()
+    completed_batches = 0
+    batch_outputs = {}
+
+    def classify_batch(batch):
+        identities, context_digest = batch
+        drain.check()
         selected = ({span.id: span for span in passages.select(identities)}
             if by_id is None else by_id)
         if any(identity not in selected for identity in identities):
             raise SemanticArtifactError('classification evidence address missing')
-        partial, batch_receipts = _classify_source_batch({**built,
+        # Each task owns its operation references; durable records/cache retain
+        # their existing owners. Shared source collections are reduced only
+        # after all tasks settle, in the original plan order.
+        batch_built = {**built,
+            'native_operations': [], 'native_classification_bindings': {},
             "classification_context_digest": context_digest,
-            "passages": [selected[identity] for identity in identities]}, profile, relay)
+            "passages": [selected[identity] for identity in identities]}
+        try:
+            partial, batch_receipts = _classify_source_batch(batch_built, profile, relay)
+            return partial, batch_receipts, batch_built['native_operations'], batch_built['native_classification_bindings']
+        except Exception as error:
+            drain.stop(error)
+            raise
+
+    def complete_batch(index, value):
+        nonlocal completed_batches
+        with completion_lock:
+            batch_outputs[index] = value
+            completed_batches += 1
+            if on_batch_progress is not None:
+                on_batch_progress(completed_batches, total_batches)
+
+    from .semantic_worker_context import query_cancellation
+    cancellation = query_cancellation.get()
+    try:
+        _native_parallel_map(planned, classify_batch, parallelism, complete_batch,
+            stop_event=cancellation if cancellation is not None else drain.stopped)
+    except Exception:
+        if drain.failure is not None:
+            raise drain.failure
+        raise
+    drain.check()
+    for index in range(total_batches):
+        partial, batch_receipts, operations, bindings = batch_outputs.pop(index)
+        built.setdefault('native_operations', []).extend(operations)
+        built['native_classification_bindings'].update(bindings)
         receipts.extend(batch_receipts)
         if partial is not None:
             for assignment in partial.assignments:
                 grouped[(assignment.dimension_id, assignment.item_id)].append(assignment)
-        if on_batch_progress is not None:
-            on_batch_progress(completed_batches, total_batches)
     native = _native_build.get()
     if native is not None:
         from .triplet_store.classification_records import ClassificationRecords
@@ -3870,6 +3909,7 @@ def _build_semantic_artifacts(request: SemanticArtifactBuildRequest, progress=No
                         built_source, request.recipe.classification_profile, request.relays["model"],
                         on_batch_progress=report_batches,
                         planned_batches=plan,
+                        parallelism=request.parallelism,
                     )
                     model_receipts.extend(receipts)
                     completed_offset += source_total
