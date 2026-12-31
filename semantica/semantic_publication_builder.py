@@ -287,60 +287,6 @@ def _generation_payload(relay, prompt, schema=None):
     return payload
 
 
-def _estimate_text_tokens(value: str) -> int:
-    """Conservative token estimate without pretending UTF-8 bytes are tokens.
-
-    The worker cannot assume the gateway's tokenizer.  This estimate is used
-    only for a preflight guard, never for billing or persisted usage.  CJK
-    characters are close to one token for the admitted models; Latin text,
-    punctuation and whitespace are bounded by their usual subword ratios.
-    """
-    cjk = latin = punctuation = other = 0
-    for char in value:
-        codepoint = ord(char)
-        if (0x3400 <= codepoint <= 0x4DBF or 0x4E00 <= codepoint <= 0x9FFF
-                or 0xF900 <= codepoint <= 0xFAFF):
-            cjk += 1
-        elif char.isascii() and (char.isalnum() or char in "_-"):
-            latin += 1
-        elif char.isspace() or char.isascii():
-            punctuation += 1
-        else:
-            other += 1
-    # Ceil each class independently so mixed text cannot undercount at the
-    # boundary.  A small fixed envelope covers role/message framing.
-    return 32 + cjk + math.ceil(latin / 3) + math.ceil(punctuation / 4) + math.ceil(other / 2)
-
-
-def _generation_input_tokens(payload: dict[str, Any]) -> int:
-    messages = payload.get('messages')
-    if not isinstance(messages, list):
-        raise SemanticArtifactError('generation payload has no messages', code='MODEL_REQUEST_INVALID')
-    total = 0
-    for message in messages:
-        if not isinstance(message, dict) or not isinstance(message.get('content'), str):
-            raise SemanticArtifactError('generation payload has invalid message content', code='MODEL_REQUEST_INVALID')
-        total += _estimate_text_tokens(message['content'])
-    return total
-
-
-def _preflight_generation_capacity(relay, payload: dict[str, Any]) -> dict[str, int]:
-    budget = _model_request_budget(relay)
-    estimated = _generation_input_tokens(payload)
-    if estimated > budget['inputTokenBudget']:
-        raise SemanticArtifactError(
-            'generation prompt and schema exceed the admitted model input budget',
-            code='MODEL_CONTEXT_BUDGET_EXCEEDED', retryable=False,
-            diagnostic={
-                'estimatedInputTokens': estimated,
-                'inputTokenBudget': budget['inputTokenBudget'],
-                'reservedOutputTokens': budget['reservedOutputTokens'],
-                'capacityBufferTokens': budget['capacityBufferTokens'],
-                'upstreamRequestSent': False,
-            })
-    return {**budget, 'estimatedInputTokens': estimated}
-
-
 def _request_size(payload):
     # Without the selected provider's tokenizer, UTF-8 bytes are a conservative
     # upper bound for byte-based tokenizers, not a measured token count.
@@ -633,7 +579,6 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
             diagnostic={'windowStart': start, 'windowEnd': end, 'upstreamRequestSent': False})
     event = _active_work_unit_event.get()
     plan = baseline = unit = None
-    request_budget = _model_request_budget(model_relay)
     context_digest = stable_digest({'start': start, 'end': end})
     identity = stable_digest({'stage': 'extracting', **plan_binding,
         'start': start, 'end': end, 'contextDigest': context_digest}) if plan_binding is not None else None
@@ -641,8 +586,7 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
         plan = ExtractionRecords.work_plan(native[1], plan_binding, formula_semantics, root_id=identity)
         if plan is None or not plan['units']:
             plan = {'units': [dict(id=identity, start=start, end=end, contextDigest=context_digest,
-                status='queued', attempts=0, depth=0, requestBudget=request_budget,
-                contextBudget=request_budget['inputTokenBudget'])]}
+                status='queued', attempts=0, depth=0)]}
             plan = ExtractionRecords.work_plan(native[1], plan_binding, formula_semantics, plan)
         if (len(plan['units']) != 1 or plan['units'][0]['id'] != identity
                 or plan['units'][0].get('parentId') or plan['units'][0].get('children')):
@@ -654,11 +598,6 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
             raise SemanticArtifactError('completed task has no verified window completion',
                 code='EXTRACTION_WORK_PLAN_UNRESOLVABLE', retryable=False,
                 diagnostic={'reason': 'MISSING_WINDOW_COMPLETION', 'workUnitId': identity, 'upstreamRequestSent': False})
-        if not isinstance(unit.get('requestBudget'), dict):
-            raise SemanticArtifactError('unfinished task has no admitted request budget',
-                code='EXTRACTION_WORK_PLAN_UNRESOLVABLE', retryable=False,
-                diagnostic={'reason': 'MISSING_REQUEST_BUDGET', 'workUnitId': identity, 'upstreamRequestSent': False})
-        request_budget = unit['requestBudget']
         baseline = deepcopy(plan)
 
     def save(status=None):
@@ -1064,10 +1003,8 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
                             code='EXTRACTION_WORK_PLAN_UNRESOLVABLE', retryable=False,
                             diagnostic={'reason': 'NON_FIXED_WORK_PLAN', 'upstreamRequestSent': False})
                     if unit is None:
-                        budget = _model_request_budget(request.relays['model'])
                         unit = dict(id=identity, start=start, end=end, contextDigest=context_digest,
-                            status='queued', attempts=0, depth=0, requestBudget=budget,
-                            contextBudget=budget['inputTokenBudget'])
+                            status='queued', attempts=0, depth=0)
                     else:
                         unit['status'] = 'queued'
                     visible.append(unit)
@@ -1784,14 +1721,14 @@ class _ProjectModelProvider(BaseProvider):
     def generate(self, prompt: str, **kwargs) -> str:
         extraction_stage = kwargs.pop("extraction_stage", None)
         payload = _generation_payload(self.relay, prompt, kwargs.get('response_schema'))
-        capacity = _preflight_generation_capacity(self.relay, payload)
+        # The caller enforces the fixed source-text window. This prompt also
+        # contains native instructions, grounding and JSON schema; only the
+        # selected provider can judge its actual context-token usage.
         business_context = kwargs.get("business_context")
         response, receipt = _relay_json(self.relay, payload, self.operation, business_context=business_context)
         _validate_generation_model(response, receipt.model, self.relay.model_id, self.operation)
         if isinstance(response.get("usage"), dict):
             receipt.metadata["usage"] = response["usage"]
-        receipt.metadata["estimatedInputTokens"] = capacity["estimatedInputTokens"]
-        receipt.metadata["inputTokenBudget"] = capacity["inputTokenBudget"]
         if self.operation == "structured_extraction":
             receipt.metadata["extraction_stage"] = extraction_stage
         self.receipts.append(receipt)
@@ -1799,7 +1736,6 @@ class _ProjectModelProvider(BaseProvider):
             response,
             self.operation,
             max_output_tokens=self.relay.max_output_tokens,
-            estimated_input_tokens=capacity["estimatedInputTokens"],
         )
 
 
@@ -1808,7 +1744,7 @@ def _validate_generation_model(response, receipt_model, admitted_model, operatio
         raise SemanticArtifactError(f"{operation} response model does not match the admitted relay model")
 
 
-def _generation_content(response, operation, *, max_output_tokens=None, estimated_input_tokens=None):
+def _generation_content(response, operation, *, max_output_tokens=None):
     """Validate the paid response body independently of usage/audit receipts."""
     choices = response.get("choices")
     if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
@@ -1821,7 +1757,6 @@ def _generation_content(response, operation, *, max_output_tokens=None, estimate
             code='MODEL_OUTPUT_TRUNCATED', diagnostic={
                 'finishReason': finish_reason,
                 **({'maxOutputTokens': max_output_tokens} if isinstance(max_output_tokens, int) else {}),
-                **({'estimatedInputTokens': estimated_input_tokens} if isinstance(estimated_input_tokens, int) else {}),
                 **({'usage': usage} if usage else {}),
                 'upstreamRequestSent': True,
             })

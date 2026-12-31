@@ -70,6 +70,58 @@ def test_fixed_window_restores_native_receipts_without_repeat_calls(tmp_path, mo
     assert calls == ['entities']
 
 
+def test_native_entity_prompt_and_schema_reach_relay_for_fixed_window(monkeypatch):
+    relay = SimpleNamespace(model_id='test-model', binding_id='test-binding',
+        context_window_tokens=128, max_output_tokens=64)
+    text = '漢' * 4096
+    calls = []
+    receipt = builder.ModelReceipt(id='receipt:entities', operation='structured_extraction', provider='test',
+        model=relay.model_id, input_digest='sha256:' + 'a' * 64, output_digest='sha256:' + 'b' * 64)
+    def respond(_relay, payload, _operation, **_kwargs):
+        calls.append(payload)
+        return {'model': relay.model_id,
+            'choices': [{'finish_reason': 'stop', 'message': {'content': '{"entities": []}'}}]}, receipt
+    monkeypatch.setattr(builder, '_relay_json', respond)
+
+    extracted, _, restored = builder._extract_window_context(text, relay, None,
+        (0, len(text), text), [], False)
+
+    assert extracted['entities'] == []
+    assert not restored
+    assert len(calls) == 1
+    prompt = calls[0]['messages'][0]['content']
+    assert text in prompt
+    assert '"properties"' in prompt and '"entities"' in prompt
+    assert calls[0]['max_tokens'] == relay.max_output_tokens
+
+
+def test_provider_context_rejection_fails_one_fixed_window_without_expansion(tmp_path, monkeypatch):
+    relay = SimpleNamespace(model_id='test-model', binding_id='test-binding',
+        context_window_tokens=128, max_output_tokens=64)
+    text = '漢' * 4096
+    calls = []
+    def reject(_relay, payload, _operation, **_kwargs):
+        calls.append(payload)
+        raise builder.SemanticArtifactError('provider context rejected request', status=400,
+            code='MODEL_CONTEXT_BUDGET_EXCEEDED', retryable=False,
+            diagnostic={'origin': 'upstream_http_error', 'upstreamRequestSent': True})
+    monkeypatch.setattr(builder, '_relay_json', reject)
+    monkeypatch.setattr(builder, '_window_grounding_context', lambda *_: [])
+    with native_extraction_owner(tmp_path, text=text) as store:
+        with pytest.raises(builder.ProcessingError) as failure:
+            builder._extract_window(text, relay, None, [], (0, len(text), text))
+        cause = failure.value.__cause__
+        while cause is not None and getattr(cause, 'code', None) != 'MODEL_CONTEXT_BUDGET_EXCEEDED':
+            cause = cause.__cause__
+        assert cause is not None
+        plan = ExtractionRecords.work_plan(store, {**builder._native_source_binding.get(), 'model': relay.model_id}, False)
+        assert len(plan['units']) == 1
+        assert plan['units'][0]['status'] == 'failed'
+        assert plan['units'][0]['depth'] == 0
+        assert plan['units'][0].get('children') is None
+    assert len(calls) == 1
+
+
 def test_fixed_window_rejects_oversize_input_before_native_extraction(monkeypatch):
     calls = []
     monkeypatch.setattr(builder, '_extract_window_context', lambda *a, **k: calls.append(a))

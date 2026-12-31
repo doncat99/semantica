@@ -42,9 +42,9 @@ def test_fixed_grounding_enforces_cumulative_bytes_without_silent_truncation():
 
 
 
-def test_unfinished_ledger_without_budget_fails_before_replanning(tmp_path, monkeypatch):
+def test_unfinished_fixed_window_without_budget_metadata_remains_executable(tmp_path, monkeypatch):
     from semantica.triplet_store.extraction_records import ExtractionRecords
-    from tests.artifact_helpers import native_extraction_owner
+    from tests.artifact_helpers import native_extraction_owner, stub_native_provider
 
     text = 'report'
     binding = dict(project='fixture-project', source='source', material='material',
@@ -54,28 +54,29 @@ def test_unfinished_ledger_without_budget_fails_before_replanning(tmp_path, monk
     unit_id = pipeline.stable_digest({'stage': 'extracting', **binding,
         'start': 0, 'end': len(text), 'contextDigest': digest})
     monkeypatch.setattr(pipeline, '_window_grounding_context', lambda *_: [])
-
-    def unexpected(*args, **kwargs):
-        pytest.fail('an incomplete ledger must not guess a budget or execute a request')
-
-    monkeypatch.setattr(pipeline, '_extract_window_context', unexpected)
+    calls = []
+    stub_native_provider(monkeypatch, lambda stage, _prompt: calls.append(stage) or {'entities': []})
     with native_extraction_owner(tmp_path / 'missing-budget', text=text) as store:
         original = {'units': [{'id': unit_id, 'start': 0, 'end': len(text),
             'contextDigest': digest, 'status': 'queued', 'attempts': 0, 'depth': 0}]}
         ExtractionRecords.work_plan(store, binding, False, original)
-        with pytest.raises(pipeline.SemanticArtifactError) as failure:
-            pipeline._extract_window(text, SimpleNamespace(model_id='test', context_window_tokens=16384, max_output_tokens=1000), None, [],
-                (0, len(text), text))
-        assert failure.value.code == 'EXTRACTION_WORK_PLAN_UNRESOLVABLE'
-        assert ExtractionRecords.work_plan(store, binding, False) == original
+        result = pipeline._extract_window(text, SimpleNamespace(model_id='test', context_window_tokens=16384,
+            max_output_tokens=1000), None, [], (0, len(text), text))
+        assert result[2] is False
+        updated = ExtractionRecords.work_plan(store, binding, False)
+        assert len(updated['units']) == 1
+        assert updated['units'][0]['status'] == 'succeeded'
+        assert 'requestBudget' not in updated['units'][0]
+        assert 'contextBudget' not in updated['units'][0]
+    assert calls == ['entities']
 
 
-def test_indivisible_input_budget_failure_stays_typed(monkeypatch):
+def test_provider_context_rejection_remains_a_typed_window_failure(monkeypatch):
     monkeypatch.setattr(pipeline, '_window_grounding_context', lambda *_: [])
 
     def extract(*_args, **_kwargs):
-        raise pipeline.SemanticArtifactError('input over budget', code='MODEL_CONTEXT_BUDGET_EXCEEDED',
-            diagnostic={'estimatedInputTokens': 100, 'inputTokenBudget': 50})
+        raise pipeline.SemanticArtifactError('provider rejected full prompt', code='MODEL_CONTEXT_BUDGET_EXCEEDED',
+            diagnostic={'origin': 'upstream_http_error', 'upstreamRequestSent': True})
 
     monkeypatch.setattr(pipeline, '_extract_window_context', extract)
     with pytest.raises(pipeline.SemanticArtifactError) as failure:
@@ -92,18 +93,16 @@ def test_generation_length_finish_reason_has_a_distinct_truncation_error():
     assert failure.value.diagnostic == {'finishReason': 'length', 'upstreamRequestSent': True}
 
 
-def test_generation_length_finish_reason_keeps_budget_and_usage_diagnostics():
+def test_generation_length_finish_reason_keeps_provider_limit_and_usage_diagnostics():
     response = {
         'usage': {'prompt_tokens': 4120, 'completion_tokens': 8192},
         'choices': [{'finish_reason': 'length', 'message': {'content': '{"relations":'}}],
     }
     with pytest.raises(pipeline.ModelOutputError) as failure:
-        pipeline._generation_content(response, 'structured_extraction', max_output_tokens=8192,
-            estimated_input_tokens=4120)
+        pipeline._generation_content(response, 'structured_extraction', max_output_tokens=8192)
     assert failure.value.diagnostic == {
         'finishReason': 'length',
         'maxOutputTokens': 8192,
-        'estimatedInputTokens': 4120,
         'usage': {'prompt_tokens': 4120, 'completion_tokens': 8192},
         'upstreamRequestSent': True,
     }
@@ -164,21 +163,28 @@ def test_relay_does_not_compare_request_bytes_with_capacity_buffer(monkeypatch):
         pipeline._relay_uncached(relay, payload, 'structured_extraction')
 
 
-def test_generation_preflight_rejects_full_prompt_before_transport(monkeypatch):
+def test_generation_sends_full_prompt_and_schema_without_local_token_preflight(monkeypatch):
     relay = SimpleNamespace(
         model_id='opencc/deepseek-v4.1-flash', binding_id='opencc',
-        context_window_tokens=16384, max_output_tokens=8192,
+        context_window_tokens=128, max_output_tokens=64,
         base_url='http://not-used', authorization_env='TEST',
     )
     sent = []
-    monkeypatch.setattr(pipeline, '_relay_json', lambda *args, **kwargs: sent.append(args) or pytest.fail('request must not be sent'))
+    receipt = pipeline.ModelReceipt(id='receipt', operation='structured_extraction', provider='test',
+        model=relay.model_id, input_digest='sha256:' + 'a' * 64, output_digest='sha256:' + 'b' * 64)
+    def send(_relay, payload, _operation, **_kwargs):
+        sent.append(payload)
+        return {'model': relay.model_id,
+            'choices': [{'finish_reason': 'stop', 'message': {'content': '{"entities": []}'}}]}, receipt
+    monkeypatch.setattr(pipeline, '_relay_json', send)
     provider = pipeline._ProjectModelProvider(relay)
-    with pytest.raises(pipeline.SemanticArtifactError) as failure:
-        provider.generate('中' * 8000, response_schema={'type': 'object', 'properties': {'entities': {'type': 'array'}}})
-    assert failure.value.code == 'MODEL_CONTEXT_BUDGET_EXCEEDED'
-    assert failure.value.diagnostic['upstreamRequestSent'] is False
-    assert failure.value.diagnostic['estimatedInputTokens'] > failure.value.diagnostic['inputTokenBudget']
-    assert sent == []
+    source = '中' * 4096
+    schema = {'type': 'object', 'properties': {'entities': {'type': 'array', 'items': {'type': 'object'}}}}
+    assert provider.generate(source, response_schema=schema) == '{"entities": []}'
+    assert len(sent) == 1
+    assert source in sent[0]['messages'][0]['content']
+    assert '"properties"' in sent[0]['messages'][0]['content']
+    assert sent[0]['max_tokens'] == 64
 
 
 def test_opencc_extraction_payload_disables_thinking():

@@ -48,7 +48,7 @@ def test_parallel_extraction_failure_retains_task_and_window_context(monkeypatch
 
     with pytest.raises(SemanticArtifactError) as failure:
         extract_source(
-            "prefix text " + "window content exactly", SimpleNamespace(model_id="model-1"), object(), parallelism=1
+            "prefix text " + "window content exactly", SimpleNamespace(model_id="model-1", extraction_window_chars=4096), object(), parallelism=1
         )
 
     assert failure.value.status == 404
@@ -141,7 +141,7 @@ def test_semantic_artifact_extraction_uses_canonical_semantica_extractors(monkey
     )
 
     result, embeddings, receipts = extract_source(
-        "Reflective roofs do not shade pedestrians.", SimpleNamespace(model_id="model-1"), object()
+        "Reflective roofs do not shade pedestrians.", SimpleNamespace(model_id="model-1", extraction_window_chars=4096), object()
     )
 
     assert [name for name, *_ in calls] == ["grounded"]
@@ -204,7 +204,7 @@ def test_native_extraction_preserves_relay_cause_without_duplicate_outer_retry(m
 
     with pytest.raises(SemanticArtifactError) as failure:
         extract_source(
-            "Retryable source text", SimpleNamespace(model_id="model-1"), object()
+            "Retryable source text", SimpleNamespace(model_id="model-1", extraction_window_chars=4096), object()
         )
 
     assert failure.value.status == 500
