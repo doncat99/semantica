@@ -17,6 +17,7 @@ def extraction_recipe(request) -> str:
         'output': [grounded_entities_wire(spec).model_json_schema(), GroundedRelationsWire.model_json_schema()],
         'generationBinding': relay.binding_id, 'model': relay.model_id,
         'contextWindowTokens': relay.context_window_tokens, 'maxOutputTokens': relay.max_output_tokens,
+        'extractionWindowChars': relay.extraction_window_chars,
         'specification': spec.digest if spec else 'none',
     })
 

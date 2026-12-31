@@ -89,7 +89,24 @@ def test_generation_length_finish_reason_has_a_distinct_truncation_error():
     with pytest.raises(pipeline.ModelOutputError) as failure:
         pipeline._generation_content(response, 'structured_extraction')
     assert failure.value.code == 'MODEL_OUTPUT_TRUNCATED'
-    assert failure.value.diagnostic == {'finishReason': 'length'}
+    assert failure.value.diagnostic == {'finishReason': 'length', 'upstreamRequestSent': True}
+
+
+def test_generation_length_finish_reason_keeps_budget_and_usage_diagnostics():
+    response = {
+        'usage': {'prompt_tokens': 4120, 'completion_tokens': 8192},
+        'choices': [{'finish_reason': 'length', 'message': {'content': '{"relations":'}}],
+    }
+    with pytest.raises(pipeline.ModelOutputError) as failure:
+        pipeline._generation_content(response, 'structured_extraction', max_output_tokens=8192,
+            estimated_input_tokens=4120)
+    assert failure.value.diagnostic == {
+        'finishReason': 'length',
+        'maxOutputTokens': 8192,
+        'estimatedInputTokens': 4120,
+        'usage': {'prompt_tokens': 4120, 'completion_tokens': 8192},
+        'upstreamRequestSent': True,
+    }
 
 
 def test_incomplete_generation_is_a_recoverable_extraction_failure():

@@ -621,7 +621,13 @@ def _extract_window(text, model_relay, extraction_spec, locations, item, formula
                 _native_source_ranges.get()), [], True
     window = item[2] if len(item) == 3 else text[start:end]
     item = start, end, window
-    if not 0 <= start < end or end-start != len(window) or len(window) > EXTRACTION_PLAN_WINDOW_CHARS:
+    window_limit = getattr(model_relay, 'extraction_window_chars', EXTRACTION_PLAN_WINDOW_CHARS)
+    if window_limit != EXTRACTION_PLAN_WINDOW_CHARS:
+        raise SemanticArtifactError('extraction requires the fixed 4096-character protocol window',
+            code='EXTRACTION_WINDOW_INVALID', retryable=False,
+            diagnostic={'windowChars': window_limit, 'requiredWindowChars': EXTRACTION_PLAN_WINDOW_CHARS,
+                        'upstreamRequestSent': False})
+    if not 0 <= start < end or end-start != len(window) or len(window) > window_limit:
         raise SemanticArtifactError('extraction requires a fixed window of at most 4096 characters',
             code='EXTRACTION_WINDOW_INVALID', retryable=False,
             diagnostic={'windowStart': start, 'windowEnd': end, 'upstreamRequestSent': False})
@@ -894,7 +900,7 @@ def _source_windows(parsed):
     return _NativeSourceWindows(parsed.text, addresses)
 
 
-def _planned_extraction_windows(windows, *, preserve_ranges=()):
+def _planned_extraction_windows(windows, *, preserve_ranges=(), window_chars=EXTRACTION_PLAN_WINDOW_CHARS):
     """Project native splitter addresses, preserving accepted paid ranges."""
     from .semantic_source_artifact import _NativeSourceWindows
     from .semantic_extract.methods import _llm_text_chunks
@@ -905,7 +911,7 @@ def _planned_extraction_windows(windows, *, preserve_ranges=()):
         if (start, end) in preserve:
             addresses.append(start, end)
             continue
-        for chunk in _llm_text_chunks(windows.text[start:end], EXTRACTION_PLAN_WINDOW_CHARS, 0):
+        for chunk in _llm_text_chunks(windows.text[start:end], window_chars, 0):
             addresses.append(start+chunk.start_index, start+chunk.end_index)
     return _NativeSourceWindows(windows.text, addresses)
 
@@ -995,7 +1001,8 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
                 identity = {**binding, "window_start": start, "window_end": end}
                 if ExtractionRecords.window_completion(native[1], identity, formula) is not None:
                     preserve.append((start, end))
-        windows.append(_planned_extraction_windows(items, preserve_ranges=preserve))
+        windows.append(_planned_extraction_windows(items, preserve_ranges=preserve,
+                                                   window_chars=request.relays['model'].extraction_window_chars))
     extracted = [[None] * len(items) for items in windows]
 
     def phase(stage, jobs, handler, destination, base, span, *, phase_windows=None):
@@ -1346,7 +1353,7 @@ def _extract_project_sources(parsed_sources, request, progress, *, completed_ope
             if stage == 'extracting':
                 from .semantic_extract.methods import _extract_entities_chunked
                 _extract_entities_chunked('', 'bifrost', request.relays['model'].model_id,
-                    False, EXTRACTION_PLAN_WINDOW_CHARS, max_workers=request.parallelism,
+                    False, request.relays['model'].extraction_window_chars, max_workers=request.parallelism,
                     chunks=jobs, chunk_runner=dispatch, on_chunk_complete=done)
             else:
                 _native_parallel_map(jobs, dispatch, request.parallelism, done,
@@ -1788,7 +1795,12 @@ class _ProjectModelProvider(BaseProvider):
         if self.operation == "structured_extraction":
             receipt.metadata["extraction_stage"] = extraction_stage
         self.receipts.append(receipt)
-        return _generation_content(response, self.operation)
+        return _generation_content(
+            response,
+            self.operation,
+            max_output_tokens=self.relay.max_output_tokens,
+            estimated_input_tokens=capacity["estimatedInputTokens"],
+        )
 
 
 def _validate_generation_model(response, receipt_model, admitted_model, operation):
@@ -1796,7 +1808,7 @@ def _validate_generation_model(response, receipt_model, admitted_model, operatio
         raise SemanticArtifactError(f"{operation} response model does not match the admitted relay model")
 
 
-def _generation_content(response, operation):
+def _generation_content(response, operation, *, max_output_tokens=None, estimated_input_tokens=None):
     """Validate the paid response body independently of usage/audit receipts."""
     choices = response.get("choices")
     if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
@@ -1804,8 +1816,15 @@ def _generation_content(response, operation):
     message = choices[0].get("message")
     finish_reason = choices[0].get('finish_reason')
     if finish_reason == 'length':
+        usage = response.get('usage') if isinstance(response.get('usage'), dict) else {}
         raise ModelOutputError(f"{operation} response was truncated at the output limit",
-            code='MODEL_OUTPUT_TRUNCATED', diagnostic={'finishReason': finish_reason})
+            code='MODEL_OUTPUT_TRUNCATED', diagnostic={
+                'finishReason': finish_reason,
+                **({'maxOutputTokens': max_output_tokens} if isinstance(max_output_tokens, int) else {}),
+                **({'estimatedInputTokens': estimated_input_tokens} if isinstance(estimated_input_tokens, int) else {}),
+                **({'usage': usage} if usage else {}),
+                'upstreamRequestSent': True,
+            })
     if isinstance(message, dict) and message.get('refusal'):
         raise ModelOutputError(f"{operation} response was refused", code='MODEL_OUTPUT_REFUSED',
             diagnostic={'finishReason': finish_reason})
