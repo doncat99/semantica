@@ -275,9 +275,70 @@ def _input_token_budget(relay):
 def _generation_payload(relay, prompt, schema=None):
     if schema is not None:
         prompt += '\nReturn one JSON object matching this JSON Schema:\n' + json.dumps(schema, ensure_ascii=False, separators=(',', ':'))
-    return {"model": relay.model_id, "messages": [{"role": "user", "content": prompt}],
-            "temperature": 0, "max_tokens": relay.max_output_tokens,
-            "response_format": {"type": "json_object"}}
+    payload = {"model": relay.model_id, "messages": [{"role": "user", "content": prompt}],
+               "temperature": 0, "max_tokens": relay.max_output_tokens,
+               "response_format": {"type": "json_object"}}
+    # Knowledge extraction does not need chain-of-thought.  OpenCC exposes
+    # DeepSeek reasoning through the OpenAI-compatible `thinking` option; keep
+    # it off at the native worker boundary so reasoning tokens cannot consume
+    # the extraction output reservation.
+    if str(getattr(relay, 'binding_id', '')).lower() == 'opencc' or str(getattr(relay, 'model_id', '')).lower().startswith('opencc/'):
+        payload['thinking'] = {'type': 'disabled'}
+    return payload
+
+
+def _estimate_text_tokens(value: str) -> int:
+    """Conservative token estimate without pretending UTF-8 bytes are tokens.
+
+    The worker cannot assume the gateway's tokenizer.  This estimate is used
+    only for a preflight guard, never for billing or persisted usage.  CJK
+    characters are close to one token for the admitted models; Latin text,
+    punctuation and whitespace are bounded by their usual subword ratios.
+    """
+    cjk = latin = punctuation = other = 0
+    for char in value:
+        codepoint = ord(char)
+        if (0x3400 <= codepoint <= 0x4DBF or 0x4E00 <= codepoint <= 0x9FFF
+                or 0xF900 <= codepoint <= 0xFAFF):
+            cjk += 1
+        elif char.isascii() and (char.isalnum() or char in "_-"):
+            latin += 1
+        elif char.isspace() or char.isascii():
+            punctuation += 1
+        else:
+            other += 1
+    # Ceil each class independently so mixed text cannot undercount at the
+    # boundary.  A small fixed envelope covers role/message framing.
+    return 32 + cjk + math.ceil(latin / 3) + math.ceil(punctuation / 4) + math.ceil(other / 2)
+
+
+def _generation_input_tokens(payload: dict[str, Any]) -> int:
+    messages = payload.get('messages')
+    if not isinstance(messages, list):
+        raise SemanticArtifactError('generation payload has no messages', code='MODEL_REQUEST_INVALID')
+    total = 0
+    for message in messages:
+        if not isinstance(message, dict) or not isinstance(message.get('content'), str):
+            raise SemanticArtifactError('generation payload has invalid message content', code='MODEL_REQUEST_INVALID')
+        total += _estimate_text_tokens(message['content'])
+    return total
+
+
+def _preflight_generation_capacity(relay, payload: dict[str, Any]) -> dict[str, int]:
+    budget = _model_request_budget(relay)
+    estimated = _generation_input_tokens(payload)
+    if estimated > budget['inputTokenBudget']:
+        raise SemanticArtifactError(
+            'generation prompt and schema exceed the admitted model input budget',
+            code='MODEL_CONTEXT_BUDGET_EXCEEDED', retryable=False,
+            diagnostic={
+                'estimatedInputTokens': estimated,
+                'inputTokenBudget': budget['inputTokenBudget'],
+                'reservedOutputTokens': budget['reservedOutputTokens'],
+                'capacityBufferTokens': budget['capacityBufferTokens'],
+                'upstreamRequestSent': False,
+            })
+    return {**budget, 'estimatedInputTokens': estimated}
 
 
 def _request_size(payload):
@@ -1612,7 +1673,8 @@ def _safe_diagnostic(value: Any) -> dict[str, Any] | None:
         diagnostic["syscall"] = value["syscall"]
     if value.get("phase") in {"connect_or_headers", "response_body"}:
         diagnostic["phase"] = value["phase"]
-    for key in ("status", "retryAfterMs", "outputChars", "outputTokens", "reasoningTokens", "responseAttempts"):
+    for key in ("status", "retryAfterMs", "outputChars", "outputTokens", "reasoningTokens", "responseAttempts",
+                "estimatedInputTokens", "inputTokenBudget", "reservedOutputTokens", "capacityBufferTokens"):
         item = value.get(key)
         if isinstance(item, int) and not isinstance(item, bool) and item >= 0:
             diagnostic[key] = item
@@ -1715,11 +1777,14 @@ class _ProjectModelProvider(BaseProvider):
     def generate(self, prompt: str, **kwargs) -> str:
         extraction_stage = kwargs.pop("extraction_stage", None)
         payload = _generation_payload(self.relay, prompt, kwargs.get('response_schema'))
+        capacity = _preflight_generation_capacity(self.relay, payload)
         business_context = kwargs.get("business_context")
         response, receipt = _relay_json(self.relay, payload, self.operation, business_context=business_context)
         _validate_generation_model(response, receipt.model, self.relay.model_id, self.operation)
         if isinstance(response.get("usage"), dict):
             receipt.metadata["usage"] = response["usage"]
+        receipt.metadata["estimatedInputTokens"] = capacity["estimatedInputTokens"]
+        receipt.metadata["inputTokenBudget"] = capacity["inputTokenBudget"]
         if self.operation == "structured_extraction":
             receipt.metadata["extraction_stage"] = extraction_stage
         self.receipts.append(receipt)

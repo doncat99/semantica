@@ -147,6 +147,32 @@ def test_relay_does_not_compare_request_bytes_with_capacity_buffer(monkeypatch):
         pipeline._relay_uncached(relay, payload, 'structured_extraction')
 
 
+def test_generation_preflight_rejects_full_prompt_before_transport(monkeypatch):
+    relay = SimpleNamespace(
+        model_id='opencc/deepseek-v4.1-flash', binding_id='opencc',
+        context_window_tokens=16384, max_output_tokens=8192,
+        base_url='http://not-used', authorization_env='TEST',
+    )
+    sent = []
+    monkeypatch.setattr(pipeline, '_relay_json', lambda *args, **kwargs: sent.append(args) or pytest.fail('request must not be sent'))
+    provider = pipeline._ProjectModelProvider(relay)
+    with pytest.raises(pipeline.SemanticArtifactError) as failure:
+        provider.generate('中' * 8000, response_schema={'type': 'object', 'properties': {'entities': {'type': 'array'}}})
+    assert failure.value.code == 'MODEL_CONTEXT_BUDGET_EXCEEDED'
+    assert failure.value.diagnostic['upstreamRequestSent'] is False
+    assert failure.value.diagnostic['estimatedInputTokens'] > failure.value.diagnostic['inputTokenBudget']
+    assert sent == []
+
+
+def test_opencc_extraction_payload_disables_thinking():
+    relay = SimpleNamespace(
+        model_id='opencc/deepseek-v4.1-flash', binding_id='opencc',
+        context_window_tokens=16384, max_output_tokens=8192,
+    )
+    payload = pipeline._generation_payload(relay, 'extract this', {'type': 'object'})
+    assert payload['thinking'] == {'type': 'disabled'}
+
+
 def test_root_request_budget_is_reserved_before_transport_and_survives_reopen(tmp_path, monkeypatch):
     from tests.artifact_helpers import native_extraction_owner
     from semantica.triplet_store.extraction_records import ExtractionRecords
