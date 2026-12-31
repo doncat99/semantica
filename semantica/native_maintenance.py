@@ -685,7 +685,8 @@ def _maintain_selected_extraction(request, *, execute=False, cancelled=lambda: F
         raise ProcessingError('Budget readmission requires an installed native store')
     generation = request['generation']
     if (not isinstance(generation, dict) or set(generation) !=
-            {'binding_id', 'model_id', 'context_window_tokens', 'max_output_tokens'}):
+            {'binding_id', 'model_id', 'context_window_tokens', 'max_output_tokens', 'extraction_window_chars'}
+            or generation['extraction_window_chars'] != 4096):
         raise ProcessingError('Invalid budget readmission generation identity')
     relay = SimpleNamespace(**generation)
     capacity = _model_request_budget(relay)
