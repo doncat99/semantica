@@ -8,6 +8,7 @@ from semantica.semantic_extract.schemas import (
     EntitiesResponse,
     EntityOut,
     GroundedEntitiesResponse,
+    GroundedRelationOut,
     GroundedRelationsResponse,
     RelationOut,
     RelationsResponse,
@@ -250,7 +251,70 @@ def test_grounded_native_extractors_preserve_mentions_evidence_and_qualifiers():
     assert "table-of-contents" in provider.prompts[0]
     assert "navigation labels" in provider.prompts[0]
     assert provider.schemas[0].__name__ == "GroundedEntitiesWire"
-    assert provider.schemas[1].__name__ == "GroundedRelationsWire"
+    assert provider.schemas[1].__name__ == "GroundedRelationsResponse"
+
+
+def test_legacy_relation_candidate_is_rejected_per_candidate_without_blocking_window(monkeypatch):
+    """A valid response envelope must survive an old relation object shape."""
+    import json
+    import semantica.semantic_extract.providers as providers
+    from semantica.semantic_extract.providers import BaseProvider
+    from semantica.semantic_extract.types import Entity
+
+    monkeypatch.setattr(providers, "instructor", None)
+    text = "Acme uses Engine."
+    entities = [
+        Entity("Acme", "ORG", 0, 4, metadata={"mention_id": "mention:0"}),
+        Entity("Engine", "PRODUCT", 10, 16, metadata={"mention_id": "mention:1"}),
+    ]
+
+    class Provider(BaseProvider):
+        def generate(self, _prompt, **_kwargs):
+            return json.dumps({"relations": [{
+                "subject": "Acme", "object": "Engine", "predicate": "uses",
+                "confidence": 0.9, "metadata": {"legacy": True},
+            }]})
+
+    rejected = []
+    relations = extract_relations_llm(
+        text, entities, provider="bifrost", provider_instance=Provider(),
+        grounding="strict", grounding_retries=0, rejection_receipts=rejected,
+    )
+
+    assert relations == []
+    assert rejected and rejected[0]["candidate_index"] == 0
+    assert rejected[0]["kind"] == "schema"
+    assert "subject_id" in rejected[0]["reason"]
+
+
+def test_mixed_legacy_and_grounded_relations_keep_valid_sibling_without_retry():
+    from semantica.semantic_extract.types import Entity
+
+    text = "Acme uses Engine."
+    entities = [
+        Entity("Acme", "ORG", 0, 4, metadata={"mention_id": "mention:0"}),
+        Entity("Engine", "PRODUCT", 10, 16, metadata={"mention_id": "mention:1"}),
+    ]
+    provider = TypedProvider(GroundedRelationsResponse.model_validate({"relations": [
+        {"subject": "Acme", "object": "Engine", "predicate": "uses", "confidence": 0.9},
+        {"subject_id": "mention:0", "object_id": "mention:1", "predicate": "uses",
+         "evidence": text, "evidence_occurrence": 0, "qualifiers": {"polarity": "positive"}},
+    ]}))
+    rejected = []
+
+    relations = extract_relations_llm(
+        text, entities, provider="bifrost", provider_instance=provider,
+        grounding="strict", grounding_retries=1, rejection_receipts=rejected,
+    )
+
+    assert len(relations) == 1
+    assert relations[0].predicate == "uses"
+    assert provider.prompts.__len__() == 1
+    assert rejected == [{
+        "candidate_index": 0,
+        "reason": "grounded relation has invalid fields: subject_id, object_id, evidence, evidence_occurrence, qualifiers",
+        "kind": "schema",
+    }]
 
 
 def test_grounded_native_relation_extraction_rejects_ungrounded_qualifier():
@@ -431,7 +495,7 @@ def test_grounded_relation_records_rejected_candidate_without_losing_valid_fact(
 
 def test_grounded_relation_isolates_candidate_missing_required_field_after_typed_validation():
     item_schema = GroundedRelationsResponse.model_json_schema()["properties"]["relations"]["items"]
-    relation_schema = GroundedRelationsResponse.model_json_schema()["$defs"]["GroundedRelationOut"]
+    relation_schema = GroundedRelationOut.model_json_schema()
     required = relation_schema["required"]
     assert "qualifiers" in required
     assert "subject_id" in required and "object_id" in required

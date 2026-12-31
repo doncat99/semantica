@@ -212,10 +212,14 @@ class GroundedRelationOut(BaseModel):
 
 
 class GroundedRelationsResponse(BaseModel):
-    """Strict source-grounded relation extraction response."""
-    # Keep the envelope typed while retaining raw siblings for independent
-    # validation in the grounded parser.
-    relations: List[dict[str, Any] | GroundedRelationOut | Any] = Field(
+    """Source-grounded relation response envelope.
+
+    The envelope is the transport contract.  Each candidate is validated by
+    Semantica's grounded parser after the response arrives, so one malformed
+    candidate cannot make the provider reject the complete response before
+    valid siblings are admitted.
+    """
+    relations: List[Any] = Field(
         ..., description="Relation candidates validated independently by the grounded parser"
     )
 
@@ -227,24 +231,6 @@ class GroundedQualifiersWire(BaseModel):
     time: Optional[str] = None
     unit: Optional[str] = None
     value: Optional[str] = None
-
-
-class GroundedRelationWire(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    predicate: str
-    confidence: float = Field(ge=0, le=1)
-    subject_id: str
-    object_id: str
-    evidence: str
-    evidence_occurrence: int = Field(ge=0)
-    qualifiers: GroundedQualifiersWire
-    supporting_refs: List[str]
-
-
-class GroundedRelationsWire(BaseModel):
-    """Closed transport contract; native grounding still validates each candidate."""
-    model_config = ConfigDict(extra="forbid")
-    relations: List[GroundedRelationWire]
 
 
 def grounded_entities_wire(specification=None):

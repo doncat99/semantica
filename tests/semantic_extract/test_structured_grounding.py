@@ -122,7 +122,7 @@ def test_document_context_reaches_both_native_prompts_without_leaking_provider_k
                 return schema.model_validate({'entities': [
                     {'text': 'F', 'label': 'formula', 'occurrence': 0, 'attributes': {}, 'confidence': .9},
                     {'text': 'm', 'label': 'variable', 'occurrence': 0, 'attributes': {}, 'confidence': .9}]})
-            assert schema.__name__ == 'GroundedRelationsWire'
+            assert schema.__name__ == 'GroundedRelationsResponse'
             return schema.model_validate({'relations': [{
                 'subject_id': 'mention:0', 'object_id': 'mention:1', 'predicate': 'uses_variable',
                 'evidence': 'F = ma', 'evidence_occurrence': 0, 'confidence': .9,

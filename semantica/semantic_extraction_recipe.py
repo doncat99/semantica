@@ -4,7 +4,7 @@ from .semantic_artifact_schema import stable_digest
 
 def extraction_recipe(request) -> str:
     from .semantic_extract.methods import entity_extraction_prompt, relation_extraction_prompt
-    from .semantic_extract.schemas import grounded_entities_wire, GroundedRelationsWire
+    from .semantic_extract.schemas import grounded_entities_wire, GroundedRelationsResponse
     relay = request.relays['model']
     spec = request.recipe.extraction_spec
     # Render the same prompt owners as production with symbolic data. Actual
@@ -14,7 +14,7 @@ def extraction_recipe(request) -> str:
         'prompts': [prompt for formula in (False, True) for prompt in (
             entity_extraction_prompt('source', spec, grounding_context=context, formula_semantics=formula),
             relation_extraction_prompt('source', [], spec, grounding_context=context, formula_semantics=formula))],
-        'output': [grounded_entities_wire(spec).model_json_schema(), GroundedRelationsWire.model_json_schema()],
+        'output': [grounded_entities_wire(spec).model_json_schema(), GroundedRelationsResponse.model_json_schema()],
         'generationBinding': relay.binding_id, 'model': relay.model_id,
         'contextWindowTokens': relay.context_window_tokens, 'maxOutputTokens': relay.max_output_tokens,
         'extractionWindowChars': relay.extraction_window_chars,

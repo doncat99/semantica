@@ -3,7 +3,7 @@ from pydantic import ValidationError
 from openai.lib._pydantic import to_strict_json_schema
 
 from semantica.semantic_extract.schema import ExtractionSpecification
-from semantica.semantic_extract.schemas import GroundedRelationsWire, grounded_entities_wire
+from semantica.semantic_extract.schemas import GroundedRelationsResponse, grounded_entities_wire
 
 
 def test_description_support_is_not_an_ontology_attribute():
@@ -59,8 +59,12 @@ def test_grounded_wire_is_closed_and_uses_native_specification():
             'age': {'type': 'integer', 'description': 'Age'},
             'roles': {'type': 'string_list', 'description': 'Roles', 'required': True}}},
             {'name': 'Organization', 'description': 'Organization'}]})
-    for schema in (grounded_entities_wire(), grounded_entities_wire(specification), GroundedRelationsWire):
+    for schema in (grounded_entities_wire(), grounded_entities_wire(specification)):
         assert_closed(to_strict_json_schema(schema))
+    # Relation candidates are validated after transport so a malformed sibling
+    # can be reported without rejecting the entire response envelope.
+    response = GroundedRelationsResponse.model_validate({"relations": [{"subject": "A", "object": "B"}]})
+    assert response.relations == [{"subject": "A", "object": "B"}]
     schema = grounded_entities_wire(specification)
     entity = {'text': 'Ada', 'label': 'Person', 'occurrence': 0, 'confidence': 0.9,
               'attributes': {'age': None, 'roles': ['Researcher']}}

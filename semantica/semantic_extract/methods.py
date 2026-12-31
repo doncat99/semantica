@@ -146,7 +146,6 @@ try:
         GroundedEntitiesResponse,
         GroundedRelationOut,
         GroundedRelationsResponse,
-        GroundedRelationsWire,
         grounded_entities_wire,
         RelationsResponse,
         RelationsWithTemporalResponse,
@@ -2551,7 +2550,11 @@ def extract_relations_llm(
         call_kwargs["max_retries"] = grounding_retries + 1 if grounding == "strict" else max_retries
 
         # Select schema based on whether temporal extraction is requested
-        active_schema = GroundedRelationsWire if grounding == "strict" else (
+        # The response envelope must admit candidate-level diagnostics.  The
+        # grounded parser below remains the sole owner of the closed relation
+        # contract and drops malformed candidates without discarding valid
+        # siblings or the whole extraction window.
+        active_schema = GroundedRelationsResponse if grounding == "strict" else (
             RelationsWithTemporalResponse if extract_temporal_bounds else RelationsResponse
         )
         result_obj = None
@@ -2789,28 +2792,45 @@ def _parse_grounded_relation_result(
     relations = []
     invalid = []
     malformed = 0
+    canonical_keys = {"subject_id", "object_id", "evidence", "evidence_occurrence", "qualifiers"}
+    has_canonical_candidate = any(
+        isinstance(candidate, dict) and canonical_keys.issubset(candidate)
+        for candidate in items
+    )
     for index, raw in enumerate(items):
         try:
             item = raw.model_dump(exclude_none=True) if hasattr(raw, "model_dump") else raw
             if not isinstance(item, dict):
-                malformed += 1
-                if rejections is not None:
-                    rejections.append({"candidate_index": index,
-                        "reason": "grounded relation must be an object", "kind": "schema"})
-                continue
+                # A scalar alongside an otherwise canonical candidate is a
+                # candidate-local reject.  If no canonical sibling exists,
+                # retain bounded retry for a malformed response envelope.
+                if has_canonical_candidate:
+                    malformed += 1
+                    if rejections is not None:
+                        rejections.append({"candidate_index": index,
+                            "reason": "grounded relation must be an object", "kind": "schema"})
+                    continue
+                raise ProcessingError("grounded relation candidate must be an object")
             try:
                 item = GroundedRelationOut.model_validate(item).model_dump()
             except ValidationError as exc:
-                malformed += 1
                 fields = ", ".join(".".join(map(str, error["loc"])) for error in exc.errors())
-                # A malformed sibling cannot be repaired without regenerating the
-                # whole response. Keep valid siblings and record this candidate.
-                if rejections is not None:
-                    rejections.append({
-                        "candidate_index": index,
+                # Legacy/partial relation objects are candidate-local rejects.
+                # A candidate that already has the canonical grounded shape
+                # failed semantic validation and should retain the bounded
+                # retry path for the whole response.
+                if not canonical_keys.issubset(item):
+                    malformed += 1
+                    if rejections is not None:
+                        rejections.append({"candidate_index": index,
+                            "reason": f"grounded relation has invalid fields: {fields}",
+                            "kind": "schema"})
+                    continue
+                invalid.append(f"candidate_index={index}: grounded relation has invalid fields: {fields}")
+                if reject_invalid and rejections is not None:
+                    rejections.append({"candidate_index": index,
                         "reason": f"grounded relation has invalid fields: {fields}",
-                        "kind": "schema",
-                    })
+                        "kind": "schema"})
                 continue
             subject = entities_by_id.get(item.get("subject_id"))
             object_entity = entities_by_id.get(item.get("object_id"))
@@ -2865,10 +2885,12 @@ def _parse_grounded_relation_result(
             invalid.append(f"candidate_index={index}: {exc}")
             if reject_invalid and rejections is not None:
                 rejections.append({"candidate_index": index, "reason": str(exc)})
+    # Candidate schema failures are response-local.  A model may return an
+    # older relation shape (or one malformed sibling) while the envelope is
+    # still valid.  Keep the window successful with the admitted candidates;
+    # the rejection receipt is the durable diagnostic for the discarded ones.
     if items and malformed == len(items):
-        if reject_invalid:
-            return relations
-        raise ProcessingError("grounded relation response contains no schema-valid candidates")
+        return relations
     if invalid and not reject_invalid:
         raise ProcessingError("; ".join(invalid[:5]))
     return relations
