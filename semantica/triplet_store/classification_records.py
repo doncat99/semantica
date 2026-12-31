@@ -122,8 +122,11 @@ class ClassificationRecords(ExtractionRecords):
     def adopt_reduction(self, batch_operations, *, profile):
         """Own final classification as accepted batch references, without copies."""
         profile = profile if isinstance(profile, ClassificationProfile) else ClassificationProfile.model_validate(profile)
-        if (not isinstance(batch_operations, list) or not 1 <= len(batch_operations) <= 128
-                or len(set(batch_operations)) != len(batch_operations)):
+        if (not isinstance(batch_operations, list) or not batch_operations
+                or len(set(batch_operations)) != len(batch_operations)
+                or any(not isinstance(operation, str) or not operation or len(operation.encode()) > 4096
+                       for operation in batch_operations)
+                or len(json.dumps(batch_operations, ensure_ascii=False, separators=(",", ":")).encode()) > 2 * 1024 * 1024):
             raise ProcessingError('Classification reduction batch reference budget exceeded')
         if len(profile.dimensions) > 128:
             raise ProcessingError('Classification reduction dimension budget exceeded')

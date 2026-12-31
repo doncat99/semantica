@@ -87,6 +87,24 @@ def test_native_reduction_references_batches_preserves_conflict_minimum_and_unio
     assert conflicting.read_reduced_dimension('sector')['assignments'] == []
 
 
+def test_native_reduction_accepts_more_than_one_page_of_batch_references(tmp_path):
+    from semantica.triplet_store.classification_records import ClassificationRecords
+    profile, binding, receipt, value = inputs()
+    store = OxigraphStore(tmp_path / 'facts')
+    operations = []
+    for index in range(129):
+        batch = ClassificationRecords(store, dict(binding, context_digest=f'batch-{index}'))
+        batch.adopt(value, profile=profile, allowed_evidence_ids=['evidence-1'],
+            accepted_digest=f'paid-{index}', receipts=[receipt])
+        operations.append(batch.operation.value)
+    reduction = ClassificationRecords(store, dict(binding, context_digest='reduced'))
+    reduction.adopt_reduction(operations, profile=profile)
+    assert reduction.read_reduced_dimension('sector')['assignments'] == [dict(
+        dimensionId='sector', itemId='industry', confidence=.9,
+        evidenceRefs=['evidence-1'], method='model')]
+    store.close()
+
+
 def test_reduction_pages_distinct_items_and_preserves_evidence(tmp_path):
     from semantica.triplet_store.classification_records import ClassificationRecords
     profile, binding, receipt, value = inputs()
