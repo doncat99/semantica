@@ -89,7 +89,8 @@ def child(root, fault='none', fault_stage='entities', source='source-1', recipe=
         from semantica.semantic_extract.methods import _llm_text_chunks, _extract_entities_chunked
         body = TEXT.ljust(4096) + TEXT
         items = [(c.start_index, c.end_index, c.text) for c in _llm_text_chunks(body, 4096)]
-        relay = SimpleNamespace(model_id='model-1', context_window_tokens=16384, max_output_tokens=4096)
+        relay = SimpleNamespace(model_id='model-1', context_window_tokens=16384, max_output_tokens=4096,
+            extraction_window_chars=4096)
         builder._project_model_provider = lambda _: Provider()
         builder._window_grounding_context = lambda *_: []
         tokens = [
@@ -214,7 +215,8 @@ def qualify_budget_readmission(directory):
     ref = ParsedSourceRef.model_validate({k:parsed[k] for k in ('sourceId', 'artifactPath',
         'artifactDigest', 'representationRevision', 'readerIndexPath', 'readerIndexDigest')})
     reader = _source_reader_request(parsed_request.source, ref)
-    generation = dict(binding_id='fixture', model_id='fixture', context_window_tokens=16384, max_output_tokens=4096)
+    generation = dict(binding_id='fixture', model_id='fixture', context_window_tokens=16384, max_output_tokens=4096,
+        extraction_window_chars=4096)
     recipe = extraction_recipe(SimpleNamespace(recipe=SimpleNamespace(extraction_spec=None),
         relays={'model':SimpleNamespace(**generation)}))
     binding = dict(project='project', source='source', material=parsed_request.source.material_revision,
