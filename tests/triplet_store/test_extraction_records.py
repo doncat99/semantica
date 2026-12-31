@@ -69,6 +69,25 @@ def test_extraction_atomic_payload_budget_rejects_before_writing(tmp_path):
     store.close()
 
 
+def test_model_receipt_budget_metadata_roundtrips_after_restart(tmp_path):
+    store = OxigraphStore(tmp_path / "receipt-budget")
+    bound = binding()
+    receipt = dict(id="paid-budget", operation="structured_extraction", provider="fixture",
+                   model="model", input_digest="input", output_digest="output",
+                   metadata={"estimatedInputTokens": 321, "inputTokenBudget": 8100,
+                             "reservedOutputTokens": 1000, "capacityBufferTokens": 900})
+    try:
+        records = ExtractionRecords(store, bound, "entities")
+        records.adopt([], text=TEXT, accepted_digest="accepted", native_ranges=RANGES,
+                      receipts=[receipt])
+        store.close()
+        store = OxigraphStore(tmp_path / "receipt-budget")
+        restored = ExtractionRecords(store, bound, "entities").read_receipts()
+        assert restored[0]["metadata"] == receipt["metadata"]
+    finally:
+        store.close()
+
+
 def test_native_entity_attributes_profile_and_qualified_relation_roundtrip(tmp_path):
     store = OxigraphStore(tmp_path / "facts")
     spec = ExtractionSpecification.model_validate(dict(id="spec", version="1", entity_types=[dict(name="ORG", description="organization", attributes={

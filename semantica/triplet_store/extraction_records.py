@@ -1937,9 +1937,24 @@ class ExtractionRecords:
             metadata = receipt.get("metadata", {})
             if not isinstance(metadata, dict):
                 raise ProcessingError("Model receipt metadata must use named typed fields")
-            if set(metadata) - {"usage", "extraction_stage", "rejected_count"}:
+            if set(metadata) - {"usage", "extraction_stage", "rejected_count",
+                                "estimatedInputTokens", "inputTokenBudget",
+                                "reservedOutputTokens", "capacityBufferTokens"}:
                 raise ProcessingError("Unknown model receipt metadata")
-            self.metadata(node, {k: v for k, v in metadata.items() if k != "usage"}, {"extraction_stage": "extractionStage", "rejected_count": "rejectedCount"})
+            budget_metadata = {key: metadata[key] for key in
+                               ("estimatedInputTokens", "inputTokenBudget", "reservedOutputTokens", "capacityBufferTokens")
+                               if key in metadata}
+            if any(type(value) is not int or value < 0 for value in budget_metadata.values()):
+                raise ProcessingError("Model receipt budget metadata requires finite nonnegative integers")
+            self.metadata(node,
+                          {k: v for k, v in metadata.items() if k not in {"usage", *budget_metadata}},
+                          {"extraction_stage": "extractionStage", "rejected_count": "rejectedCount"})
+            self.metadata(node, budget_metadata, {
+                "estimatedInputTokens": "estimatedInputTokens",
+                "inputTokenBudget": "inputTokenBudget",
+                "reservedOutputTokens": "reservedOutputTokens",
+                "capacityBufferTokens": "capacityBufferTokens",
+            })
             usage = metadata.get("usage", {})
             if not isinstance(usage, dict) or any(type(value) not in (int, float) or not math.isfinite(value) or value < 0 for value in usage.values()):
                 raise ProcessingError("Model receipt usage requires finite nonnegative numeric fields")
@@ -2314,7 +2329,11 @@ class ExtractionRecords:
                     for key in ('id', 'operation', 'provider', 'model', 'input_digest', 'output_digest')):
                 raise ProcessingError("Native extraction model receipt missing or corrupt")
             data["parameters"] = self.read_metadata(node, {"temperature": "temperature", "top_p": "topP", "max_tokens": "maxTokens", "max_output_tokens": "maxOutputTokens"})
-            data["metadata"] = self.read_metadata(node, {"extraction_stage": "extractionStage", "rejected_count": "rejectedCount"})
+            data["metadata"] = self.read_metadata(node, {
+                "extraction_stage": "extractionStage", "rejected_count": "rejectedCount",
+                "estimatedInputTokens": "estimatedInputTokens", "inputTokenBudget": "inputTokenBudget",
+                "reservedOutputTokens": "reservedOutputTokens", "capacityBufferTokens": "capacityBufferTokens",
+            })
             usage = self.read_metadata(node, {"prompt_tokens": "promptTokens", "completion_tokens": "completionTokens", "total_tokens": "totalTokens", "input_tokens": "inputTokens", "output_tokens": "outputTokens"})
             if usage:
                 data["metadata"]["usage"] = usage
