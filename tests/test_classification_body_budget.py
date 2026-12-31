@@ -55,8 +55,17 @@ def test_classification_releases_other_batches_and_preflights_before_requests(mo
                                     assignments=[], unclassified_dimension_ids=[], model_receipt_ids=[]), []
 
     monkeypatch.setattr(builder, '_classify_source_batch', classify)
-    builder._classify_source({'source': SimpleNamespace(source_id='source'), 'passages': passages}, profile, object())
+    progress = []
+    builder._classify_source(
+        {'source': SimpleNamespace(source_id='source'), 'passages': passages},
+        profile,
+        object(),
+        on_batch_progress=lambda completed, total: progress.append((completed, total)),
+    )
     assert seen == [span.id for span in passages]
+    assert progress[0][0] == 0
+    assert progress[-1][0] == progress[-1][1] == len(progress) - 1
+    assert [completed for completed, _ in progress] == sorted(completed for completed, _ in progress)
 
 
 def test_late_oversize_is_rejected_before_any_classification_request(monkeypatch):
