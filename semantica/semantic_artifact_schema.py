@@ -364,61 +364,9 @@ class SourceBuildInput(SourceManifest):
 
 
 
-class ClassificationVocabularyItem(StrictModel):
-    id: str
-    label: str
-    description: Optional[str] = None
-    parent_id: Optional[str] = Field(default=None, alias="parentId")
-
-
-class ClassificationDimension(StrictModel):
-    id: str
-    label: str
-    cardinality: Literal["single", "multi"]
-    vocabulary: List[ClassificationVocabularyItem]
-
-    @model_validator(mode="after")
-    def validate_vocabulary(self) -> "ClassificationDimension":
-        _unique(self.vocabulary, "classification vocabulary")
-        ids = {item.id for item in self.vocabulary}
-        if any(item.parent_id and item.parent_id not in ids for item in self.vocabulary):
-            raise ValueError("classification vocabulary references unknown parent")
-        return self
-
-
-class ClassificationProfile(StrictModel):
-    id: str
-    version: str
-    label: str
-    description: str
-    dimensions: List[ClassificationDimension]
-
-    @model_validator(mode="after")
-    def validate_dimensions(self) -> "ClassificationProfile":
-        _unique(self.dimensions, "classification dimension")
-        return self
-
-
-class ClassificationAssignment(StrictModel):
-    dimension_id: str
-    item_id: str
-    confidence: float = Field(ge=0, le=1)
-    evidence_ids: List[str] = Field(min_length=1)
-
-
-class SourceClassification(StrictModel):
-    source_id: str
-    profile_id: str
-    profile_version: str
-    assignments: List[ClassificationAssignment]
-    unclassified_dimension_ids: List[str]
-    model_receipt_ids: List[str]
-
-
 class RecipeRef(StrictModel):
     force_ocr_source_ids: List[str] = Field(default_factory=list, alias="forceOcrSourceIds")
     formula_semantics_source_ids: List[str] = Field(default_factory=list, alias="formulaSemanticsSourceIds")
-    classification_profile: Optional[ClassificationProfile] = Field(default=None, alias="classificationProfile")
     extraction_spec: Optional[ExtractionSpecification] = Field(default=None, alias="extractionSpec")
     id: str
     version: str
@@ -570,8 +518,6 @@ class SemanticArtifactBuildRequest(DigestModel):
             raise ValueError("formula semantics recipe requires PDF sources")
         if self.recipe.formula_semantics_source_ids and self.recipe.id != "model":
             raise ValueError("formula semantics requires the model recipe")
-        if self.recipe.classification_profile and self.recipe.id != "model":
-            raise ValueError("classification requires the model recipe")
         if self.recipe.extraction_spec and self.recipe.id != "model":
             raise ValueError("typed extraction requires the model recipe")
         if set(self.relays) != {"embedding", "model"}:

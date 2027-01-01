@@ -30,10 +30,6 @@ class SupplementaryReferenceError(ProcessingError):
         self.reason = reason
 
 
-class ClassificationMissingError(ProcessingError):
-    """No completed classification is bound to this published source."""
-
-
 class _TripleStream(io.RawIOBase):
     def __init__(self, batches):
         self.batches=iter(batches)
@@ -852,7 +848,6 @@ class PublicationRecords:
 
     def verify_operations(self, identities, source, *, audit=False):
         """Verify native completion and exact bindings in bounded address pages."""
-        from .classification_records import ClassificationRecords
         self.batch(identities)
         for identity in identities:
             self.iri(identity)
@@ -861,18 +856,13 @@ class PublicationRecords:
             raise ProcessingError('Operation binding count differs from address count')
         bindings = dict(zip(identities, sources))
         admitted = {}
-        for cls in (ExtractionRecords, ClassificationRecords):
-            selected = [identity for identity in identities
-                if identity.startswith('urn:semantica:classification:') == (cls is ClassificationRecords)]
-            if not selected:
-                continue
-            for records in cls.from_operations(self.owner, selected, self.project, audit=audit):
-                source = bindings[records.operation.value]
-                if any(records.binding[field] != expected for field, expected in
-                        dict(project=self.project, **{key: source[key] for key in
-                            ('source', 'material', 'representation')}).items()):
-                    raise ProcessingError('Publication operation belongs to another source or binding')
-                admitted[records.operation.value] = records
+        for records in ExtractionRecords.from_operations(self.owner, identities, self.project, audit=audit):
+            source = bindings[records.operation.value]
+            if any(records.binding[field] != expected for field, expected in
+                    dict(project=self.project, **{key: source[key] for key in
+                        ('source', 'material', 'representation')}).items()):
+                raise ProcessingError('Publication operation belongs to another source or binding')
+            admitted[records.operation.value] = records
         return [admitted[identity] for identity in identities]
 
     @_locked
@@ -2056,43 +2046,6 @@ class PublicationRecords:
                 break
         if len(rows) > len(result['nodes']):
             result['next_cursor'] = result['nodes'][-1]['id']
-        self.fence(generation)
-        return result
-
-    @_locked
-    @_stage(None)
-    def classification_dimension(self, generation, source, dimension_id=None, **page):
-        """Resolve the one current source reduction and one requested dimension."""
-        from .classification_records import ClassificationRecords, BINDING as fields
-        self.fence(generation)
-        self.source_binding(generation, source)
-        query = f'''SELECT ?operation ?root WHERE {{ GRAPH {self.graph} {{
-            {self.head} <{P}source> ?member . ?member <{P}source> {self.scalar(source)} ;
-                <{P}operation> ?operation . }} GRAPH {self.facts} {{
-                ?operation <{F}classificationReduction> ?root . }} }} LIMIT 2'''
-        rows = list(self.owner.store.query(query))
-        if not rows:
-            raise ClassificationMissingError('Current source classification reduction is not bound')
-        if len(rows) != 1:
-            raise ProcessingError('Current source classification reduction duplicated')
-        operation, root = rows[0]['operation'], rows[0]['root']
-        binding = {}
-        for field in fields:
-            values = list(islice(self.owner.store.quads_for_pattern(operation,
-                self.ox.NamedNode(F + 'binding' + field[0].upper() + field[1:]), None, self.facts), 2))
-            if len(values) != 1:
-                raise ProcessingError('Classification reduction binding incomplete')
-            binding[field] = values[0].object.value
-        owner = ClassificationRecords(self.owner, binding)
-        if owner.receipt() is None:
-            raise ProcessingError('Classification reduction receipt missing')
-        result = dict(project=self.project, generation=generation, sourceId=source,
-            operationId=operation.value, profileId=owner.one(root, 'profileId'),
-            profileVersion=owner.one(root, 'profileVersion'), taxonomyDigest=binding['taxonomy'])
-        if dimension_id is None:
-            result['dimensionIds'] = sorted(owner.one(node, 'dimensionId') for node in owner.values(root, 'dimension'))
-        else:
-            result.update(owner.read_reduced_dimension(dimension_id, **page))
         self.fence(generation)
         return result
 

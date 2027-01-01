@@ -7,8 +7,7 @@ from semantica.semantic_artifact_schema import SemanticArtifactBuildRequest
 from tests.test_semantic_artifact import _request
 
 
-STAGES = ['prepare', 'source_processing', 'source_classification',
-          'source_projection', 'entity_resolution', 'fact_reconciliation',
+STAGES = ['prepare', 'source_processing', 'source_projection', 'entity_resolution', 'fact_reconciliation',
           'semantic_organization', 'artifact_writing']
 
 

@@ -421,38 +421,6 @@ def test_streaming_publication_pages_match_keyset_pages(ready):
         owner.close()
 
 
-def test_mixed_source_operation_page_uses_one_batch(ready, monkeypatch):
-    from semantica.triplet_store.publication_records import PublicationRecords
-    from semantica.triplet_store.extraction_records import ExtractionRecords
-    from semantica.triplet_store.classification_records import ClassificationRecords
-    owner = OxigraphStore(ready['semanticStorePath'])
-    try:
-        publication = PublicationRecords(owner, ready['publicationReference']['project'])
-        bindings = []
-        identities = []
-        for cls in (ExtractionRecords, ClassificationRecords):
-            # The published fixture has both kinds of operation.
-            predicate = owner._oxigraph.NamedNode('urn:semantica:field:operationIdentity')
-            for quad in owner.store.quads_for_pattern(None, predicate, None, publication.facts):
-                identity = quad.subject.value
-                if identity.startswith('urn:semantica:classification:') != (cls is ClassificationRecords):
-                    continue
-                identities.append(identity)
-                bindings.append({key: next(owner.store.quads_for_pattern(quad.subject,
-                    owner._oxigraph.NamedNode('urn:semantica:field:binding' + key.title()),
-                    None, publication.facts)).object.value
-                    for key in ('source', 'material', 'representation')})
-        assert identities
-        admitted = publication.verify_operations(identities, bindings, audit=True)
-        assert [record.operation.value for record in admitted] == identities
-        wrong = [dict(binding) for binding in bindings]
-        wrong[0]['source'] = 'different-source'
-        with pytest.raises(ProcessingError, match='another source'):
-            publication.verify_operations(identities, wrong, audit=True)
-    finally:
-        owner.close()
-
-
 def test_verification_scope_releases_cached_fence_after_failure(ready, monkeypatch):
     from semantica.triplet_store.publication_records import PublicationRecords
     owner = OxigraphStore(ready['semanticStorePath'])

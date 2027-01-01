@@ -125,55 +125,6 @@ assert refs("conflict:c", "evidence") == {"ev1", "ev2"}
 ''')
 
 
-def test_native_classification_hierarchy_preserves_cardinality_without_enforcing_it(tmp_path):
-    phase(tmp_path, '''
-add("dimension:sector", "cardinality", N("single"), "config:profile")
-add("dimension:theme", "cardinality", N("multi"), "config:profile")
-add("item:climate", "parent", N("item:environment"), "config:profile")
-add("assignment:sector1", "source", N("source:s"))
-add("assignment:sector1", "dimension", N("dimension:sector"))
-add("assignment:sector1", "item", N("item:energy"))
-add("assignment:theme1", "source", N("source:s"))
-add("assignment:theme1", "dimension", N("dimension:theme"))
-add("assignment:theme1", "item", N("item:climate"))
-add("assignment:theme2", "source", N("source:s"))
-add("assignment:theme2", "dimension", N("dimension:theme"))
-add("assignment:theme2", "item", N("item:labour"))
-add("assignment:theme1", "confidence", Literal("0.9100", datatype=NamedNode("http://www.w3.org/2001/XMLSchema#decimal")))
-add("assignment:theme1", "evidence", N("ev1"))
-add("source:s", "unclassified-dimension", N("dimension:region"))
-''')
-    phase(tmp_path, '''
-assert refs("dimension:sector", "cardinality", "config:profile") == {"single"}
-assert refs("dimension:theme", "cardinality", "config:profile") == {"multi"}
-assert refs("item:climate", "parent", "config:profile") == {"item:environment"}
-from decimal import Decimal
-assert Decimal(next(iter(values("assignment:theme1", "confidence"))).value) == Decimal("0.9100")
-assert refs("assignment:theme1", "evidence") == {"ev1"}
-rows = list(store.query("""
- SELECT ?dim (COUNT(?a) AS ?count) WHERE { GRAPH <urn:project:p> {
- ?a <urn:source> <urn:source:s>; <urn:dimension> ?dim
- } } GROUP BY ?dim
-"""))
-assert {r["dim"].value: int(r["count"].value) for r in rows} == {
- "urn:dimension:sector": 1, "urn:dimension:theme": 2}
-assert refs("source:s", "unclassified-dimension") == {"dimension:region"}
-# Native RDF does NOT enforce application cardinality: this write is admitted.
-add("assignment:sector2", "source", N("source:s"))
-add("assignment:sector2", "dimension", N("dimension:sector"))
-add("assignment:sector2", "item", N("item:finance"))
-''')
-    phase(tmp_path, '''
-rows = list(store.query("""
- SELECT (COUNT(?a) AS ?count) WHERE { GRAPH <urn:project:p> {
- ?a <urn:source> <urn:source:s>; <urn:dimension> <urn:dimension:sector>
- } }
-"""))
-assert int(rows[0]["count"].value) == 2
-# Limitation demonstrated; a production classifier must validate before publish.
-''')
-
-
 def test_native_organization_membership_withdrawal_preserves_other_source(tmp_path):
     phase(tmp_path, '''
 for source in ["s1", "s2"]:

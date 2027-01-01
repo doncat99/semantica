@@ -9,7 +9,7 @@ import pytest
 from semantica import semantic_publication_builder as pipeline
 from semantica.source import source_content_revision
 from semantica.semantic_artifact_schema import (
-    ClassificationProfile, ModelReceipt, SourceBuildInput,
+    ModelReceipt, SourceBuildInput,
 )
 from semantica.semantic_worker import _relay_receipts
 from semantica.semantic_extract.types import Entity, Relation
@@ -265,62 +265,6 @@ def test_batch_embedding_rejects_invalid_response(monkeypatch, data):
     monkeypatch.setattr(pipeline, "_relay_json", lambda *args, **kwargs: ({"model": "test", "data": data}, receipt("embedding", 1)))
     with pytest.raises(pipeline.SemanticArtifactError, match="embedding response"):
         pipeline._request_embedding(["one", "two"], SimpleNamespace(model_id="test"))
-
-
-def test_classification_reads_every_passage_but_report_admits_representative_source(tmp_path, monkeypatch):
-    source = tmp_path / "long.txt"
-    source.write_text("\n".join(f"Passage {index}: " + "fact " * 260 for index in range(90)))
-    built = build_source_fixture(SourceBuildInput(filePath=str(source), sourceId="long", materialRevision=source_content_revision(source), name=source.name, mimeType="text/plain"), False,
-                                   {"entities": [], "relations": []})
-    built["passages"] = pipeline._source_passages(built)
-    seen = {"source_classification": set(), "knowledge_explanation": set()}
-    calls = []
-
-    def model(relay, operation, instruction, context, schema, **kwargs):
-        assert pipeline._context_size(context) <= 12000
-        calls.append(operation)
-        assert operation == "source_classification"
-        seen[operation].update(item["id"] for item in context["evidence"])
-        citations = [{"evidence_id": item["id"], "quote": item["quote"]} for item in context["evidence"]]
-        if operation == "source_classification":
-            result = {"assignments": [{"dimension_id": "subject", "item_id": "science", "confidence": 0.9, "citations": citations}]}
-        else:
-            result = {"sections": [{"title": "Details", "text": "Supported explanation", "citations": citations}]}
-        return schema.model_validate(result, context=context), [receipt(operation, len(calls))]
-
-    monkeypatch.setattr(pipeline, "_product_json", model)
-    class Provider:
-        receipts = []
-        def generate_typed(self, prompt, schema, **kwargs):
-            batch = kwargs["validation_context"]
-            calls.append("knowledge_explanation")
-            for item in batch["evidence"]:
-                assert f"[{item['id']}]: {item['quote']}" in prompt
-                seen["knowledge_explanation"].add(item["id"])
-            return schema.model_validate({"title": "Details", "summary": "Supported",
-                "findings": [{"summary": "Details", "explanation": "Supported explanation",
-                              "citations": [{"evidence_id": item["id"]} for item in batch["evidence"]]}]},
-                context=batch)
-    monkeypatch.setattr(pipeline, "_project_model_provider", lambda *args: Provider())
-    profile = ClassificationProfile(id="profile", version="1", label="Subject", description="Classification", dimensions=[{"id": "subject", "label": "Subject", "cardinality": "single", "vocabulary": [{"id": "science", "label": "Science"}]}])
-    relay = SimpleNamespace(model_id='test', context_window_tokens=13000, max_output_tokens=1000)
-    classification, _ = pipeline._classify_source(built, profile, relay)
-    request = SimpleNamespace(input_revision='fixture-input', organization_reports=SimpleNamespace(recipe_digest='sha256:' + 'a' * 64))
-    def product(action, identity, *, report=None, receipts=None):
-        return None if action == 'read' else (report, receipts)
-    monkeypatch.setattr(pipeline, '_organization_report_product', product)
-    token = pipeline._native_build.set((request, None, None))
-    try:
-        reports, _ = pipeline._explanation_reports("project", [built], [], [], [], [], [], built["passages"], relay)
-    finally:
-        pipeline._native_build.reset(token)
-    expected = {span.id for span in built["passages"]}
-    assert seen["source_classification"] == expected
-    assert seen["knowledge_explanation"] == {"e1"}
-    assert set(classification.assignments[0].evidence_ids) == expected
-    assert set(reports[0].evidence_ids) == {built["passages"][0].id}
-    assert calls.count("knowledge_explanation") == 1 and "knowledge_synthesis" not in calls
-    assert reports[0].metadata["coverage"] == "qualified-knowledge-and-representative-evidence-not-exhaustive-source-reading"
 
 
 def test_indivisible_context_is_rejected_without_truncation():

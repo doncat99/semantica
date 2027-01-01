@@ -420,17 +420,3 @@ def test_project_progress_reserves_late_work_and_does_not_advance_on_heartbeats(
         raise ValueError('invalid evidence')
     assert failed[-1]['percent'] == 96
     assert failed[-1]['metadata']['state'] == 'failed'
-
-
-def test_project_progress_reports_explicit_classification_batch_percent():
-    events = []
-    with builder._project_progress(events.append, 'source_classification') as metadata:
-        metadata.report(completedSources=0, totalSources=1, completedBatches=0, totalBatches=3, _percent=42)
-        metadata.report(completedBatches=1, totalBatches=3, _percent=49)
-        metadata.report(completedBatches=3, totalBatches=3, _percent=62)
-    running = [event for event in events if event['metadata']['state'] == 'running']
-    assert [event['percent'] for event in running[-3:]] == [42, 49, 62]
-    assert running[-2]['metadata']['completedBatches'] == 1
-    assert running[-2]['metadata']['totalBatches'] == 3
-    assert '_percent' not in running[-2]['metadata']
-    assert events[-1]['percent'] == 62

@@ -36,24 +36,6 @@ def test_id_only_citation_is_rehydrated_but_wrong_or_unknown_quote_is_rejected()
     assert 'quote' not in b._SemanticCitation.model_json_schema()['properties']
 
 
-def test_product_typed_output_sends_schema_on_first_request(monkeypatch):
-    from semantica.semantic_artifact_schema import ModelReceipt
-    requests = []
-    def relay(_relay, payload, operation, *, business_context):
-        requests.append(payload)
-        assert business_context == {}
-        return {'model': 'test', 'choices': [{'finish_reason': 'stop', 'message': {'content': '{"assignments":[]}'}}]}, ModelReceipt(
-            id='receipt:test', operation=operation, provider='test', model='test', input_digest='sha256:'+'1'*64, output_digest='sha256:'+'2'*64)
-    monkeypatch.setattr(b, '_relay_json', relay)
-    provider = b._ProjectModelProvider(SimpleNamespace(model_id='test', context_window_tokens=8192, max_output_tokens=100), 'source_classification')
-    provider.generate_typed('Return JSON', b._ClassificationOutput, validation_context={})
-    assert len(requests) == 1
-    fmt = requests[0]['response_format']
-    assert fmt == {'type': 'json_object'}
-    schema_text = requests[0]['messages'][0]['content'].split('Return one JSON object matching this JSON Schema:\n', 1)[1]
-    assert json.loads(schema_text) == b._ClassificationOutput.model_json_schema()
-
-
 def test_extraction_uses_only_current_context(tmp_path, monkeypatch):
     from tests.artifact_helpers import native_docling_fixture, native_parsed_fixture, docling_fixture_text
     document = dict(format='docling', document=native_docling_fixture({

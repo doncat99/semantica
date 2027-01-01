@@ -5,7 +5,6 @@ import pytest
 
 from semantica import semantic_publication_builder as pipeline
 from semantica.kg.community_summarizer import CommunitySummarizer, EvidenceBudgetError, DEFAULT_SYSTEM_PROMPT
-from semantica.semantic_artifact_schema import ClassificationProfile, ClassificationAssignment, SourceClassification
 
 
 @pytest.mark.parametrize("method", ["track_entity", "track_relationship"])
@@ -20,61 +19,6 @@ def test_native_provenance_uses_build_timestamp_without_result_cache(method):
         lineages.append(manager.get_lineage("fact"))
     assert lineages[0] == lineages[1]
     assert lineages[0]["integrity_verified"] is True
-
-
-@pytest.mark.parametrize("choices,cardinality,expected", [
-    (["alpha", "beta"], "single", []),
-    (["alpha", "alpha"], "single", ["alpha"]),
-    (["alpha", "beta"], "multi", ["alpha", "beta"]),
-])
-def test_classification_never_votes_or_adds_adjudication(monkeypatch, choices, cardinality, expected):
-    profile = ClassificationProfile(id="profile", version="1", label="Purpose", description="Purpose", dimensions=[{
-        "id": "purpose", "label": "Purpose", "cardinality": cardinality,
-        "vocabulary": [{"id": key, "label": key} for key in ("alpha", "beta")]}])
-    spans = [SimpleNamespace(id="ev:" + str(i), quote="source") for i in range(2)]
-    monkeypatch.setattr(pipeline, "_context_batches", lambda *args, **kwargs: [
-        {"evidence": [{"id": span.id}]} for span in spans])
-    calls = []
-    def classify(built, profile, relay):
-        i = len(calls)
-        calls.append(built)
-        return SourceClassification(source_id="source", profile_id="profile", profile_version="1",
-            unclassified_dimension_ids=[], model_receipt_ids=[],
-            assignments=[ClassificationAssignment(dimension_id="purpose", item_id=choices[i],
-                confidence=[.9, .4][i], evidence_ids=["ev:" + str(i)])]), []
-    monkeypatch.setattr(pipeline, "_classify_source_batch", classify)
-    result, _ = pipeline._classify_source({"source": SimpleNamespace(source_id="source"),
-                                          "passages": spans}, profile, SimpleNamespace(context_window_tokens=500000, max_output_tokens=32768))
-    assert [item.item_id for item in result.assignments] == expected
-    assert len(calls) == 2
-    assert result.unclassified_dimension_ids == ([] if expected else ["purpose"])
-    if choices == ["alpha", "alpha"]:
-        assert result.assignments[0].confidence == .4
-        assert result.assignments[0].evidence_ids == ["ev:0", "ev:1"]
-
-
-def test_classification_completed_hit_only_returns_native_reference():
-    def forbidden(*args, **kwargs):
-        pytest.fail('completed classification must not hydrate, recover, flush or call model')
-    store = SimpleNamespace(
-        classification_operation_id=lambda _: 'operation',
-        classification_receipt=lambda _: {'accepted_digest': 'digest'},
-        read_classification=forbidden, read_classification_receipts=forbidden, flush=forbidden)
-    cache = SimpleNamespace(accepted_digest=forbidden, has_accepted_body=forbidden,
-                            release_accepted=forbidden)
-    request = SimpleNamespace(project_id='project',
-        parsed_sources=[SimpleNamespace(source_id='source', representation_revision='representation')])
-    source = SimpleNamespace(source_id='source', material_revision='material')
-    relay = SimpleNamespace(binding_id='binding', model_id='model', context_window_tokens=8192, max_output_tokens=1024)
-    profile = SimpleNamespace(model_dump=lambda **k: {})
-    built = {'source': source, 'passages': []}
-    token = pipeline._native_build.set((request, store, cache))
-    try:
-        restored, receipts = pipeline._classify_source_batch(built, profile, relay)
-    finally:
-        pipeline._native_build.reset(token)
-    assert restored is None and receipts == []
-    assert built['native_operations'] == ['operation']
 
 
 def test_native_report_uses_35_percent_and_scopes_actual_prompt(monkeypatch):

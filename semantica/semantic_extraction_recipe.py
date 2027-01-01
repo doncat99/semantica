@@ -20,13 +20,3 @@ def extraction_recipe(request) -> str:
         'extractionWindowChars': relay.extraction_window_chars,
         'specification': spec.digest if spec else 'none',
     })
-
-
-def classification_recipe(relay) -> str:
-    from . import semantic_publication_builder as builder
-    return stable_digest({
-        'instruction': builder._CLASSIFICATION_INSTRUCTION,
-        'output': builder._ClassificationOutput.model_json_schema(),
-        'generationBinding': relay.binding_id, 'model': relay.model_id,
-        'contextWindowTokens': relay.context_window_tokens, 'maxOutputTokens': relay.max_output_tokens,
-    })

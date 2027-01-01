@@ -186,46 +186,6 @@ def test_vector_path_move_preserves_blob_receipt_and_ledger(tmp_path, monkeypatc
         cache._backend.close()
 
 
-@pytest.mark.parametrize('preindex', [False, True])
-def test_classification_batch_and_reduction_migrate_without_copies(tmp_path, monkeypatch, preindex):
-    from semantica import semantic_publication_builder as builder
-    from semantica.semantic_extract.cache import ExtractionCache, SqliteCacheBackend
-    from semantica.triplet_store.oxigraph_store import OxigraphStore
-    from semantica.triplet_store.classification_records import ClassificationRecords
-    request = fixture(tmp_path, monkeypatch)
-    request.relays['model'] = SimpleNamespace(binding_id='model', model_id='model')
-    monkeypatch.setattr(builder, '_classification_recipe', lambda _: 'current-classification')
-    helpers = runpy.run_path(str(Path(__file__).parent/'triplet_store/test_classification_records.py'))
-    profile, binding, receipt, value = helpers['inputs']()
-    binding.update(project='project-1', source='source-1', recipe='old-classification')
-    value = value.model_copy(update={'source_id': 'source-1'})
-    owner = OxigraphStore(request.native_store_dir)
-    cache = ExtractionCache(backend=SqliteCacheBackend(str(tmp_path/'accepted.sqlite')))
-    physical = owner.classification_operation_id(binding)
-    digest = cache.accept('classification', binding['context_digest'], dict(value=value.model_dump(mode='json'), receipts=[receipt]), native_operation=physical)
-    owner.adopt_classification(binding, value, profile=profile, allowed_evidence_ids=['evidence-1'], accepted_digest=digest, receipts=[receipt])
-    reduced = {**binding, 'target': 'reduction', 'context_digest': 'reduction'}
-    reduction = ClassificationRecords(owner, reduced)
-    reduction.adopt_reduction([physical], profile=profile)
-    expected = reduction.read_reduced_dimension('sector')
-    if preindex:
-        owner.store.clear_graph(reduction.index_graph)
-    owner.close()
-    cache._backend.close()
-    before = ledger(tmp_path)
-    result = maintenance.migrate(request, OLD, apply=True, old_classification_recipe='old-classification')
-    assert result['classifications'] == 2
-    assert maintenance.migrate(request, OLD, apply=True, old_classification_recipe='old-classification')['classifications'] == 2
-    owner = OxigraphStore(request.native_store_dir)
-    current = {**binding, 'recipe': 'current-classification'}
-    assert owner.classification_operation_id(current) == physical
-    assert owner.read_classification(current, profile=profile, allowed_evidence_ids=['evidence-1']) == value
-    reduction = ClassificationRecords(owner, {**reduced, 'recipe': 'current-classification'})
-    assert reduction.read_reduced_dimension('sector') == expected
-    owner.close()
-    assert ledger(tmp_path) == before
-
-
 def test_parser_metadata_rebind_preserves_physical_results(tmp_path, monkeypatch):
     from semantica.triplet_store.oxigraph_store import OxigraphStore
     request = fixture(tmp_path, monkeypatch)

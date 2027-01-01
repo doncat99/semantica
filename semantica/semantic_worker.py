@@ -32,7 +32,7 @@ METHOD = "build_semantic_artifacts"
 MODEL_RECEIPT_OPERATIONS = {
     "structured_extraction",
     "identity_resolution", "relationship_discovery",  # Historical receipts only; new builds do not run these stages.
-    "knowledge_explanation", "knowledge_synthesis", "source_classification",
+    "knowledge_explanation", "knowledge_synthesis",
 }
 _SAFE_VALIDATION_TYPES = re.compile(r"^[a-z][a-z0-9_]{0,79}$")
 

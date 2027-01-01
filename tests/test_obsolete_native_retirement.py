@@ -415,31 +415,6 @@ def test_vector_retirement_keeps_current_space_and_model_audit(tmp_path):
     cache.close();plan.close();owner.close()
 
 
-def test_classification_reduction_retires_with_batches_without_fabricated_cache_key(tmp_path):
-    from semantica.triplet_store.oxigraph_store import OxigraphStore
-    from semantica.triplet_store.classification_records import ClassificationRecords
-    from semantica.semantic_extract.cache import ExtractionCache
-    fixture = runpy.run_path(str(Path(__file__).parent/'triplet_store/test_classification_records.py'))
-    profile, binding, receipt, value = fixture['inputs']()
-    owner = OxigraphStore(tmp_path/'facts')
-    batch = ClassificationRecords(owner, binding)
-    batch.adopt(value, profile=profile, allowed_evidence_ids=['evidence-1'], accepted_digest='paid', receipts=[receipt])
-    reduction = ClassificationRecords(owner, dict(binding, context_digest='reduced'))
-    reduction.adopt_reduction([batch.operation.value], profile=profile)
-    cache_path = tmp_path/'accepted.sqlite'; cache = sqlite3.connect(cache_path)
-    cache.executescript('CREATE TABLE accepted_receipts(namespace,key,digest); CREATE TABLE cache(namespace,key);')
-    cache.execute('INSERT INTO accepted_receipts VALUES(?,?,?)', ('classification',ExtractionCache()._generate_key(binding['context_digest'], native_operation=batch.operation.value),'paid'));cache.commit()
-    plan = retirement.create_plan(tmp_path/'plan.sqlite')
-    retirement.plan_facts(owner, plan, cache, 'project', {'recipe'}, lambda _: pytest.fail('Classification must not load document text'))
-    assert plan.execute('SELECT count(*) FROM operations').fetchone()[0] == 2
-    assert plan.execute('SELECT count(*) FROM cache_keys').fetchone()[0] == 1
-    cache.close()
-    retirement.apply_plan(owner, plan, cache_path)
-    assert len(owner.store) == 0
-    assert json.loads(plan.execute('SELECT model_receipts FROM operations WHERE id=?', (batch.operation.value,)).fetchone()[0]) == [receipt]
-    plan.close();owner.close()
-
-
 def pending_fixture(tmp_path):
     import hashlib
     cache_path = tmp_path/'accepted.sqlite'

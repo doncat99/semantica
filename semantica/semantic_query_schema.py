@@ -277,7 +277,7 @@ class SemanticQueryResult(StrictModel):
 class QueryWorkerRequest(StrictModel):
     protocol: Literal[QUERY_PROTOCOL] = QUERY_PROTOCOL
     id: str
-    method: Literal["query", "schema", "records", "section", "scene", "analyze", "path", "fact_members", "classification", "classification_batch", "bindings", "evidence", "reader", "acquire_store", "release_store", "open_stream", "next_stream", "close_stream"]
+    method: Literal["query", "schema", "records", "section", "scene", "analyze", "path", "fact_members", "bindings", "evidence", "reader", "acquire_store", "release_store", "open_stream", "next_stream", "close_stream"]
     params: Dict[str, object] = Field(default_factory=dict)
 
 
@@ -392,48 +392,6 @@ class NativeStreamClose(NativeStreamIdentity):
 
 class NativeStreamNext(NativeStreamClose):
     sequence: int = Field(ge=0, strict=True)
-
-
-class NativeClassificationSelection(StrictModel):
-    source_id: str = Field(alias='sourceId', min_length=1, max_length=1024)
-    dimension_id: Optional[str] = Field(default=None, alias='dimensionId', min_length=1, max_length=1024)
-    after: Optional[str] = Field(default=None, min_length=1, max_length=1024)
-    limit: int = Field(default=128, ge=1, le=128)
-    max_bytes: int = Field(default=262144, alias='maxBytes', ge=1, le=262144)
-
-    @model_validator(mode='after')
-    def validate_cursor(self):
-        if self.dimension_id is None and self.after is not None:
-            raise ValueError('classification header does not accept a cursor')
-        return self
-
-
-class NativeClassificationRequest(StrictModel):
-    project_id: str = Field(alias='projectId', min_length=1, max_length=4096)
-    semantic_store: NativeStoreRef = Field(alias='semanticStore')
-    selection: NativeClassificationSelection
-
-    @model_validator(mode='after')
-    def validate_project(self):
-        if self.project_id != self.semantic_store.project:
-            raise ValueError('native classification project differs from request project')
-        return self
-
-
-class NativeClassificationBatchRequest(StrictModel):
-    project_id: str = Field(alias='projectId', min_length=1, max_length=4096)
-    semantic_store: NativeStoreRef = Field(alias='semanticStore')
-    selections: List[NativeClassificationSelection] = Field(min_length=1, max_length=32)
-    max_bytes: int = Field(default=262144, alias='maxBytes', ge=1, le=262144)
-
-    @model_validator(mode='after')
-    def validate_project(self):
-        if self.project_id != self.semantic_store.project:
-            raise ValueError('native classification project differs from request project')
-        keys = [(item.source_id, item.dimension_id, item.after) for item in self.selections]
-        if len(set(keys)) != len(keys):
-            raise ValueError('native classification batch contains duplicate selections')
-        return self
 
 
 class NativeBindingRequest(StrictModel):

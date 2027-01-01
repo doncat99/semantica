@@ -209,7 +209,7 @@ def build_child(root, stop_before_publication=True, activate_publication=True, i
     import urllib.request
     from semantica.semantic_publication_builder import build_semantic_artifacts
     from semantica.semantic_artifact_schema import SemanticArtifactBuildRequest, stable_digest
-    from tests.test_semantic_artifact import _request, _classification_profile, _native_report, _typed_prompt_context
+    from tests.test_semantic_artifact import _request, _native_report
 
     root = Path(root)
     source = root/'source.txt'
@@ -223,7 +223,6 @@ def build_child(root, stop_before_publication=True, activate_publication=True, i
         monkeypatch.setattr(GraphSearchIndex, 'native_positions_recipe_digest', staticmethod(lambda: index_recipe))
     request['activatePublication'] = activate_publication
     request['relays']['embedding']['bindingId'] = 'binding:fixture-embedding'
-    request['recipe']['classificationProfile'] = _classification_profile()
     product = root/'host-product.json'
 
     class Response:
@@ -255,11 +254,6 @@ def build_child(root, stop_before_publication=True, activate_publication=True, i
             prompt = payload['messages'][0]['content']
             if 'Explain the supplied knowledge' in prompt:
                 stage, content = 'organization', _native_report(payload)
-            elif 'Classify this source' in prompt:
-                stage = 'classification'
-                ref = _typed_prompt_context(payload)['evidence'][0]['id']
-                content = {'assignments': [dict(dimension_id='purpose', item_id='history',
-                    confidence=.95, citations=[dict(evidence_id=ref)])]}
             elif 'Extract source-grounded relations' in prompt:
                 stage = 'relations'
                 content = {'relations': [dict(subject_id='mention:0', predicate='designed',
@@ -325,10 +319,10 @@ def test_actual_build_restarts_without_rebuy_or_checkpoint_before_publication(tm
         result = subprocess.run(command, capture_output=True, text=True, timeout=45)
         assert result.returncode == 74, result.stderr
     paid = [json.loads(line) for line in (tmp_path/'build-calls.jsonl').read_text().splitlines()]
-    assert sorted(paid) == sorted(['entities','relations','embedding','classification','organization'])
+    assert sorted(paid) == sorted(['entities','relations','embedding','organization'])
     stages = json.loads((tmp_path/'stages.json').read_text())
-    assert {'document_parsing','source_projection','source_classification',
-        'entity_resolution','fact_reconciliation','semantic_organization','artifact_writing'} <= set(stages)
+    assert {'document_parsing','source_projection','entity_resolution','fact_reconciliation',
+        'semantic_organization','artifact_writing'} <= set(stages)
     assert 'extracting' not in stages, 'accepted extraction must be reused on restart'
     assert (tmp_path/'host-product.json').is_file()
     assert not list(tmp_path.rglob('*checkpoint*'))

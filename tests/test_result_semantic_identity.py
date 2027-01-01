@@ -15,7 +15,6 @@ def test_paid_recipes_do_not_inspect_executable_source(monkeypatch):
         monkeypatch.setattr(module, 'getsource', forbidden, raising=False)
     request = SimpleNamespace(relays={'model': relay()}, recipe=SimpleNamespace(extraction_spec=None))
     assert extraction.extraction_recipe(request)
-    assert extraction.classification_recipe(relay())
     assert embedding.embedding_recipe(relay())
 
 
@@ -38,9 +37,3 @@ def test_real_model_prompt_and_schema_changes_change_paid_identity(monkeypatch):
     request.relays['model'] = relay(model_id='different-model')
     assert extraction.extraction_recipe(request) != original
     assert embedding.embedding_recipe(relay()) != embedding.embedding_recipe(relay(model_id='different-model'))
-    original_classification = extraction.classification_recipe(relay())
-    monkeypatch.setattr(builder, '_CLASSIFICATION_INSTRUCTION', builder._CLASSIFICATION_INSTRUCTION + '\nDifferent semantic instruction')
-    assert extraction.classification_recipe(relay()) != original_classification
-    original_schema = extraction.classification_recipe(relay())
-    monkeypatch.setattr(builder._ClassificationOutput, 'model_json_schema', lambda: {'type': 'object', 'required': ['different']})
-    assert extraction.classification_recipe(relay()) != original_schema

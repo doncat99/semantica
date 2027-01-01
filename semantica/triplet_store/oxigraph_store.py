@@ -124,10 +124,6 @@ class OxigraphStore:
         from .publication_records import PublicationRecords
         return PublicationRecords(self, project).source_scene(generation, selection)
 
-    def read_native_classification_dimension(self, project, generation, source, dimension_id=None, **page):
-        from .publication_records import PublicationRecords
-        return PublicationRecords(self, project).classification_dimension(generation, source, dimension_id, **page)
-
     def read_native_section_records(self, project, generation, selection):
         from .publication_records import PublicationRecords
         return PublicationRecords(self, project).section_records(generation, selection)
@@ -211,30 +207,6 @@ class OxigraphStore:
     def read_extraction_receipts(self, binding, stage):
         from .extraction_records import ExtractionRecords
         return ExtractionRecords(self, binding, stage).read_receipts()
-
-    def classification_operation_id(self, binding):
-        from .classification_records import ClassificationRecords
-        return ClassificationRecords(self, binding).operation.value
-
-    def rebind_classification(self, previous_binding, current_binding):
-        from .classification_records import ClassificationRecords
-        return ClassificationRecords.rebind(self, previous_binding, current_binding)
-
-    def classification_receipt(self, binding):
-        from .classification_records import ClassificationRecords
-        return ClassificationRecords(self, binding).receipt()
-
-    def adopt_classification(self, binding, value, **options):
-        from .classification_records import ClassificationRecords
-        return ClassificationRecords(self, binding).adopt(value, **options)
-
-    def read_classification(self, binding, **options):
-        from .classification_records import ClassificationRecords
-        return ClassificationRecords(self, binding).read(**options)
-
-    def read_classification_receipts(self, binding):
-        from .classification_records import ClassificationRecords
-        return ClassificationRecords(self, binding).read_receipts()
 
     def __init__(
         self,

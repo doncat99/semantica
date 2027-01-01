@@ -120,29 +120,3 @@ def test_model_build_releases_raw_source_entities_and_facts_after_native_reducti
     assert result['publication']['generation'] == baseline['publication']['generation']
     assert (tmp_path / 'build-calls.jsonl').read_bytes() == paid_calls
     assert publication_semantics(result) == expected
-
-
-def test_embedding_model_change_reuses_source_classification_identity_and_facts(tmp_path, monkeypatch):
-    import urllib.request
-    from tests import test_semantic_artifact as fixtures
-    from semantica.triplet_store.identity_candidate_index import IdentityCandidateIndex
-    monkeypatch.setattr(urllib.request, 'urlopen', urllib.request.urlopen)
-    baseline = build_child(tmp_path, stop_before_publication=False)
-    expected = publication_semantics(baseline)[:2]
-    paid = (tmp_path / 'build-calls.jsonl').read_text().splitlines()
-    original_request = fixtures._request
-    def changed(*args, **kwargs):
-        result = original_request(*args, **kwargs)
-        result['params']['relays']['embedding']['modelId'] = 'embedding-new'
-        return result
-    def forbidden(*args, **kwargs):
-        raise AssertionError('embedding-only change recomputed a completed knowledge stage')
-    monkeypatch.setattr(fixtures, '_request', changed)
-    monkeypatch.setattr(builder, '_build_source', forbidden)
-    monkeypatch.setattr(builder, '_context_batches', forbidden)
-    monkeypatch.setattr(QualifiedFactIndex, '_reduce_partition', forbidden)
-    monkeypatch.setattr(IdentityCandidateIndex, 'build', forbidden)
-    result = build_child(tmp_path, stop_before_publication=False)
-    assert result['publication']['state'] == 'ready'
-    assert publication_semantics(result)[:2] == expected
-    assert (tmp_path / 'build-calls.jsonl').read_text().splitlines()[len(paid):] == ['"embedding"']
