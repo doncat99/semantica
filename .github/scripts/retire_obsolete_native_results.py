@@ -84,7 +84,7 @@ def inventory_all(owner, plan, accepted, root, project, protected, obsolete, rea
     Resume permits only disappearance of certified obsolete identities.
     """
     from semantica.triplet_store.extraction_records import ExtractionRecords, BINDING, F, operation_identity
-    from semantica.triplet_store.classification_records import ClassificationRecords, BINDING as CB
+    from semantica.triplet_store.publication_records import is_retired_operation
     from semantica.semantic_extract.cache import ExtractionCache, NAMESPACES
     if protected & obsolete:
         raise ValueError('Protected recipe cannot be obsolete')
@@ -134,43 +134,54 @@ def inventory_all(owner, plan, accepted, root, project, protected, obsolete, rea
                     state = disposition(row['recipe'].value)
                     codec = object.__new__(ExtractionRecords)
                     codec.owner, codec.ox, codec.graph = owner, ox, facts
-                    classification = op.value.startswith('urn:semantica:classification:')
-                    binding = {field: codec.one(op, 'binding'+field[0].upper()+field[1:]) for field in (CB if classification else BINDING)}
+                    retired = is_retired_operation(op)
+                    fields = ('project', 'source', 'material', 'representation', 'recipe', 'model', 'target', 'taxonomy', 'context_digest') if retired else BINDING
+                    binding = {field: codec.one(op, 'binding'+field[0].upper()+field[1:]) for field in fields}
                     if binding['project'] != project:
                         raise ValueError('Foreign operation inside project facts')
-                    if classification:
-                        records = ClassificationRecords(owner, binding); stage = 'classification'
+                    if retired:
+                        stage = 'classification'
+                        owned = [quad.object for quad in owner.store.quads_for_pattern(op, ox.NamedNode(F+'ownedRecord'), None, facts)]
+                        if not owned:
+                            raise ValueError('Retired operation has no owned records')
+                        accepted_values = [quad.object.value for quad in owner.store.quads_for_pattern(op, ox.NamedNode(F+'acceptedDigest'), None, facts)]
+                        receipt = {'accepted_digest': accepted_values[0]} if len(accepted_values) == 1 else {}
+                        model_receipts = []
+                        nodes = [op, *owned]
                     else:
                         stage = codec.one(op, 'extractionStage', optional=True)
                         if stage not in ('entities','relations'):
                             raise ValueError('Unclassified native operation')
                         records = ExtractionRecords(owner,binding,stage)
-                    if records.operation != op or records.receipt() is None:
-                        raise ValueError('Native operation identity or receipt differs')
-                    receipt = records.receipt()
-                    model_receipts = records.read_receipts()
+                        if records.operation != op or records.receipt() is None:
+                            raise ValueError('Native operation identity or receipt differs')
+                        receipt = records.receipt()
+                        model_receipts = records.read_receipts()
+                        nodes = [op, *records.values(op,'ownedRecord')]
+                    link_id, link_graph = (op.value, facts.value) if retired else (records.logical.value, records.index_graph.value)
                     db.execute('INSERT INTO identity_links VALUES(?,?,?,?)',
-                        (records.logical.value, records.index_graph.value, op.value, state))
+                        (link_id, link_graph, op.value, state))
                     add('operation',op.value,state,[binding,receipt,model_receipts])
                     if state=='protected':
                         for model_receipt in model_receipts:
                             protect_receipt(model_receipt,op.value,binding['recipe'],source=binding['source'])
-                    for node in (op, *records.values(op,'ownedRecord')):
+                    for node in nodes:
                         db.execute('INSERT INTO nodes VALUES(?,?)', (node.value,state))
                         add('fact-node',node.value,state,node_proof(owner,node.value,facts.value))
-                    reduction = records.one(op,'classificationReduction',optional=True) if classification else None
-                    if not reduction:
-                        text = binding['context_digest'] if classification else read_text(binding)
+                    if not retired:
+                        text = read_text(binding)
                         accept(stage,keys._generate_key(text,native_operation=op.value),state,receipt['accepted_digest'])
-                    if not classification:
-                        for tail in (':identity-projection',':fact-projection'):
+                    for tail in (() if retired else (':identity-projection',':fact-projection')):
                             db.execute('INSERT INTO graph_owners VALUES(?,?)', (op.value+tail,state))
                 db.commit()
             # Graph ownership is exact. Stream every quad, including default/foreign graphs.
             for graph in owner.store.named_graphs():
                 name = getattr(graph,'value','')
-                identity_index = name in (facts.value+':extraction-index', facts.value+':classification-index')
+                identity_index = name == facts.value+':extraction-index'
+                retired_index = name == facts.value+':classification-index'
                 if name == publication and plan.execute("SELECT 1 FROM graphs WHERE id=? AND kind='pending-publication'",(name,)).fetchone():
+                    state = 'obsolete'
+                elif retired_index:
                     state = 'obsolete'
                 elif name in (facts.value,publication) or identity_index:
                     state = 'protected'
@@ -365,7 +376,7 @@ def verify_pending(plan, accepted, *, resume=False):
 
 def plan_facts(owner, plan, accepted, project, recipes, read_text, *, pending_generation=None):
     from semantica.triplet_store.extraction_records import ExtractionRecords, BINDING, F, operation_identity
-    from semantica.triplet_store.classification_records import ClassificationRecords, BINDING as CB
+    from semantica.triplet_store.publication_records import is_retired_operation
     from semantica.semantic_extract.cache import ExtractionCache
     ox = owner._oxigraph
     publication = ox.NamedNode('urn:semantica:publication:' + hashlib.sha256(project.encode()).hexdigest())
@@ -378,34 +389,39 @@ def plan_facts(owner, plan, accepted, project, recipes, read_text, *, pending_ge
         for row in rows:
             op = row['op']
             dummy = object.__new__(ExtractionRecords); dummy.owner, dummy.ox, dummy.graph = owner, ox, graph
-            classification = op.value.startswith('urn:semantica:classification:')
-            fields = CB if classification else BINDING
+            retired = is_retired_operation(op)
+            fields = ('project', 'source', 'material', 'representation', 'recipe', 'model', 'target', 'taxonomy', 'context_digest') if retired else BINDING
             binding = {field: dummy.one(op, 'binding' + field[0].upper() + field[1:]) for field in fields}
             if binding['project'] != project or binding['recipe'] not in recipes:
                 raise ValueError('Operation escaped admitted cleanup scope')
-            if classification:
-                records = ClassificationRecords(owner, binding)
+            if retired:
                 stage = 'classification'
+                owned = [quad.object for quad in owner.store.quads_for_pattern(op, ox.NamedNode(F+'ownedRecord'), None, graph)]
+                if not owned:
+                    raise ValueError('Retired operation has no owned records')
+                accepted_values = [quad.object.value for quad in owner.store.quads_for_pattern(op, ox.NamedNode(F+'acceptedDigest'), None, graph)]
+                receipt = {'accepted_digest': accepted_values[0]} if len(accepted_values) == 1 else {}
+                model_receipts = []
+                nodes = [op, *owned]
             else:
                 stage = dummy.one(op, 'extractionStage', optional=True)
                 if stage not in ('entities', 'relations'):
                     raise ValueError('Unknown obsolete native operation')
                 records = ExtractionRecords(owner, binding, stage)
-            receipt = records.receipt()
-            if receipt is None or records.operation != op:
-                raise ValueError('Obsolete operation receipt missing')
-            model_receipts = records.read_receipts()
+                receipt = records.receipt()
+                if receipt is None or records.operation != op:
+                    raise ValueError('Obsolete operation receipt missing')
+                model_receipts = records.read_receipts()
+                nodes = [op, *records.values(op, 'ownedRecord')]
             plan.execute('INSERT INTO operations VALUES(?,?,?,?,?)', (op.value, binding['recipe'], json.dumps(binding, sort_keys=True), json.dumps(receipt, sort_keys=True), json.dumps(model_receipts, sort_keys=True)))
-            for node in [op, *records.values(op, 'ownedRecord')]:
+            for node in nodes:
                 plan.execute('INSERT INTO nodes VALUES(?,?)', (node.value, graph.value))
-            plan.execute('INSERT INTO nodes VALUES(?,?)', (records.logical.value, records.index_graph.value))
-            reduction = records.one(op, 'classificationReduction', optional=True) if classification else None
-            if not reduction:
-                text = binding['context_digest'] if classification else read_text(binding)
+            if not retired:
+                plan.execute('INSERT INTO nodes VALUES(?,?)', (records.logical.value, records.index_graph.value))
+                text = read_text(binding)
                 key = key_owner._generate_key(text, native_operation=op.value)
                 add_cache_key(plan, accepted, stage, key, receipt['accepted_digest'])
-            if not classification:
-                for suffix in (':identity-projection', ':fact-projection'):
+            for suffix in (() if retired else (':identity-projection', ':fact-projection')):
                     derived = ox.NamedNode(op.value + suffix)
                     plan.execute('INSERT INTO graphs VALUES(?,?)', (derived.value, 'projection'))
                     # Projection subjects are bounded by the accepted operation owner.
@@ -619,7 +635,7 @@ def apply_plan(owner, plan, accepted_path, *, resume=False):
 
 def main():
     from semantica.semantic_artifact_schema import SemanticArtifactBuildRequest, stable_digest
-    from semantica.semantic_publication_builder import _read_source_projection_text, _extraction_recipe, _classification_recipe
+    from semantica.semantic_publication_builder import _read_source_projection_text, _extraction_recipe
     from semantica.semantic_embedding_recipe import embedding_recipe
     from semantica.semantic_source_artifact import _load_parsed_source
     from semantica.triplet_store.oxigraph_store import OxigraphStore
@@ -638,7 +654,7 @@ def main():
     args = parser.parse_args()
     request = SemanticArtifactBuildRequest.model_validate_json(args.request.read_text())
     current = _extraction_recipe(request)
-    protected = {current, embedding_recipe(request.relays['embedding']), _classification_recipe(request.relays['model'])}
+    protected = {current, embedding_recipe(request.relays['embedding'])}
     relay = request.relays['embedding']
     vector_recipe = embedding_recipe(relay)
     current_space = dict(binding=stable_digest(dict(binding=relay.binding_id,model=relay.model_id,recipe=vector_recipe)),

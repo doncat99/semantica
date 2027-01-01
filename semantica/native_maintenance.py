@@ -21,16 +21,14 @@ import time
 
 from .utils.exceptions import ProcessingError
 
-_RETIRED_CLASSIFICATION_PREFIX = 'urn:semantica:classification:'
-
-
 def _current_native_operation_bindings(operations, bindings):
     """Return only operations owned by the current native extraction contract."""
     if len(operations) != len(bindings):
         raise ProcessingError('Native operation binding count differs from address count')
+    from .triplet_store.publication_records import is_retired_operation
     return [
         (row, binding) for row, binding in zip(operations, bindings)
-        if not row['operation'].value.startswith(_RETIRED_CLASSIFICATION_PREFIX)
+        if not is_retired_operation(row['operation'])
     ]
 
 
@@ -43,7 +41,7 @@ def verify_native_installation(request, *, cancelled=lambda: False, progress=lam
     profile migration disables elapsed-time limits and retains cancellation.
     """
     from .triplet_store.oxigraph_store import OxigraphStore
-    from .triplet_store.publication_records import PublicationRecords, P, F, RDF_TYPE
+    from .triplet_store.publication_records import PublicationRecords, P, F, RDF_TYPE, current_operation_filter, is_retired_operation
     from .explorer.search_index import GraphSearchIndex, _file_identity
 
     fields = {'semanticStorePath', 'project', 'generation', 'publicationReference', 'keyword', 'semantic', 'deadlineSeconds'}
@@ -112,17 +110,21 @@ def verify_native_installation(request, *, cancelled=lambda: False, progress=lam
         progress(dict(phase='native-fields', completed=counts['nativeFields'], total=native_total, counts=dict(counts)))
         progress(dict(phase='counting-accepted-operations', completed=0, total=None, counts=dict(counts)))
         operation_total = int(next(iter(owner.store.query(f'''SELECT (COUNT(DISTINCT ?operation) AS ?count) WHERE {{ GRAPH {publication.facts} {{
-            {{ ?operation <{F}operationIdentity> ?identity }} UNION
-            {{ ?operation <{RDF_TYPE}> <{F}ExtractionOperation> }} }} }}''')))['count'].value)
+            ?operation ?operationPredicate ?operationValue .
+            FILTER(?operationPredicate IN (<{F}operationIdentity>, <{RDF_TYPE}>))
+            FILTER(REGEX(STR(?operation), "^urn:semantica:extraction:[0-9a-f]{{64}}$"))
+            {current_operation_filter('?operation')} }} }}''')))['count'].value)
         check()
         progress(dict(phase='accepted-operations', completed=0, total=operation_total, counts=dict(counts)))
         operation_after = ''
         while True:
             check()
             operations = list(owner.store.query(f'''SELECT DISTINCT ?operation WHERE {{ GRAPH {publication.facts} {{
-                {{ ?operation <{F}operationIdentity> ?identity }} UNION
-                {{ ?operation <{RDF_TYPE}> <{F}ExtractionOperation> }} }}
-                FILTER(STR(?operation) > {publication.ox.Literal(operation_after)}) }} ORDER BY ?operation LIMIT 128'''))
+                ?operation ?operationPredicate ?operationValue .
+                FILTER(?operationPredicate IN (<{F}operationIdentity>, <{RDF_TYPE}>))
+                FILTER(REGEX(STR(?operation), "^urn:semantica:extraction:[0-9a-f]{{64}}$"))
+                {current_operation_filter('?operation')}
+                FILTER(STR(?operation) > {publication.ox.Literal(operation_after)}) }}}} ORDER BY ?operation LIMIT 128'''))
             if not operations:
                 break
             bindings = []
@@ -138,7 +140,7 @@ def verify_native_installation(request, *, cancelled=lambda: False, progress=lam
                         if len(values) > 1:
                             break
                     if len(values) != 1:
-                        raise ProcessingError('Native accepted operation binding incomplete')
+                        raise ProcessingError('Native accepted operation binding incomplete: ' + operation.value)
                     source[field] = values[0]
                 bindings.append(source)
                 counts['acceptedOperations'] += 1
@@ -181,11 +183,14 @@ def verify_native_installation(request, *, cancelled=lambda: False, progress=lam
                     for operation in operations:
                         check()
                         operation_count += 1
-                        counts['operations'] += 1
+                        if not is_retired_operation(operation['operation']):
+                            counts['operations'] += 1
                     # Every operation was fully audited above, including pending paid work.
                     # Recheck publication bindings here without reopening its receipt.
                     for operation in operations:
                         node = operation['operation']
+                        if is_retired_operation(node):
+                            continue
                         for field, expected in dict(operationIdentity=node.value,
                                 bindingSource=source['source'], bindingMaterial=source['material'],
                                 bindingRepresentation=source['representation']).items():
@@ -203,6 +208,7 @@ def verify_native_installation(request, *, cancelled=lambda: False, progress=lam
             progress(dict(phase='counting-published-records', completed=0, total=None, counts=dict(counts)))
             record_total = int(next(iter(owner.store.query(f'''SELECT (COUNT(DISTINCT ?record) AS ?count) WHERE {{
                 GRAPH {publication.graph} {{ {publication.head} <{P}source> ?source . ?source <{P}operation> ?operation }}
+                {current_operation_filter('?operation')}
                 GRAPH {publication.facts} {{ ?operation <{F}ownedRecord> ?record }} }}''')))['count'].value)
             check()
             if counts['sources'] != reference['source_count']:

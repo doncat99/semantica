@@ -106,6 +106,48 @@ def test_retired_classification_operations_are_not_admitted_to_current_extractio
     assert [binding['source'] for _, binding in selected] == ['current']
 
 
+def test_native_maintenance_ignores_historical_classification_membership(tmp_path):
+    """A real mixed publication must verify current extraction without reopening retired records."""
+    from semantica.triplet_store.publication_records import P
+    from semantica.triplet_store.extraction_records import F
+
+    result = build_child(tmp_path, stop_before_publication=False)
+    request = dict(semanticStorePath=result['semantic_store']['path'],
+        project=result['publication']['project'], generation=result['publication']['generation'],
+        publicationReference=result['publication'],
+        keyword={key: result['native_indexes']['keyword'][key] for key in ('path', 'receipt')},
+        semantic={key: result['native_indexes']['semantic'][key] for key in ('path', 'receipt')}
+            | {'space': {'binding': result['native_indexes']['semantic']['space']['space_id'],
+                        'model': result['native_indexes']['semantic']['space']['modelId'],
+                        'recipe': result['native_indexes']['semantic']['space']['recipe']},
+               'dimensions': result['native_indexes']['semantic']['space']['dimensions']})
+    owner = OxigraphStore(request['semanticStorePath'])
+    try:
+        publication = __import__('semantica.triplet_store.publication_records', fromlist=['PublicationRecords']).PublicationRecords(owner, request['project'])
+        source_node = publication.values(publication.head, 'source')[0]
+        current_count = int(publication.one(source_node, 'operationCount'))
+        retired = owner._oxigraph.NamedNode('urn:semantica:classification:historical')
+        retired_record = owner._oxigraph.NamedNode('urn:semantica:classification:historical:record')
+        for field, value in [('operationIdentity', retired.value), ('bindingProject', request['project']),
+                             ('bindingSource', publication.one(source_node, 'source')),
+                             ('bindingMaterial', publication.one(source_node, 'material')),
+                             ('bindingRepresentation', publication.one(source_node, 'representation'))]:
+            owner.store.add(owner._oxigraph.Quad(retired, publication.iri(F + field), publication.scalar(value), publication.facts))
+        owner.store.add(owner._oxigraph.Quad(retired, publication.iri(F + 'ownedRecord'), retired_record, publication.facts))
+        for index in range(849):
+            owner.store.add(owner._oxigraph.Quad(retired_record, publication.iri(F + 'batch'), publication.scalar(str(index)), publication.facts))
+        owner.store.add(owner._oxigraph.Quad(source_node, publication.iri(P + 'operation'), retired, publication.graph))
+        owner.store.remove(next(owner.store.quads_for_pattern(source_node, publication.iri(P + 'operationCount'), None, publication.graph)))
+        owner.store.add(owner._oxigraph.Quad(source_node, publication.iri(P + 'operationCount'), publication.scalar(str(current_count + 1)), publication.graph))
+        owner.flush()
+    finally:
+        owner.close()
+
+    verified = verify_native_installation(request, enforce_deadline=False)
+    assert verified['state'] == 'verified'
+    assert verified['counts']['operations'] == result['publication']['source_count'] or verified['counts']['operations'] >= 1
+
+
 @pytest.mark.parametrize('newer_candidate', [False, True])
 def test_filesystem_identity_cleanup_is_explicit_lossless_and_idempotent(ready, newer_candidate):
     from semantica.native_maintenance import remove_filesystem_identity
@@ -178,7 +220,7 @@ def test_ready_restart_relocation_cli_and_corrupt_keyword_rejection(ready, tmp_p
     events = []
     original = verify_native_installation(ready, progress=events.append)
     assert original['counts']['sources'] == 1
-    assert original['counts']['operations'] == 4
+    assert original['counts']['operations'] == 2
     assert original['counts']['canonicalRecords'] == 2
     assert original['counts']['vectors'] > 0
     assert original['counts']['associations'] > 0

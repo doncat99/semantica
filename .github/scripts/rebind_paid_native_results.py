@@ -15,14 +15,12 @@ from contextlib import nullcontext
 from itertools import islice
 
 
-def source_bindings(store, project, source, recipe, *, classification=False):
+def source_bindings(store, project, source, recipe):
     """Cursor physical extraction metadata; at most 128 operation rows per page."""
     from semantica.triplet_store.extraction_records import BINDING, ExtractionRecords, F, operation_identity
-    if classification:
-        from semantica.triplet_store.classification_records import BINDING
     ox = store._oxigraph
     graph = ox.NamedNode('urn:semantica:project:' + hashlib.sha256(project.encode()).hexdigest())
-    prefix = 'urn:semantica:classification:' if classification else 'urn:semantica:extraction:'
+    prefix = 'urn:semantica:extraction:'
     after = ''
     while True:
         query = f'''SELECT ?op WHERE {{ GRAPH {graph} {{
@@ -38,11 +36,9 @@ def source_bindings(store, project, source, recipe, *, classification=False):
             if binding['project'] != project or binding['source'] != source or binding['recipe'] != recipe:
                 raise ValueError('Extraction operation escaped admitted source scope')
             stage = codec.one(op, 'extractionStage', optional=True)
-            if classification:
-                stage = 'classification'
-            elif stage is None:
+            if stage is None:
                 stage = next((s for s in ('entities', 'relations') if operation_identity(binding, s) == op.value), None)
-            if stage not in {'entities', 'relations', 'classification'}:
+            if stage not in {'entities', 'relations'}:
                 raise ValueError('Unknown extraction stage')
             yield binding, stage, op.value
             after = op.value
@@ -100,7 +96,7 @@ def embedding_bindings(request, old_recipe, old_space, target_space, owner):
                     yield dict(previous=previous, current={**previous, 'recipe': target_space['recipe'], 'space': target_space['binding'], 'parser': parsed.processing_revision})
 
 
-def migrate(request, old_recipe, *, apply=False, old_classification_recipe=None, old_embedding_recipe=None):
+def migrate(request, old_recipe, *, apply=False, old_embedding_recipe=None):
     from semantica.semantic_artifact_schema import stable_digest
     from semantica.semantic_publication_builder import _extraction_recipe
     from semantica.semantic_embedding_recipe import embedding_recipe
@@ -112,7 +108,7 @@ def migrate(request, old_recipe, *, apply=False, old_classification_recipe=None,
     current = _extraction_recipe(request)
     report = dict(project=request.project_id, requestDigest=stable_digest(request.model_dump(mode='json', by_alias=True)),
         oldRecipe=old_recipe, currentRecipe=current, apply=apply, extractions=0, embeddings=0,
-        classifications=0, factsCopied=0, vectorsCopied=0, receiptsCopied=0, publications='require-rebuild')
+        factsCopied=0, vectorsCopied=0, receiptsCopied=0, publications='require-rebuild')
     keys = ExtractionCache()
     cache_path = Path(request.native_cache_dir).resolve() / 'accepted.sqlite'
     with sqlite3.connect(cache_path.as_uri() + '?mode=ro', uri=True) as accepted:
@@ -150,25 +146,6 @@ def migrate(request, old_recipe, *, apply=False, old_classification_recipe=None,
                                 if apply:
                                     store.rebind_extraction(previous, {**previous, 'recipe': current, 'parser': parsed.processing_revision}, stage)
                                 report['extractions'] += 1
-            if old_classification_recipe is not None:
-                from semantica.triplet_store.classification_records import ClassificationRecords
-                from semantica.semantic_publication_builder import _classification_recipe
-                target_recipe = _classification_recipe(request.relays['model'])
-                for source in request.sources:
-                    for recipe in dict.fromkeys((target_recipe, old_classification_recipe)):
-                        bindings = source_bindings(store, request.project_id, source.source_id, recipe, classification=True)
-                        while batch := tuple(islice(bindings, 128)):
-                            with store.batch_writes() if apply else nullcontext():
-                                for previous, _, physical in batch:
-                                    codec = ClassificationRecords(store, previous)
-                                    receipt = codec._verify_receipt()
-                                    if receipt is None:
-                                        raise ValueError('Native classification receipt is missing')
-                                    if not codec.one(codec.operation, 'classificationReduction', optional=True):
-                                        verify('classification', physical, receipt['accepted_digest'], previous['context_digest'])
-                                    if apply:
-                                        store.rebind_classification(previous, {**previous, 'recipe': target_recipe})
-                                    report['classifications'] += 1
         finally:
             store.close()
         relay = request.relays['embedding']
@@ -240,13 +217,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--request', required=True, type=Path)
     parser.add_argument('--old-recipe', required=True)
-    parser.add_argument('--old-classification-recipe')
     parser.add_argument('--old-embedding-recipe')
     parser.add_argument('--report', required=True, type=Path)
     parser.add_argument('--apply', action='store_true')
     args = parser.parse_args()
     request = SemanticArtifactBuildRequest.model_validate_json(args.request.read_text())
-    result = migrate(request, args.old_recipe, apply=args.apply, old_classification_recipe=args.old_classification_recipe, old_embedding_recipe=args.old_embedding_recipe)
+    result = migrate(request, args.old_recipe, apply=args.apply, old_embedding_recipe=args.old_embedding_recipe)
     args.report.write_text(json.dumps(result, indent=2))
     print(json.dumps(result))
 

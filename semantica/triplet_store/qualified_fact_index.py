@@ -11,7 +11,7 @@ from ..semantic_extract.types import normalize_fact_predicate
 from ..semantic_artifact_schema import KnowledgeAssertion, KnowledgeRelation
 from ..semantic_worker_context import check_query_cancellation
 from ..utils.exceptions import ProcessingError
-from .publication_records import MAX_BYTES, MAX_ROWS, P, PublicationRecords
+from .publication_records import MAX_BYTES, MAX_ROWS, P, PublicationRecords, current_operation_filter
 from .extraction_records import F, RDF_TYPE, ExtractionRecords
 
 
@@ -267,7 +267,7 @@ class QualifiedFactIndex:
             # Input cardinality closes the projection's omission boundary; member
             # coverage is proved in each complete group before emitting decisions.
             expected=int(next(iter(self.owner.store.query(f'''SELECT (COUNT(DISTINCT ?reference) AS ?count) WHERE {{
-                GRAPH {p.publication_graph} {{ {p.publication_head} <{P}source> ?source . ?source <{P}operation> ?operation }}
+                GRAPH {p.publication_graph} {{ {p.publication_head} <{P}source> ?source . ?source <{P}operation> ?operation . {current_operation_filter('?operation')} }}
                 GRAPH {p.facts} {{ ?operation <{F}ownedRecord> ?reference .
                     ?reference <{RDF_TYPE}> <{F}Relation> }} }}''')))['count'].value)
             for field in ('factStageInput','qualifiedDecisionCount','qualifiedPhysicalCount','qualifiedFunctionalPredicates'):
