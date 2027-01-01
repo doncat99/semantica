@@ -77,29 +77,53 @@ def test_classification_completed_hit_only_returns_native_reference():
     assert built['native_operations'] == ['operation']
 
 
-def test_native_report_batches_cover_evidence_and_scope_citations(monkeypatch):
+def test_native_report_uses_35_percent_and_scopes_actual_prompt(monkeypatch):
     summarizer = CommunitySummarizer(max_tokens=2000, token_counter=len, cache_enabled=False)
     chunks = [{"id": str(i), "text": str(i) * 350} for i in range(3)]
     calls = []
-    def summarize(comm, **kwargs):
-        calls.append(kwargs)
-        return object()
-    monkeypatch.setattr(summarizer, "summarize_community", summarize)
-    reports = summarizer.summarize_evidence({"id": "c", "entity_ids": []}, text_chunks=chunks,
+    class Provider:
+        def generate_typed(self, prompt, schema, **kwargs):
+            calls.append((prompt, kwargs["validation_context"]))
+            return schema(title="Report", summary="Summary", findings=[])
+    summarizer.llm = Provider()
+    summarizer.summarize_community({"id": "c", "entity_ids": []}, text_chunks=chunks,
+        response_schema=pipeline.CommunityReportLLMSchema,
         validation_context={"evidence": [{"id": item["id"], "quote": item["text"]} for item in chunks]})
-    assert len(reports) == len(calls) == 3
-    assert [chunk for call in calls for chunk in call["text_chunks"]] == chunks
-    for call in calls:
-        assert {item["id"] for item in call["validation_context"]["evidence"]} == {
-            item["id"] for item in call["text_chunks"]}
+    assert len(calls) == 1
+    prompt, context = calls[0]
+    assert len(prompt) <= 2000
+    assert [item["id"] for item in context["evidence"]] == ["0"]
+    assert summarizer._evidence_line(chunks[0]).rstrip() in prompt
+    assert all(summarizer._evidence_line(chunk).rstrip() not in prompt for chunk in chunks[1:])
+    assert len(chunks) == 3
 
 
-def test_native_report_preflights_all_chunks_before_any_request(monkeypatch):
+def test_native_report_with_no_admissible_evidence_does_not_call_provider():
     summarizer = CommunitySummarizer(max_tokens=2000, token_counter=len, cache_enabled=False)
-    monkeypatch.setattr(summarizer, "summarize_community", lambda *a, **k: pytest.fail("must not send"))
+    summarizer.llm = SimpleNamespace(generate_typed=lambda *a, **k: pytest.fail("must not send"))
     with pytest.raises(EvidenceBudgetError):
-        summarizer.summarize_evidence({"id": "c", "entity_ids": []}, text_chunks=[
-            {"id": "small", "text": "small"}, {"id": "large", "text": "x" * 2000}])
+        summarizer.summarize_community({"id": "c", "entity_ids": []},
+            text_chunks=[{"id": "large", "text": "x" * 2000}],
+            response_schema=pipeline.CommunityReportLLMSchema,
+            validation_context={"evidence": [{"id": "large", "quote": "x" * 2000}]})
+
+
+def test_report_skips_oversized_evidence_and_still_admits_later_support(monkeypatch):
+    summarizer = CommunitySummarizer(max_tokens=4000, token_counter=len,
+        system_prompt="Explain the supplied evidence.", cache_enabled=False)
+    chunks = [{"id": "e1", "text": "source " * 250}, {"id": "e2", "text": "Small grounded fact."}]
+    prompts = []
+    def generate(prompt, comm, **kwargs):
+        prompts.append(prompt)
+        return pipeline.CommunityReportLLMSchema(title="Report", summary="Summary",
+            findings=[{"summary": "Finding", "explanation": "Grounded"}])
+    monkeypatch.setattr(summarizer, "_call_llm", generate)
+    report = summarizer.summarize_community({"id": "c", "entity_ids": []},
+        text_chunks=chunks, use_cache=False)
+    assert report.title == "Report" and len(prompts) == 1
+    assert summarizer._evidence_line(chunks[0]).rstrip() not in prompts[0]
+    assert summarizer._evidence_line(chunks[1]).rstrip() in prompts[0]
+    assert len(prompts[0]) <= 4000
 
 
 def test_relay_budgets_complete_serialized_request_without_sending(monkeypatch):
@@ -130,15 +154,14 @@ def test_builder_reports_local_budget_failure_without_sending(monkeypatch):
 
 
 @pytest.mark.parametrize("options", [{}, {"max_tokens": None}])
-def test_native_report_preflight_counts_default_system_prompt(monkeypatch, options):
+def test_native_report_counts_default_system_prompt(monkeypatch, options):
     summarizer = CommunitySummarizer(max_tokens=2000, token_counter=len, cache_enabled=False)
     budgets = []
-    def pack(comm, graph, *, max_tokens, text_chunks):
+    def pack(comm, graph, *, max_tokens, text_chunks, **kwargs):
         budgets.append(max_tokens)
         return "".join(summarizer._evidence_line(item) for item in text_chunks)
     monkeypatch.setattr(summarizer, "_pack_context", pack)
-    monkeypatch.setattr(summarizer, "summarize_community", lambda *a, **k: None)
-    summarizer.summarize_evidence({"id": "c", "entity_ids": []}, text_chunks=[{"id": "e", "text": "source"}], **options)
+    summarizer.summarize_community({"id": "c", "entity_ids": []}, text_chunks=[{"id": "e", "text": "source"}], **options)
     assert budgets[0] == 2000 - len(DEFAULT_SYSTEM_PROMPT + "\n\nContext Information:\n\n\nReturn ONLY the structured JSON report.")
 
 

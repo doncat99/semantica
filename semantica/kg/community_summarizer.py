@@ -32,7 +32,7 @@ from .community_hierarchy import (
 logger = get_logger("community_summarizer")
 
 class EvidenceBudgetError(ValueError):
-    """Complete evidence cannot fit before any report requests are dispatched."""
+    """No grounded evidence remains in the packed report prompt."""
 
 
 DEFAULT_SYSTEM_PROMPT = (
@@ -1411,7 +1411,7 @@ class CommunitySummarizer:
                         packed_chunks.append(cline)
                         tokens_used_chunks += t_count
                     else:
-                        break
+                        continue
                 if packed_chunks:
                     tokens_used_chunks += sec_tokens
                     remaining_budget -= tokens_used_chunks
@@ -1855,8 +1855,13 @@ class CommunitySummarizer:
         response_schema = kwargs.pop("response_schema", None)
         if response_schema is not None:
             context = kwargs.get("validation_context") or {}
-            if any(f"[{item['id']}]: {item['quote']}" not in prompt for item in context.get("evidence", [])):
-                raise ValueError("native report context omitted required source evidence")
+            evidence = context.get("evidence", [])
+            admitted = [item for item in evidence if f"[{item['id']}]: {item['quote']}" in prompt]
+            self.logger.info("Report evidence admission: supplied=%d admitted=%d omitted=%d",
+                len(evidence), len(admitted), len(evidence) - len(admitted))
+            if not admitted:
+                raise EvidenceBudgetError("no evidence fits the native report context allocation")
+            kwargs["validation_context"] = {**context, "evidence": admitted}
             if llm is None or not hasattr(llm, "generate_typed"):
                 raise TypeError("a strict report schema requires a typed provider")
             result = llm.generate_typed(prompt, schema=response_schema, **kwargs)
@@ -1967,40 +1972,6 @@ class CommunitySummarizer:
         metadata = chunk.get("metadata")
         facts = "\n" + json.dumps(metadata, ensure_ascii=False) if metadata else ""
         return (f"- [{cid}]: {text}" if cid else f"- {text}") + facts + "\n"
-
-    def summarize_evidence(self, community, *, graph=None, text_chunks,
-                           validation_context=None, **kwargs):
-        """Cover every evidence chunk using the same packer as report generation."""
-        comm = (HierarchicalCommunity.from_dict({"level": 0, "index": 0, **community})
-                if isinstance(community, dict) else community)
-        subgraph = self._extract_subgraph(comm, graph)
-        overhead = estimate_tokens(
-            f"{self.system_prompt or DEFAULT_SYSTEM_PROMPT}\n\nContext Information:\n\n\nReturn ONLY the structured JSON report.",
-            self.token_counter)
-        budget = (kwargs.get("max_tokens") or self.max_tokens) - overhead
-        batches, batch = [], []
-        for chunk in text_chunks:
-            candidate = [*batch, chunk]
-            packed = self._pack_context(comm, subgraph, max_tokens=budget, text_chunks=candidate)
-            if all(self._evidence_line(item).rstrip() in packed for item in candidate):
-                batch = candidate
-                continue
-            if batch:
-                batches.append(batch)
-            packed = self._pack_context(comm, subgraph, max_tokens=budget, text_chunks=[chunk])
-            if self._evidence_line(chunk).rstrip() not in packed:
-                raise EvidenceBudgetError("one evidence chunk exceeds the native report context budget")
-            batch = [chunk]
-        if batch:
-            batches.append(batch)
-        reports = []
-        context = validation_context or {}
-        for batch in batches:
-            refs = {item["id"] for item in batch}
-            scoped = {**context, "evidence": [item for item in context.get("evidence", []) if item["id"] in refs]}
-            reports.append(self.summarize_community(comm, graph=graph, text_chunks=batch,
-                validation_context=scoped, **kwargs))
-        return reports
 
     def summarize_community(
         self,

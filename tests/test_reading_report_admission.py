@@ -135,6 +135,74 @@ def test_grounded_payload_never_repeats_storage_reference_arrays(monkeypatch):
     assert sections[0].evidence_ids == ["ev"]
 
 
+def test_report_omits_full_extraction_window_but_uses_smaller_support(monkeypatch):
+    prompts = []
+    class Provider:
+        receipts = []
+        def generate_typed(self, prompt, schema, **kwargs):
+            prompts.append(prompt)
+            return schema.model_validate({"title": "Report", "summary": "Grounded", "findings": [
+                {"summary": "Fact", "explanation": "Grounded", "citations": [{"evidence_id": "e2"}]}]},
+                context=kwargs["validation_context"])
+    monkeypatch.setattr(pipeline, "_project_model_provider", lambda *args: Provider())
+    quote = ("A company holds bonds and reports its sustainability risks. " * 80)[:4096]
+    sections, _ = pipeline._grounded_explanation({"target": {"id": "project", "type": "overview"},
+        "entities": [], "assertions": [], "relations": [],
+        "evidence": [{"id": "ev", "quote": quote}, {"id": "small", "quote": "Bonds carry risks."}]},
+        SimpleNamespace(model_id="opencc/deepseek-v4.1-flash", binding_id="opencc",
+            context_window_tokens=16384, max_output_tokens=8192))
+    assert len(prompts) == 1
+    assert quote not in prompts[0]
+    assert "Bonds carry risks." in prompts[0]
+    assert sections[0].evidence_ids == ["small"]
+
+
+def test_report_with_no_admissible_support_is_not_adopted(monkeypatch):
+    from tests.artifact_helpers import organization_report_owner
+    quote = "source " * 600
+    evidence = span("oversized", quote)
+    relay = SimpleNamespace(model_id="test", context_window_tokens=16384, max_output_tokens=8192)
+    monkeypatch.setattr(pipeline, "_project_model_provider", lambda *args: SimpleNamespace(
+        receipts=[], generate_typed=lambda *a, **k: pytest.fail("no grounded model request")))
+    with organization_report_owner(monkeypatch), monkeypatch.context() as product_patch:
+        def product(action, *_args, **_kwargs):
+            assert action == "read", "must not adopt a fabricated empty report"
+            return None
+        product_patch.setattr(pipeline, "_organization_report_product", product)
+        reports, receipts = pipeline._explanation_reports("project", [{"passages": [evidence]}],
+            [], [], [], [], [], [evidence], relay, target_ids=["project"])
+    assert reports == receipts == []
+    assert evidence.quote == quote
+
+
+def test_report_complete_request_and_evidence_share_the_same_budget(monkeypatch):
+    import re
+    from copy import deepcopy
+    relay = SimpleNamespace(model_id="test", context_window_tokens=16384, max_output_tokens=8192)
+    context = {"target": {"id": "project", "type": "overview"}, "entities": [],
+        "assertions": [], "relations": [], "evidence": [
+            {"id": f"support:{index}", "quote": ('A quoted \\"value\\" has a newline.\n' * 8) + str(index)}
+            for index in range(80)]}
+    original = deepcopy(context)
+    calls = []
+    class Provider:
+        receipts = []
+        def generate_typed(self, prompt, schema, **kwargs):
+            evidence = kwargs["validation_context"]["evidence"]
+            assert 0 < len(evidence) < len(context["evidence"])
+            assert set(re.findall(r"\[(e\d+)\]:", prompt)) == {item["id"] for item in evidence}
+            payload = pipeline._generation_payload(relay, prompt, schema.model_json_schema())
+            assert pipeline._request_size(payload) <= pipeline._input_token_budget(relay)
+            calls.append(prompt)
+            return schema.model_validate({"title": "Summary", "summary": "Grounded", "findings": [
+                {"summary": "Fact", "explanation": "Grounded", "citations": [
+                    {"evidence_id": evidence[0]["id"]}]}]}, context=kwargs["validation_context"])
+    monkeypatch.setattr(pipeline, "_project_model_provider", lambda *args: Provider())
+    sections, _ = pipeline._grounded_explanation(context, relay)
+    assert len(calls) == len(sections) == 1
+    assert context == original
+
+
 def test_native_canonical_identity_does_not_depend_on_build_directory(tmp_path, monkeypatch):
     from tests.test_semantic_artifact import _request
     from semantica.semantic_worker import handle_request

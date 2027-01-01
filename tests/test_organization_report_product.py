@@ -48,10 +48,26 @@ def test_adoption_rejects_unbound_or_changed_ack(monkeypatch, damage):
 
 def test_paid_report_adoption_survives_worker_exit_and_revalidates_grounding(tmp_path):
     saved = {}
+    calls = tmp_path / 'calls'
     class Product(BaseHTTPRequestHandler):
         def do_POST(self):
             assert self.headers['Authorization'] == 'Bearer fixture-token'
             payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            if self.path.endswith('/chat/completions'):
+                prompt = payload['messages'][0]['content']
+                assert 'Exact source' in prompt and 'OVERSIZED' not in prompt
+                assert payload['max_tokens'] == 8192
+                assert len(json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode()) <= 7372
+                calls.write_text(calls.read_text() + 'paid\n' if calls.exists() else 'paid\n')
+                body = json.dumps({'model': 'test', 'choices': [{'finish_reason': 'stop', 'message': {
+                    'content': json.dumps({'title': 'Finding', 'summary': 'Grounded', 'findings': [
+                        {'summary': 'Finding', 'explanation': 'Exact source',
+                         'citations': [{'evidence_id': 'e2'}]}]})}}]}).encode()
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             key = stable_digest([payload[name] for name in ('projectId', 'inputRevision', 'recipeDigest', 'modelId', 'targetId', 'inputDigest')])
             if self.path.endswith('/adopt'):
                 saved[key] = dict(report=payload['report'], receipts=payload['receipts'], operationId=key, digest='sha256:' + 'a' * 64)
@@ -67,21 +83,20 @@ def test_paid_report_adoption_survives_worker_exit_and_revalidates_grounding(tmp
     thread.start()
     script = r'''
 import os, sys
-from pathlib import Path
 from types import SimpleNamespace as NS
 from semantica import semantic_publication_builder as b
-from semantica.semantic_artifact_schema import EvidenceSpan, ModelReceipt, ReportSection
-counter = Path(sys.argv[2])
-def model(context, relay):
-    counter.write_text(counter.read_text() + 'paid\n' if counter.exists() else 'paid\n')
-    return [ReportSection(title='Finding', text='Exact source', evidence_ids=['e1'])], [ModelReceipt(id='r1', operation='knowledge_explanation', provider='fixture', model='test', input_digest='sha256:'+'1'*64, output_digest='sha256:'+'2'*64)]
-b._grounded_explanation = model
+from semantica.semantic_artifact_schema import EvidenceSpan
 span = EvidenceSpan(id='e1', representation_id='source', quote='Exact source', locator=dict(representation_id='source', quote='Exact source', origin='adapter', quality='precise', start_char=0, end_char=12))
+quote = 'OVERSIZED ' * 410
+large = EvidenceSpan(id='too-large', representation_id='large-source', quote=quote,
+    locator=dict(representation_id='large-source', quote=quote, origin='adapter', quality='precise', start_char=0, end_char=len(quote)))
 request = NS(input_revision='input', organization_reports=NS(base_url=sys.argv[1], authorization_env='OPENAI_API_KEY', recipe_digest='sha256:'+'a'*64))
+relay = NS(model_id='test', context_window_tokens=16384, max_output_tokens=8192,
+    authorization_env='OPENAI_API_KEY', base_url=sys.argv[1].replace('/products/semantic-organization', '/chat/completions'))
 token = b._native_build.set((request, None, None))
 try:
-    reports, receipts = b._explanation_reports('项目😀', [{'passages':[span]}], [], [], [], [], [], [span], NS(model_id='test'), target_ids=['项目😀'])
-    assert reports[0].evidence_ids == ['e1'] and receipts[0].id == 'r1'
+    reports, receipts = b._explanation_reports('项目😀', [{'passages':[large, span]}], [], [], [], [], [], [large, span], relay, target_ids=['项目😀'])
+    assert reports[0].evidence_ids == ['e1'] and len(receipts) == 1
     assert 'summary' not in reports[0].model_dump(mode='json')
     assert reports[0].sections[0].text == 'Exact source'
 finally:

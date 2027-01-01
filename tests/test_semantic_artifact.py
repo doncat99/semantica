@@ -125,7 +125,7 @@ def test_scoped_explanation_reuses_native_grounded_computation(monkeypatch):
     assert seen[0]["target"] == target
 
 
-def test_native_explanation_preserves_multiple_evidence_batches_with_its_target(monkeypatch):
+def test_native_explanation_selects_evidence_once_for_its_target(monkeypatch):
     from semantica import semantic_publication_builder as pipeline
     from semantica.semantic_artifact_schema import EvidenceSpan, DocumentLocator, ReportSection
 
@@ -149,9 +149,9 @@ def test_native_explanation_preserves_multiple_evidence_batches_with_its_target(
     sections, _ = pipeline._grounded_explanation({"target": target, "entities": [], "assertions": [],
         "relations": [], "evidence": [{"id": span.id, "quote": span.quote} for span in spans.values()]},
         SimpleNamespace(model_id='test', context_window_tokens=6500, max_output_tokens=1000))
-    assert seen == [target, target]
-    assert len(sections) == 2
-    assert [section.evidence_ids for section in sections] == [["evidence:1"], ["evidence:2"]]
+    assert seen == [target]
+    assert len(sections) == 1
+    assert sections[0].evidence_ids == ["evidence:1"]
 
 
 def test_unique_quote_ignores_model_position_but_duplicate_requires_occurrence():

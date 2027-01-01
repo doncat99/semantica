@@ -76,6 +76,7 @@ from .triplet_store.oxigraph_store import OxigraphStore
 from .triplet_store.extraction_records import ExtractionRecords
 from .pipeline.parallelism_manager import ParallelismManager, Task
 from .utils.exceptions import ProcessingError
+from .utils.logging import get_logger
 from .conflicts.conflict_detector import ConflictDetector
 
 # Single-hop exports retained for existing callers; algorithms belong to native owners.
@@ -2648,6 +2649,9 @@ def _explanation_reports(project_id: str, source_builds: list[dict[str, Any]], e
             del context, spans
             continue
         sections, report_receipts = _grounded_explanation(context, relay)
+        if not sections:
+            del context, spans
+            continue
         refs = sorted({ref for section in sections for ref in section.evidence_ids})
         report = KnowledgeReport(id=report_id, report_type=kind, title=title,
             sections=sections, evidence_ids=refs, model_receipt_ids=[receipt.id for receipt in report_receipts], **association,
@@ -2726,22 +2730,22 @@ def _grounded_explanation(context: dict[str, Any], relay: Any):
                     chunks_by_id[ref].setdefault("metadata", {}).setdefault(kind, []).append(fact)
     chunks = list(chunks_by_id.values())
     try:
-        reports = summarizer.summarize_evidence(
+        report = summarizer.summarize_community(
             {"id": context["target"]["id"], "entity_ids": [item["id"] for item in context["entities"]]},
             graph=graph, text_chunks=chunks, use_cache=False,
             response_schema=_GroundedCommunityReport, validation_context=model_context, max_retries=3)
     except EvidenceBudgetError as exc:
-        raise SemanticArtifactError(str(exc), code="REPORT_CONTEXT_BUDGET_EXCEEDED", retryable=False,
-                                    diagnostic={"upstreamRequestSent": False}) from exc
+        get_logger("semantic_publication_builder").warning(
+            "Reading report omitted: %s; supplied evidence=%d", exc, len(chunks))
+        return [], provider.receipts
     except ProcessingError as exc:
         raise _typed_extraction_error(exc) from exc
-    for report in reports:
-        for finding in report.findings:
-            for citation in finding["citations"]:
-                citation["evidence_id"] = evidence_refs[citation["evidence_id"]]
+    for finding in report.findings:
+        for citation in finding["citations"]:
+            citation["evidence_id"] = evidence_refs[citation["evidence_id"]]
     sections = [ReportSection(title=item["summary"].strip(), text=item["explanation"].strip(),
         evidence_ids=sorted({citation["evidence_id"] for citation in item["citations"]}))
-        for report in reports for item in report.findings]
+        for item in report.findings]
     return sections, provider.receipts
 
 
