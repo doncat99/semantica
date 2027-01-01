@@ -21,6 +21,7 @@ from .extraction_records import BINDING, ExtractionRecords, F, MAX_QUADS, RDF_TY
 MAX_ROWS = 128
 MAX_BYTES = 262144
 P = "urn:semantica:publication:"
+_RETIRED_CLASSIFICATION_PREFIX = "urn:semantica:classification:"
 
 
 class SupplementaryReferenceError(ProcessingError):
@@ -2685,6 +2686,11 @@ class PublicationRecords:
             pattern = f"{self.head} <{P}source> ?source . ?source <{P}operation> ?operation ."
             if source is not None:
                 pattern += f"?source <{P}source> {self.scalar(source)} ."
+            # Source classification was removed from the current native
+            # extraction owner. Historical publications may still reference
+            # those operations, but their records are not native extraction
+            # records and must not enter native paging or validation.
+            pattern += f' FILTER(!REGEX(STR(?operation), "^{_RETIRED_CLASSIFICATION_PREFIX}"))'
             pattern = f"GRAPH {self.graph} {{ {pattern} }} GRAPH {self.facts} {{ ?operation <{F}ownedRecord> ?record }}"
         if canonical:
             pattern = f"GRAPH {self.stage_graph('identity')} {{ {pattern} }}"

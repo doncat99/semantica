@@ -185,6 +185,33 @@ def test_record_read_allows_multi_valued_native_ranges_within_field_cardinality(
         store.close()
 
 
+def test_publication_page_ignores_retired_classification_records(tmp_path):
+    """Historical classification records do not enter the native reader."""
+    from semantica.triplet_store.publication_records import P, PublicationRecords
+    store, _, receipt, identity = fixture(tmp_path)
+    try:
+        generation = stage(store, receipt, identity)
+        owner = PublicationRecords(store, 'p')
+        store.activate_publication('p', generation, indexes=indexes())
+        baseline = owner.page(generation, validate_only=True)
+        source_node = next(store.store.quads_for_pattern(
+            None, owner.iri(P + 'source'), owner.scalar('s'), owner.graph)).subject
+        retired_operation = owner.iri('urn:semantica:classification:retired')
+        retired_record = owner.iri('urn:semantica:classification:retired:record')
+        store.store.add(owner.ox.Quad(source_node, owner.iri(P + 'operation'), retired_operation, owner.graph))
+        store.store.remove(next(store.store.quads_for_pattern(
+            source_node, owner.iri(P + 'operationCount'), None, owner.graph)))
+        store.store.add(owner.ox.Quad(source_node, owner.iri(P + 'operationCount'), owner.scalar('2'), owner.graph))
+        store.store.add(owner.ox.Quad(retired_operation, owner.iri(F + 'ownedRecord'), retired_record, owner.facts))
+        for index in range(129):
+            store.store.add(owner.ox.Quad(
+                retired_record, owner.iri(F + 'batch'), owner.scalar(str(index)), owner.facts))
+        page = owner.page(generation, validate_only=True)
+        assert page['count'] == baseline['count']
+    finally:
+        store.close()
+
+
 def test_grounded_topics_validate_native_refs_and_survive_restart(tmp_path):
     store, _, receipt, identity = fixture(tmp_path)
     generation = stage(store, receipt, identity)
