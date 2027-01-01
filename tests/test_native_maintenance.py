@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from semantica.native_maintenance import verify_native_installation
+from semantica.native_maintenance import _current_native_operation_bindings, verify_native_installation
 from semantica.triplet_store.oxigraph_store import OxigraphStore
 from semantica.utils.exceptions import ProcessingError
 from tests.test_native_extraction_handoff import build_child
@@ -93,6 +93,17 @@ def ready(tmp_path):
         keyword={key:indexes['keyword'][key] for key in ('path','receipt')},
         semantic=dict(path=semantic['path'], receipt=semantic['receipt'], dimensions=semantic['space']['dimensions'],
             space=dict(binding=semantic['space']['space_id'], model=semantic['space']['modelId'], recipe=semantic['space']['recipe'])))
+
+
+def test_retired_classification_operations_are_not_admitted_to_current_extraction_owner():
+    operations = [
+        {'operation': SimpleNamespace(value='urn:semantica:extraction:current')},
+        {'operation': SimpleNamespace(value='urn:semantica:classification:retired')},
+    ]
+    bindings = [{'source': 'current'}, {'source': 'retired'}]
+    selected = _current_native_operation_bindings(operations, bindings)
+    assert [row['operation'].value for row, _ in selected] == ['urn:semantica:extraction:current']
+    assert [binding['source'] for _, binding in selected] == ['current']
 
 
 @pytest.mark.parametrize('newer_candidate', [False, True])

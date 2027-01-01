@@ -21,6 +21,18 @@ import time
 
 from .utils.exceptions import ProcessingError
 
+_RETIRED_CLASSIFICATION_PREFIX = 'urn:semantica:classification:'
+
+
+def _current_native_operation_bindings(operations, bindings):
+    """Return only operations owned by the current native extraction contract."""
+    if len(operations) != len(bindings):
+        raise ProcessingError('Native operation binding count differs from address count')
+    return [
+        (row, binding) for row, binding in zip(operations, bindings)
+        if not row['operation'].value.startswith(_RETIRED_CLASSIFICATION_PREFIX)
+    ]
+
 
 def verify_native_installation(request, *, cancelled=lambda: False, progress=lambda counts: None, enforce_deadline=True, _execute_cleanup=None):
     """Traverse native receipts incrementally; never build an aggregate graph.
@@ -130,7 +142,17 @@ def verify_native_installation(request, *, cancelled=lambda: False, progress=lam
                     source[field] = values[0]
                 bindings.append(source)
                 counts['acceptedOperations'] += 1
-            publication.verify_operations([row['operation'].value for row in operations], bindings, audit=True)
+            # Source classification was a retired fork producer. Existing
+            # publications can still reference those derived operations, but
+            # the current worker no longer has a classification receipt owner.
+            # Keep the historical references in the publication while auditing
+            # only current native extraction operations. Source-level binding
+            # checks below still cover every referenced operation.
+            native_operations = _current_native_operation_bindings(operations, bindings)
+            if native_operations:
+                publication.verify_operations(
+                    [row['operation'].value for row, _ in native_operations],
+                    [binding for _, binding in native_operations], audit=True)
             check()
             operation_after = operations[-1]['operation'].value
             progress(dict(phase='accepted-operations', completed=counts['acceptedOperations'], total=operation_total, counts=dict(counts)))
