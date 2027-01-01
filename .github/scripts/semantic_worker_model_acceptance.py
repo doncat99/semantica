@@ -210,10 +210,6 @@ def verify_model_paths(root, destination):
                 "organizationReports": {"baseUrl": f"http://127.0.0.1:{server.server_port}/v1/products/semantic-organization",
                     "authorizationEnv": token_name, "recipeDigest": "sha256:" + "1" * 64},
                 "outputDir": str(scratch / "output"), "parallelism": 1,
-                "recipe": {"id": "model", "version": "1", "forceOcrSourceIds": [], "classificationProfile": {
-                    "id": "profile:acceptance", "version": "1", "label": "Purpose", "description": "Source purpose",
-                    "dimensions": [{"id": "purpose", "label": "Purpose", "cardinality": "single",
-                                    "vocabulary": [{"id": "history", "label": "History"}]}]}},
                 "sources": [{key: value for key, value in item.items() if key != "filePath"} for item in (source_ref, second_ref)],
                 "parsedSources": [{key: item[key] for key in
                     ("sourceId", "artifactPath", "artifactDigest", "representationRevision", "readerIndexPath", "readerIndexDigest")} for item in (parsed, second_parsed)],

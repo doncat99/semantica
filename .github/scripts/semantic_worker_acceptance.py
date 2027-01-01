@@ -237,7 +237,6 @@ with tempfile.TemporaryDirectory(prefix="semantica-native-acceptance-") as direc
         "nativeCacheDir": str(scratch / "native-cache"), "nativeStoreDir": str(scratch / "native-store"),
         "organizationReports": {"baseUrl": "http://127.0.0.1:9021/v1/products/semantic-organization",
             "authorizationEnv": "OPENAI_API_KEY", "recipeDigest": "sha256:" + "1" * 64},
-        "recipe": {"id": "deterministic", "version": "1", "forceOcrSourceIds": []},
         "sources": [{key: value for key, value in item.items() if key != "filePath"} for item in sources],
         "parsedSources": parsed_sources, "documentProcessing": {"mode": "local"},
         "release": {key: manifest[key] for key in ("artifactDigest", "schemaDigest", "mediaTypes")},
