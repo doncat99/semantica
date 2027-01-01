@@ -16,7 +16,7 @@ from itertools import chain, islice
 from ..utils.exceptions import ProcessingError
 from ..semantic_worker_context import check_query_cancellation, measured_query_phase, query_phase, count_query_work
 from ..semantic_extract.types import normalize_fact_predicate
-from .extraction_records import BINDING, ExtractionRecords, F, RDF_TYPE, operation_identity
+from .extraction_records import BINDING, ExtractionRecords, F, MAX_QUADS, RDF_TYPE, operation_identity
 
 MAX_ROWS = 128
 MAX_BYTES = 262144
@@ -1538,13 +1538,23 @@ class PublicationRecords:
             node = self.iri(identity)
             record = dict(id=identity, fields={})
             size = 0
-            rows = 0
+            field_counts = {}
+            total_rows = 0
             predicates = [self.iri(field) for field in fields] if fields is not None else [None]
             for quad in (quad for predicate in predicates
                          for quad in self.owner.store.quads_for_pattern(node, predicate, None, self.facts)):
-                rows += 1
-                if rows > MAX_ROWS:
+                total_rows += 1
+                field_counts[quad.predicate.value] = field_counts.get(quad.predicate.value, 0) + 1
+                # MAX_ROWS bounds the cardinality of one field.  A record may
+                # legitimately contain many values across different fields
+                # (for example one evidence node can own many native ranges),
+                # so counting all quads as if they were distinct fields rejects
+                # valid historical native records.  The aggregate record size
+                # remains bounded independently by MAX_QUADS and max_bytes.
+                if field_counts[quad.predicate.value] > MAX_ROWS:
                     raise ProcessingError("Native record exceeds field budget")
+                if total_rows > MAX_QUADS:
+                    raise ProcessingError("Native record exceeds quad budget")
                 value = dict(type="iri" if isinstance(quad.object, self.ox.NamedNode) else "literal", value=quad.object.value)
                 if isinstance(quad.object, self.ox.Literal):
                     value["datatype"] = quad.object.datatype.value
@@ -1554,7 +1564,7 @@ class PublicationRecords:
                 if size > max_bytes:
                     raise ProcessingError("Native read exceeds byte budget")
                 record["fields"].setdefault(quad.predicate.value, []).append(value)
-            if not rows and fields is None:
+            if not total_rows and fields is None:
                 raise ProcessingError("Native publication record is missing")
             yield record, size
 

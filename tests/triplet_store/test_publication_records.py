@@ -167,6 +167,24 @@ def test_field_page_does_not_materialize_unrequested_fields(tmp_path, monkeypatc
         store.close()
 
 
+def test_record_read_allows_multi_valued_native_ranges_within_field_cardinality(tmp_path, monkeypatch):
+    from semantica.triplet_store.publication_records import PublicationRecords
+    store, _, _, identity = fixture(tmp_path)
+    try:
+        owner = PublicationRecords(store, 'p')
+        node = owner.iri(identity)
+        monkeypatch.setattr(owner, 'members', lambda records, source_ids=None: None)
+        for index in range(128):
+            store.store.add(owner.ox.Quad(
+                node, owner.iri(F + 'nativeRange'),
+                owner.iri(f'urn:range:{index}'), owner.facts))
+        records = list(owner._read_records([identity], max_bytes=262144))
+        assert len(records) == 1
+        assert len(records[0][0]['fields'][F + 'nativeRange']) == 128
+    finally:
+        store.close()
+
+
 def test_grounded_topics_validate_native_refs_and_survive_restart(tmp_path):
     store, _, receipt, identity = fixture(tmp_path)
     generation = stage(store, receipt, identity)
