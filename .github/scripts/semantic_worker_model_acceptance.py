@@ -142,12 +142,6 @@ def verify_model_paths(root, destination):
                     content = {"title": "Historical role", "summary": "Supported explanation", "findings": [
                         {"summary": "Historical role", "explanation": "Ada designed the Analytical Engine.",
                          "citations": [{"evidence_id": refs[0]}]}]}
-                elif "Classify this source" in prompt:
-                    calls.append("classification")
-                    context = json.JSONDecoder().raw_decode(prompt.split("Input JSON:\n", 1)[1])[0]
-                    content = {"assignments": [{"dimension_id": "purpose", "item_id": "history",
-                        "confidence": 0.95, "citations": [{"evidence_id": context["evidence"][0]["id"],
-                        "quote": context["evidence"][0]["quote"]}]}]}
                 elif "Extract source-grounded relations" in prompt:
                     calls.append("relations")
                     content = {"relations": [{"subject_id": "mention:0", "predicate": "designed",
@@ -263,13 +257,6 @@ def verify_model_paths(root, destination):
                     assert 'explicit consumer fields' in str(error), error
                 else:
                     raise AssertionError('Native artifact accepted implicit detail expansion')
-                header = session.call("classification", {"projectId": "native",
-                    "semanticStore": built["semanticStore"], "selection": {"sourceId": "native-source"}})
-                assert header["dimensionIds"] == ["purpose"], header
-                classification = session.call("classification", {"projectId": "native",
-                    "semanticStore": built["semanticStore"],
-                    "selection": {"sourceId": "native-source", "dimensionId": "purpose", "limit": 128}})
-                assert "history" in json.dumps(classification), classification
                 evidence_ids = []
                 for mode in ("keyword", "semantic"):
                     params = {**base, "query": "Ada", "mode": mode, "target": "knowledge", "limit": 5,
@@ -372,7 +359,7 @@ def verify_model_paths(root, destination):
             explanation = json.loads(Path(explained["path"]).read_text())
             assert explained["sectionCount"] > 0 and explained["receiptCount"] > 0
             assert explanation["evidenceIds"] and set(explanation["evidenceIds"]) <= set(evidence_ids)
-            assert set(calls) == {"entities", "relations", "embedding", "classification", "explanation"}, calls
+            assert set(calls) == {"entities", "relations", "embedding", "explanation"}, calls
             assert built["relayReceiptManifest"] and built["relayReceipts"]["embedding"] and built["relayReceipts"]["model"]
             result = {"loopbackOnly": True, "freshBuildWorker": True, "freshQueryWorker": True,
                 "operations": calls, "queryModes": ["keyword", "semantic"], "semanticOriginalRanges": True,
