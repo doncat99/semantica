@@ -185,14 +185,17 @@ def test_record_read_allows_multi_valued_native_ranges_within_field_cardinality(
         store.close()
 
 
-def test_publication_page_ignores_retired_classification_records(tmp_path):
-    """Historical classification records do not enter the native reader."""
+def test_publication_page_rejects_retired_records_until_offline_owner_removes_them(tmp_path):
+    """The native migration removes retired records before current readers run."""
+    from semantica.native_maintenance import remove_source_classification_records
     from semantica.triplet_store.publication_records import P, PublicationRecords
     store, _, receipt, identity = fixture(tmp_path)
     try:
         generation = stage(store, receipt, identity)
         owner = PublicationRecords(store, 'p')
         store.activate_publication('p', generation, indexes=indexes())
+        reference = owner.active_status()
+        assert reference is not None
         baseline = owner.page(generation, validate_only=True)
         source_node = next(store.store.quads_for_pattern(
             None, owner.iri(P + 'source'), owner.scalar('s'), owner.graph)).subject
@@ -206,8 +209,39 @@ def test_publication_page_ignores_retired_classification_records(tmp_path):
         for index in range(129):
             store.store.add(owner.ox.Quad(
                 retired_record, owner.iri(F + 'batch'), owner.scalar(str(index)), owner.facts))
-        page = owner.page(generation, validate_only=True)
-        assert page['count'] == baseline['count']
+        store.store.add(owner.ox.Quad(owner.iri(identity), owner.iri(P + 'retiredLink'), retired_record, owner.facts))
+        classification_index = owner.ox.NamedNode(owner.facts.value + ':classification-index')
+        store.store.add(owner.ox.Quad(retired_operation, owner.iri(P + 'indexed'), owner.scalar('yes'), classification_index))
+        owner.owner.flush()
+        with pytest.raises(ProcessingError):
+            owner.page(generation, validate_only=True)
+
+        request = {'semanticStorePath': str(tmp_path / 'facts'), 'publicationReference': reference}
+        store.close()
+        dry = remove_source_classification_records(request)
+        assert dry['state'] == 'pending'
+        assert dry['remainingReferences'] > 0
+
+        checks = 0
+        def cancel_after_membership_update():
+            nonlocal checks
+            checks += 1
+            return checks == 4
+
+        with pytest.raises(ProcessingError, match='Retired-record cleanup cancelled'):
+            remove_source_classification_records(request, execute=True, cancelled=cancel_after_membership_update)
+
+        cleaned = remove_source_classification_records(request, execute=True)
+        assert cleaned['state'] == 'cleaned'
+        assert cleaned['removedOperations'] == 1
+        assert cleaned['remainingReferences'] == 0
+        repeated = remove_source_classification_records(request, execute=True)
+        assert repeated['state'] == 'cleaned'
+        assert repeated['removedOperations'] == 0
+        assert repeated['removedQuads'] == 0
+        store = OxigraphStore(tmp_path / 'facts')
+        owner = PublicationRecords(store, 'p')
+        assert owner.page(generation, validate_only=True)['count'] == baseline['count']
     finally:
         store.close()
 

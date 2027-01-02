@@ -21,17 +21,6 @@ import time
 
 from .utils.exceptions import ProcessingError
 
-def _current_native_operation_bindings(operations, bindings):
-    """Return only operations owned by the current native extraction contract."""
-    if len(operations) != len(bindings):
-        raise ProcessingError('Native operation binding count differs from address count')
-    from .triplet_store.publication_records import is_retired_operation
-    return [
-        (row, binding) for row, binding in zip(operations, bindings)
-        if not is_retired_operation(row['operation'])
-    ]
-
-
 def verify_native_installation(request, *, cancelled=lambda: False, progress=lambda counts: None, enforce_deadline=True, _execute_cleanup=None):
     """Traverse native receipts incrementally; never build an aggregate graph.
 
@@ -41,7 +30,7 @@ def verify_native_installation(request, *, cancelled=lambda: False, progress=lam
     profile migration disables elapsed-time limits and retains cancellation.
     """
     from .triplet_store.oxigraph_store import OxigraphStore
-    from .triplet_store.publication_records import PublicationRecords, P, F, RDF_TYPE, current_operation_filter, is_retired_operation
+    from .triplet_store.publication_records import PublicationRecords, P, F, RDF_TYPE
     from .explorer.search_index import GraphSearchIndex, _file_identity
 
     fields = {'semanticStorePath', 'project', 'generation', 'publicationReference', 'keyword', 'semantic', 'deadlineSeconds'}
@@ -112,8 +101,7 @@ def verify_native_installation(request, *, cancelled=lambda: False, progress=lam
         operation_total = int(next(iter(owner.store.query(f'''SELECT (COUNT(DISTINCT ?operation) AS ?count) WHERE {{ GRAPH {publication.facts} {{
             ?operation ?operationPredicate ?operationValue .
             FILTER(?operationPredicate IN (<{F}operationIdentity>, <{RDF_TYPE}>))
-            FILTER(REGEX(STR(?operation), "^urn:semantica:extraction:[0-9a-f]{{64}}$"))
-            {current_operation_filter('?operation')} }} }}''')))['count'].value)
+            FILTER(REGEX(STR(?operation), "^urn:semantica:extraction:[0-9a-f]{{64}}$")) }} }}''')))['count'].value)
         check()
         progress(dict(phase='accepted-operations', completed=0, total=operation_total, counts=dict(counts)))
         operation_after = ''
@@ -123,7 +111,6 @@ def verify_native_installation(request, *, cancelled=lambda: False, progress=lam
                 ?operation ?operationPredicate ?operationValue .
                 FILTER(?operationPredicate IN (<{F}operationIdentity>, <{RDF_TYPE}>))
                 FILTER(REGEX(STR(?operation), "^urn:semantica:extraction:[0-9a-f]{{64}}$"))
-                {current_operation_filter('?operation')}
                 FILTER(STR(?operation) > {publication.ox.Literal(operation_after)}) }}}} ORDER BY ?operation LIMIT 128'''))
             if not operations:
                 break
@@ -144,17 +131,8 @@ def verify_native_installation(request, *, cancelled=lambda: False, progress=lam
                     source[field] = values[0]
                 bindings.append(source)
                 counts['acceptedOperations'] += 1
-            # Source classification was a retired fork producer. Existing
-            # publications can still reference those derived operations, but
-            # the current worker no longer has a classification receipt owner.
-            # Keep the historical references in the publication while auditing
-            # only current native extraction operations. Source-level binding
-            # checks below still cover every referenced operation.
-            native_operations = _current_native_operation_bindings(operations, bindings)
-            if native_operations:
-                publication.verify_operations(
-                    [row['operation'].value for row, _ in native_operations],
-                    [binding for _, binding in native_operations], audit=True)
+            publication.verify_operations(
+                [row['operation'].value for row in operations], bindings, audit=True)
             check()
             operation_after = operations[-1]['operation'].value
             progress(dict(phase='accepted-operations', completed=counts['acceptedOperations'], total=operation_total, counts=dict(counts)))
@@ -183,14 +161,11 @@ def verify_native_installation(request, *, cancelled=lambda: False, progress=lam
                     for operation in operations:
                         check()
                         operation_count += 1
-                        if not is_retired_operation(operation['operation']):
-                            counts['operations'] += 1
+                        counts['operations'] += 1
                     # Every operation was fully audited above, including pending paid work.
                     # Recheck publication bindings here without reopening its receipt.
                     for operation in operations:
                         node = operation['operation']
-                        if is_retired_operation(node):
-                            continue
                         for field, expected in dict(operationIdentity=node.value,
                                 bindingSource=source['source'], bindingMaterial=source['material'],
                                 bindingRepresentation=source['representation']).items():
@@ -208,7 +183,6 @@ def verify_native_installation(request, *, cancelled=lambda: False, progress=lam
             progress(dict(phase='counting-published-records', completed=0, total=None, counts=dict(counts)))
             record_total = int(next(iter(owner.store.query(f'''SELECT (COUNT(DISTINCT ?record) AS ?count) WHERE {{
                 GRAPH {publication.graph} {{ {publication.head} <{P}source> ?source . ?source <{P}operation> ?operation }}
-                {current_operation_filter('?operation')}
                 GRAPH {publication.facts} {{ ?operation <{F}ownedRecord> ?record }} }}''')))['count'].value)
             check()
             if counts['sources'] != reference['source_count']:
@@ -684,6 +658,155 @@ def remove_filesystem_identity(request, *, execute=False, cancelled=lambda: Fals
         enforce_deadline=False, _execute_cleanup=execute)
 
 
+def remove_source_classification_records(request, *, execute=False, cancelled=lambda: False, progress=lambda counts: None):
+    """Remove retired classification records from one exact active publication.
+
+    This offline migration is resumable and idempotent. Runtime publication
+    readers do not interpret retired records; they require this owner to remove
+    them before the current native contract validates the publication.
+    """
+    from .triplet_store.oxigraph_store import OxigraphStore
+    from .triplet_store.publication_records import PublicationRecords, P
+
+    if (not isinstance(request, dict) or set(request) != {'semanticStorePath', 'publicationReference'}
+            or len(json.dumps(request).encode()) > 65536):
+        raise ProcessingError('Retired-record cleanup requires the exact native publication')
+    raw_path = request['semanticStorePath']
+    reference = request['publicationReference']
+    if (not isinstance(raw_path, str) or not Path(raw_path).is_absolute() or Path(raw_path).is_symlink()
+            or not Path(raw_path).is_dir() or not isinstance(reference, dict)
+            or set(reference) != {'project', 'generation', 'state', 'source_count', 'canonical_count', 'indexes'}
+            or reference['state'] != 'ready'):
+        raise ProcessingError('Retired-record cleanup requires a complete ready publication')
+    prefix = 'urn:semantica:classification:'
+    owner = OxigraphStore(Path(raw_path))
+    updated_sources = planned_operations = removed_operations = removed_quads = 0
+    try:
+        publication = PublicationRecords(owner, reference['project'])
+        if publication.active_status() != reference:
+            raise ProcessingError('Retired-record cleanup publication is no longer active')
+
+        graphs = [publication.facts, owner._oxigraph.NamedNode(publication.facts.value + ':classification-index')]
+        graphs.extend(graph for graph in owner.store.named_graphs()
+            if isinstance(graph, owner._oxigraph.NamedNode)
+            and graph.value.startswith(publication.registry.value + ':generation:'))
+        graphs = list(dict.fromkeys(graphs))
+
+        operation_predicate = owner._oxigraph.NamedNode(P + 'operation')
+        count_predicate = owner._oxigraph.NamedNode(P + 'operationCount')
+        prefix_literal = str(owner._oxigraph.Literal(prefix))
+
+        def check():
+            if cancelled():
+                raise ProcessingError('Retired-record cleanup cancelled')
+
+        def source_page(graph, after):
+            cursor = f'FILTER(STR(?source) > {owner._oxigraph.Literal(after)})' if after else ''
+            return list(owner.store.query(f'''SELECT DISTINCT ?source WHERE {{ GRAPH {graph} {{
+                ?source <{P}operation> ?operation .
+                FILTER(STRSTARTS(STR(?operation), {prefix_literal})) }} {cursor} }}
+                ORDER BY ?source LIMIT 128'''))
+
+        # Update each source membership atomically with its exact operation count.
+        for graph in graphs:
+            after = ''
+            while True:
+                check()
+                page = source_page(graph, after)
+                if not page:
+                    break
+                for row in page:
+                    check()
+                    source = row['source']
+                    count_rows = list(islice(owner.store.quads_for_pattern(source, count_predicate, None, graph), 2))
+                    if len(count_rows) != 1 or not isinstance(count_rows[0].object, owner._oxigraph.Literal):
+                        raise ProcessingError('Retired-record cleanup found an invalid source operation count')
+                    raw_count = count_rows[0].object.value
+                    if not raw_count.isdecimal():
+                        raise ProcessingError('Retired-record cleanup found an invalid source operation count')
+                    expected = int(raw_count)
+                    counts = next(iter(owner.store.query(f'''SELECT (COUNT(?operation) AS ?allCount)
+                        (SUM(IF(STRSTARTS(STR(?operation), {prefix_literal}), 1, 0)) AS ?retiredCount)
+                        WHERE {{ GRAPH {graph} {{ {source} <{P}operation> ?operation }} }}''')))
+                    actual = int(counts['allCount'].value)
+                    retired = int(counts['retiredCount'].value)
+                    if actual != expected or not 1 <= retired <= actual:
+                        raise ProcessingError('Retired-record cleanup found an inconsistent operation plan')
+                    planned_operations += retired
+                    if execute:
+                        next_count = str(actual - retired)
+                        old_literal = str(count_rows[0].object)
+                        new_literal = str(owner._oxigraph.Literal(next_count))
+                        owner.store.update(f'''DELETE {{ GRAPH {graph} {{ {source} <{P}operationCount> {old_literal} .
+                            {source} <{P}operation> ?operation }} }}
+                            INSERT {{ GRAPH {graph} {{ {source} <{P}operationCount> {new_literal} }} }}
+                            WHERE {{ GRAPH {graph} {{ {source} <{P}operationCount> {old_literal} .
+                            {source} <{P}operation> ?operation .
+                            FILTER(STRSTARTS(STR(?operation), {prefix_literal})) }} }}''')
+                        owner.flush()
+                        verified = next(iter(owner.store.query(f'''SELECT (COUNT(?operation) AS ?count) WHERE {{
+                            GRAPH {graph} {{ {source} <{P}operation> ?operation }} }}''')))
+                        if int(verified['count'].value) != actual - retired:
+                            raise ProcessingError('Retired-record source count postcondition failed')
+                        updated_sources += 1
+                        removed_operations += retired
+                    after = source.value
+                progress(dict(phase='source-memberships', completed=updated_sources,
+                    total=None, removedOperations=removed_operations))
+
+        def remove_prefixed_nodes(graph, position):
+            nonlocal removed_quads
+            after = ''
+            while True:
+                check()
+                if position == 'subject':
+                    pattern = f'?node ?predicate ?object'
+                else:
+                    pattern = f'?subject ?predicate ?node'
+                cursor = f'FILTER(STR(?node) > {owner._oxigraph.Literal(after)})' if after else ''
+                rows = list(owner.store.query(f'''SELECT DISTINCT ?node WHERE {{ GRAPH {graph} {{ {pattern} .
+                    FILTER(isIRI(?node) && STRSTARTS(STR(?node), {prefix_literal})) }} {cursor} }}
+                    ORDER BY ?node LIMIT 128'''))
+                if not rows:
+                    break
+                for row in rows:
+                    check()
+                    node = row['node']
+                    quads = (owner.store.quads_for_pattern(node, None, None, graph) if position == 'subject'
+                        else owner.store.quads_for_pattern(None, None, node, graph))
+                    for quad in quads:
+                        check()
+                        owner.store.remove(quad)
+                        removed_quads += 1
+                    after = node.value
+                owner.flush()
+                progress(dict(phase=f'removing-classification-{position}-references',
+                    completed=removed_quads, total=None, removedOperations=removed_operations))
+
+        if execute:
+            for graph in graphs:
+                remove_prefixed_nodes(graph, 'subject')
+                remove_prefixed_nodes(graph, 'object')
+
+        remaining = 0
+        for graph in graphs:
+            for position in ('subject', 'object'):
+                query = ('?node ?predicate ?object' if position == 'subject' else '?subject ?predicate ?node')
+                if owner.store.query(f'''ASK {{ GRAPH {graph} {{ {query} .
+                    FILTER(isIRI(?node) && STRSTARTS(STR(?node), {prefix_literal})) }} }}'''):
+                    remaining += 1
+        if execute and remaining:
+            raise ProcessingError('Retired-record cleanup retained native records')
+        with publication.verification_scope(reference):
+            pass
+        return dict(state='cleaned' if not remaining else 'pending', project=reference['project'],
+            generation=reference['generation'], updatedSources=updated_sources,
+            plannedOperations=planned_operations, removedOperations=removed_operations, removedQuads=removed_quads,
+            remainingReferences=remaining, executed=execute)
+    finally:
+        owner.close()
+
+
 def readmit_extraction_budget(request, *, execute=False, cancelled=lambda: False):
     """Offline selected-operation admission. No transport or credentials exist here."""
     return _maintain_selected_extraction(request, execute=execute, cancelled=cancelled)
@@ -815,6 +938,8 @@ def main():
     parser.add_argument('--upgrade-saved-source', action='store_true')
     parser.add_argument('--remove-filesystem-identity', action='store_true',
         help='Offline removal of obsolete saved stat credentials; dry-run unless --execute')
+    parser.add_argument('--remove-retired-classification-records', action='store_true',
+        help='Offline removal of retired publication records; dry-run unless --execute')
     parser.add_argument('--upgrade-extraction-ledger', action='store_true')
     parser.add_argument('--readmit-extraction-budget', action='store_true')
     parser.add_argument('--reconcile-extraction-windows', action='store_true')
@@ -824,7 +949,8 @@ def main():
     args = parser.parse_args()
     if sum((args.index_source_projection, args.rebind_source_projection, args.index_embedding_scope,
             args.rebuild_keyword_index, args.rebuild_reader_index, args.upgrade_saved_source,
-            args.remove_filesystem_identity, args.upgrade_extraction_ledger, args.repair_extraction_topology,
+            args.remove_filesystem_identity, args.remove_retired_classification_records,
+            args.upgrade_extraction_ledger, args.repair_extraction_topology,
             args.readmit_extraction_budget, args.reconcile_extraction_windows)) > 1:
         parser.error('Choose exactly one maintenance operation')
     with open(args.request_file, 'rb') as stream:
@@ -855,6 +981,25 @@ def main():
             last_phase, last_percentage, last_emitted = value['phase'], percentage, now
             print(json.dumps({'type': 'progress', **value}, separators=(',', ':')), flush=True)
         result = remove_filesystem_identity(request, execute=args.execute, progress=emit_progress)
+        print(json.dumps({'type': 'result', **result}, separators=(',', ':')), flush=True)
+        return
+    elif args.remove_retired_classification_records:
+        last_phase = None
+        last_percentage = None
+        last_emitted = 0.0
+
+        def emit_progress(value):
+            nonlocal last_phase, last_percentage, last_emitted
+            total = value['total']
+            percentage = value['completed'] * 100 // total if total else None
+            now = time.monotonic()
+            if (value['phase'] == last_phase and percentage == last_percentage
+                    and now - last_emitted < 1):
+                return
+            last_phase, last_percentage, last_emitted = value['phase'], percentage, now
+            print(json.dumps({'type': 'progress', **value}, separators=(',', ':')), flush=True)
+
+        result = remove_source_classification_records(request, execute=args.execute, progress=emit_progress)
         print(json.dumps({'type': 'result', **result}, separators=(',', ':')), flush=True)
         return
     elif args.upgrade_saved_source:

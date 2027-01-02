@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from semantica.native_maintenance import _current_native_operation_bindings, verify_native_installation
+from semantica.native_maintenance import verify_native_installation
 from semantica.triplet_store.oxigraph_store import OxigraphStore
 from semantica.utils.exceptions import ProcessingError
 from tests.test_native_extraction_handoff import build_child
@@ -93,59 +93,6 @@ def ready(tmp_path):
         keyword={key:indexes['keyword'][key] for key in ('path','receipt')},
         semantic=dict(path=semantic['path'], receipt=semantic['receipt'], dimensions=semantic['space']['dimensions'],
             space=dict(binding=semantic['space']['space_id'], model=semantic['space']['modelId'], recipe=semantic['space']['recipe'])))
-
-
-def test_retired_classification_operations_are_not_admitted_to_current_extraction_owner():
-    operations = [
-        {'operation': SimpleNamespace(value='urn:semantica:extraction:current')},
-        {'operation': SimpleNamespace(value='urn:semantica:classification:retired')},
-    ]
-    bindings = [{'source': 'current'}, {'source': 'retired'}]
-    selected = _current_native_operation_bindings(operations, bindings)
-    assert [row['operation'].value for row, _ in selected] == ['urn:semantica:extraction:current']
-    assert [binding['source'] for _, binding in selected] == ['current']
-
-
-def test_native_maintenance_ignores_historical_classification_membership(tmp_path):
-    """A real mixed publication must verify current extraction without reopening retired records."""
-    from semantica.triplet_store.publication_records import P
-    from semantica.triplet_store.extraction_records import F
-
-    result = build_child(tmp_path, stop_before_publication=False)
-    request = dict(semanticStorePath=result['semantic_store']['path'],
-        project=result['publication']['project'], generation=result['publication']['generation'],
-        publicationReference=result['publication'],
-        keyword={key: result['native_indexes']['keyword'][key] for key in ('path', 'receipt')},
-        semantic={key: result['native_indexes']['semantic'][key] for key in ('path', 'receipt')}
-            | {'space': {'binding': result['native_indexes']['semantic']['space']['space_id'],
-                        'model': result['native_indexes']['semantic']['space']['modelId'],
-                        'recipe': result['native_indexes']['semantic']['space']['recipe']},
-               'dimensions': result['native_indexes']['semantic']['space']['dimensions']})
-    owner = OxigraphStore(request['semanticStorePath'])
-    try:
-        publication = __import__('semantica.triplet_store.publication_records', fromlist=['PublicationRecords']).PublicationRecords(owner, request['project'])
-        source_node = publication.values(publication.head, 'source')[0]
-        current_count = int(publication.one(source_node, 'operationCount'))
-        retired = owner._oxigraph.NamedNode('urn:semantica:classification:historical')
-        retired_record = owner._oxigraph.NamedNode('urn:semantica:classification:historical:record')
-        for field, value in [('operationIdentity', retired.value), ('bindingProject', request['project']),
-                             ('bindingSource', publication.one(source_node, 'source')),
-                             ('bindingMaterial', publication.one(source_node, 'material')),
-                             ('bindingRepresentation', publication.one(source_node, 'representation'))]:
-            owner.store.add(owner._oxigraph.Quad(retired, publication.iri(F + field), publication.scalar(value), publication.facts))
-        owner.store.add(owner._oxigraph.Quad(retired, publication.iri(F + 'ownedRecord'), retired_record, publication.facts))
-        for index in range(849):
-            owner.store.add(owner._oxigraph.Quad(retired_record, publication.iri(F + 'batch'), publication.scalar(str(index)), publication.facts))
-        owner.store.add(owner._oxigraph.Quad(source_node, publication.iri(P + 'operation'), retired, publication.graph))
-        owner.store.remove(next(owner.store.quads_for_pattern(source_node, publication.iri(P + 'operationCount'), None, publication.graph)))
-        owner.store.add(owner._oxigraph.Quad(source_node, publication.iri(P + 'operationCount'), publication.scalar(str(current_count + 1)), publication.graph))
-        owner.flush()
-    finally:
-        owner.close()
-
-    verified = verify_native_installation(request, enforce_deadline=False)
-    assert verified['state'] == 'verified'
-    assert verified['counts']['operations'] == result['publication']['source_count'] or verified['counts']['operations'] >= 1
 
 
 @pytest.mark.parametrize('newer_candidate', [False, True])
@@ -616,3 +563,29 @@ def test_canonical_validation_streams_members_beyond_response_budget(ready):
         assert 'records' not in page
     finally:
         owner.close()
+
+
+def test_retired_record_cleanup_cli_emits_bounded_progress_and_result(tmp_path, monkeypatch, capsys):
+    import semantica.native_maintenance as maintenance
+    request_path = tmp_path / 'request.json'
+    request = {'semanticStorePath': str(tmp_path / 'store'),
+        'publicationReference': {'project': 'project', 'generation': 'generation', 'state': 'ready',
+            'source_count': 0, 'canonical_count': 0, 'indexes': {}}}
+    request_path.write_text(json.dumps(request))
+    calls = []
+
+    def clean(value, *, execute, progress):
+        calls.append((value, execute))
+        progress({'phase': 'source-memberships', 'completed': 1, 'total': 1, 'removedOperations': 1})
+        return {'state': 'cleaned', 'project': 'project', 'generation': 'generation', 'remainingReferences': 0}
+
+    monkeypatch.setattr(maintenance, 'remove_source_classification_records', clean)
+    monkeypatch.setattr(sys, 'argv', ['native_maintenance', '--remove-retired-classification-records',
+        '--execute', '--request-file', str(request_path)])
+    maintenance.main()
+    frames = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert calls == [(request, True)]
+    assert frames == [
+        {'type': 'progress', 'phase': 'source-memberships', 'completed': 1, 'total': 1, 'removedOperations': 1},
+        {'type': 'result', 'state': 'cleaned', 'project': 'project', 'generation': 'generation', 'remainingReferences': 0},
+    ]

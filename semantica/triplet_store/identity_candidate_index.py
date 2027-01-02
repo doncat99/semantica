@@ -7,7 +7,7 @@ from ..semantic_worker_context import check_query_cancellation
 from ..utils.exceptions import ProcessingError
 from .extraction_records import F, RDF_TYPE
 from .identity_context import NativeIdentityContext
-from .publication_records import MAX_BYTES, MAX_ROWS, P, PublicationRecords, current_operation_filter
+from .publication_records import MAX_BYTES, MAX_ROWS, P, PublicationRecords
 
 
 class IdentityCandidateIndex:
@@ -256,7 +256,7 @@ class IdentityCandidateIndex:
                     checkpoint()
             expected = next(iter(self.owner.store.query(f'''SELECT (COUNT(DISTINCT ?record) AS ?count)
                 WHERE {{ GRAPH {p.publication_graph} {{ {p.publication_head} <{P}source> ?source .
-                    ?source <{P}operation> ?operation . {current_operation_filter('?operation')} }} GRAPH {p.facts} {{
+                    ?source <{P}operation> ?operation . }} GRAPH {p.facts} {{
                     ?operation <{F}ownedRecord> ?record . ?record <{RDF_TYPE}> <{F}Entity> }} }}''')))['count']
             if int(expected.value) != count:
                 raise ProcessingError('Native identity candidate index is incomplete')

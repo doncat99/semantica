@@ -21,20 +21,6 @@ from .extraction_records import BINDING, ExtractionRecords, F, MAX_QUADS, RDF_TY
 MAX_ROWS = 128
 MAX_BYTES = 262144
 P = "urn:semantica:publication:"
-_RETIRED_CLASSIFICATION_PREFIX = "urn:semantica:classification:"
-
-
-def is_retired_operation(identity):
-    """Return whether an operation belongs to a producer removed from the current contract."""
-    value = identity.value if hasattr(identity, "value") else identity
-    return isinstance(value, str) and value.startswith(_RETIRED_CLASSIFICATION_PREFIX)
-
-
-def current_operation_filter(variable="?operation"):
-    """SPARQL predicate for the one current publication operation owner."""
-    return f'FILTER(!REGEX(STR({variable}), "^{_RETIRED_CLASSIFICATION_PREFIX}") )'
-
-
 class SupplementaryReferenceError(ProcessingError):
     """Located supplementary proof failed; reason is safe for build diagnostics."""
     def __init__(self, reason, message):
@@ -761,7 +747,7 @@ class PublicationRecords:
             return False
         self._check_decision_plans('identity', graph=old)
         current = f"""GRAPH {self.publication_graph} {{
-            {self.publication_head} <{P}source> ?source . ?source <{P}operation> ?operation . {current_operation_filter('?operation')} }}
+            {self.publication_head} <{P}source> ?source . ?source <{P}operation> ?operation . }}
             GRAPH {self.facts} {{ ?operation <{F}ownedRecord> ?mention .
                 ?mention <{RDF_TYPE}> <{F}Entity> }}"""
         previous = f'GRAPH {old} {{ {old_head} <{P}identityMember> ?mention }}'
@@ -1306,7 +1292,7 @@ class PublicationRecords:
             MINUS {{ SELECT ?relation WHERE {{ GRAPH {self.facts} {{
                 ?operation <{F}ownedRecord> ?relation . ?relation <{RDF_TYPE}> <{F}Relation> }}
                 GRAPH {self.publication_graph} {{ {self.publication_head} <{P}source> ?sourceOwner .
-                    ?sourceOwner <{P}operation> ?operation . {current_operation_filter('?operation')} }} }} }} }}""")
+                    ?sourceOwner <{P}operation> ?operation . }} }} }} }}""")
         if bool(invalid_member):
             raise ProcessingError("Canonical fact member is outside the current publication")
         duplicate_member = self.owner.store.query(f"""SELECT ?relation WHERE {{
@@ -1315,7 +1301,7 @@ class PublicationRecords:
         if next(iter(duplicate_member), None) is not None:
             raise ProcessingError("Native Relation belongs to multiple canonical facts")
         relation_scope = f"""GRAPH {self.publication_graph} {{ {self.publication_head} <{P}source> ?membership .
-            ?membership <{P}operation> ?operation . {current_operation_filter('?operation')} }} GRAPH {self.facts} {{
+            ?membership <{P}operation> ?operation . }} GRAPH {self.facts} {{
             ?operation <{F}ownedRecord> ?relation . ?relation <{RDF_TYPE}> <{F}Relation> }}"""
         owned_count = next(iter(self.owner.store.query(f"SELECT (COUNT(DISTINCT ?relation) AS ?count) WHERE {{ {relation_scope} }}")))["count"]
         # The production fact owner admits owned relations with unique assignment;
@@ -1495,7 +1481,7 @@ class PublicationRecords:
             operations = self.owner.store.query(f"""
                 SELECT DISTINCT ?operation WHERE {{ GRAPH {self.graph} {{
                     {self.head} <{P}source> ?source .
-                    ?source <{P}operation> ?operation . {current_operation_filter('?operation')} {source_filter}
+                    ?source <{P}operation> ?operation . {source_filter}
                 }} {seek} }} ORDER BY ?operation""")
             while batch := list(islice(operations, MAX_ROWS)):
                 check_query_cancellation()
@@ -1814,7 +1800,7 @@ class PublicationRecords:
             cursor=f'FILTER(STR(?record)>{a} || (STR(?record)={a} && STR(?evidence)>{b}))'
         member=self.ox.NamedNode(self.graph.value+':source:'+hashlib.sha256(source.encode()).hexdigest())
         query=f'''SELECT DISTINCT ?record ?evidence WHERE {{
-            GRAPH {self.graph} {{ {self.head} <{P}source> {member} . {member} <{P}operation> ?operation . {current_operation_filter('?operation')} }}
+            GRAPH {self.graph} {{ {self.head} <{P}source> {member} . {member} <{P}operation> ?operation . }}
             GRAPH {self.facts} {{
                 VALUES (?ref ?lo ?hi) {{ {' '.join(ranges)} }}
                 ?range <{F}nativeRef> ?ref ; <{F}start> ?start ; <{F}end> ?end .
@@ -1851,7 +1837,7 @@ class PublicationRecords:
         rows = list(self.owner.store.query(f"""SELECT DISTINCT ?source ?material ?representation WHERE {{
             GRAPH {self.graph} {{ {self.head} <{P}source> ?membership .
                 ?membership <{P}source> ?source ; <{P}material> ?material ;
-                    <{P}representation> ?representation ; <{P}operation> ?operation . {current_operation_filter('?operation')} }}
+                    <{P}representation> ?representation ; <{P}operation> ?operation . }}
             GRAPH {self.facts} {{ ?operation <{F}ownedRecord> {record} }} }} LIMIT 2"""))
         if len(rows) != 1:
             raise ProcessingError("Native record requires one current source binding")
@@ -2298,7 +2284,7 @@ class PublicationRecords:
         if source_ids is not None:
             sources = ' '.join(str(self.scalar(source)) for source in source_ids)
             scope = f"""GRAPH {self.publication_graph} {{ {self.publication_head} <{P}source> ?membership .
-                ?membership <{P}source> ?source ; <{P}operation> ?operation . {current_operation_filter('?operation')} }}
+                ?membership <{P}source> ?source ; <{P}operation> ?operation . }}
                 VALUES ?source {{ {sources} }} GRAPH {self.facts} {{ ?operation <{F}ownedRecord> ?record }}"""
         query = f"""SELECT DISTINCT ?record WHERE {{ GRAPH {self.graph} {{
             {node} <{P}selector> ?selector . ?selector <{P}field> 'name' ; <{P}record> ?record . }}
@@ -2446,7 +2432,7 @@ class PublicationRecords:
                     raise ProcessingError('Duplicate scene source identities')
                 source_filter = f'''GRAPH {self.publication_graph} {{ {self.publication_head} <{P}source> ?membership .
                     VALUES ?source {{ {' '.join(str(self.scalar(s)) for s in source_ids)} }}
-                    ?membership <{P}source> ?source ; <{P}operation> ?operation . {current_operation_filter('?operation')} }}
+                    ?membership <{P}source> ?source ; <{P}operation> ?operation . }}
                     {self.canonical_pattern('?id', f'?id <{P}member> ?member')}
                     GRAPH {self.facts} {{ ?operation <{F}ownedRecord> ?member }}'''
             exact_filter = ('VALUES ?id { ' + ' '.join(str(self.iri(n)) for n in exact) + ' }') if exact else ''
@@ -2701,7 +2687,6 @@ class PublicationRecords:
             # extraction owner. Historical publications may still reference
             # those operations, but their records are not native extraction
             # records and must not enter native paging or validation.
-            pattern += ' ' + current_operation_filter('?operation')
             pattern = f"GRAPH {self.graph} {{ {pattern} }} GRAPH {self.facts} {{ ?operation <{F}ownedRecord> ?record }}"
         if canonical:
             pattern = f"GRAPH {self.stage_graph('identity')} {{ {pattern} }}"
